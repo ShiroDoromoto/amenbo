@@ -797,6 +797,21 @@ describe("the start press on the build screen's head", () => {
     expect(button(t("auto.start")).disabled).toBe(false);
     expect(container.querySelector(".autolaunch")).toBeNull();
   });
+
+  it("offers a test run of a definition never saved, while the start stays shut", async () => {
+    await open({ ready: false, blocks: [reason("not_ready_automation_never_saved")] });
+    expect(button(t("auto.test.run")).disabled).toBe(false);
+    expect(button(t("auto.start")).disabled).toBe(true);
+  });
+
+  it("holds the test run shut too when anything else is in the way of a definition never saved", async () => {
+    await open({
+      ready: false,
+      blocks: [reason("not_ready_automation_never_saved"), reason("not_ready_automation_no_steps")],
+    });
+    expect(button(t("auto.test.run")).disabled).toBe(true);
+    expect(button(t("auto.start")).disabled).toBe(true);
+  });
 });
 
 describe("saving on the build screen's head", () => {

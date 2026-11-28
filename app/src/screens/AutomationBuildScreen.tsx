@@ -90,8 +90,10 @@
 //
 // **A test run is stepped through beside the picture** (`./AutomationTestPane`, `AMB-T-5804`). Its
 // press stands beside the start, held down by the same check, since core refuses a test run where it
-// would refuse a launch. While it is open the panel is the test's and the picture marks the box of the
-// step it stands on; pressing a box leaves it for that box's panel, as any other panel is left.
+// would refuse a launch — all but one reason: a definition never saved holds the start down and not
+// the test, which saves the draft as a version it does not keep and walks that (`AMB-D-1219`). While
+// it is open the panel is the test's and the picture marks the box of the step it stands on; pressing
+// a box leaves it for that box's panel, as any other panel is left.
 //
 // **The roles stand down the left** (`./AutomationRoles`): the list with each one's step count and
 // the press that adds one, and over the picture the head of the one picked — its name, where it stands
@@ -378,6 +380,11 @@ export function AutomationBuildScreen({
   const unsaved = automation?.unsaved === true || held.pending;
   const canSave = unsaved && saveBlocks.length === 0 && !held.refused && !keeping;
   const canDiscard = automation?.saved !== undefined && unsaved && !keeping;
+  // A test run saves the draft for itself (`AMB-D-1219`), so never having saved is the one reason
+  // that holds the start down without holding the test down.
+  const testable =
+    check !== null &&
+    (check.ready || check.blocks.every((block) => block.code === "not_ready_automation_never_saved"));
   const launchBlocks =
     check === null || check.ready
       ? []
@@ -494,7 +501,7 @@ export function AutomationBuildScreen({
             type="button"
             className={testing !== null ? "btn btn--on" : "btn"}
             aria-pressed={testing !== null}
-            disabled={check?.ready !== true || test.walking || projectId === null}
+            disabled={!testable || test.walking || projectId === null}
             onClick={() => {
               setShowing(null);
               test.test(id, automation?.name ?? "", folders.live.map((one) => one.path));

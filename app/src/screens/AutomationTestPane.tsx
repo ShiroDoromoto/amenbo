@@ -28,8 +28,9 @@ export type Testing = { walked: AutomationTestRunDto; at: number };
 /**
  * The test run's press: ask what to hand over, walk, and hold what came back.
  *
- * `refused` is core's sentence — the launch check refuses a test run where it would refuse a launch —
- * cleared by the next press.
+ * `refused` is core's sentence — the launch check refuses a test run where it would refuse a launch,
+ * all but a definition never saved, whose draft the test run saves for itself (`AMB-D-1219`) — cleared
+ * by the next press.
  */
 export function useAutomationTestRun(projectId: number | null, onWalked: () => void) {
   const [asking, setAsking] = useState<{ id: number; name: string; folders: readonly string[] } | null>(null);

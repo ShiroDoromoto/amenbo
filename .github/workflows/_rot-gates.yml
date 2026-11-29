@@ -109,6 +109,11 @@ jobs:
       - name: Test watch-ci.sh
         run: scripts/watch-ci.test.sh
 
+      # run-full-ci.sh and push-tag.sh take a run or a tag left by a release tried before, and a misread
+      # there ships a commit no gate passed. Their cases run against a stand-in `gh` and a local origin.
+      - name: Test run-full-ci.sh and push-tag.sh
+        run: scripts/automation/release-gates.test.sh
+
   cargo-audit:
     name: cargo audit (RustSec)
     runs-on: ubuntu-latest

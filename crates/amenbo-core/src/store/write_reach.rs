@@ -54,8 +54,8 @@ pub(super) enum WriteTarget {
     /// An attachment's target (the polymorphic `target_type` + id).
     AttachTo(AttachmentTarget, i64),
     /// One row of an automation's definition, named by the table it sits in. Which table it is decides
-    /// the walk up to the project, and that walk is the whole difference between them — so the eleven
-    /// ride one variant rather than eleven.
+    /// the walk up to the project, and that walk is the whole difference between them — so the twelve
+    /// ride one variant rather than twelve.
     AutomationPart(AutomationPart, i64),
     /// Where an entity about to be created would go (`None` = in no project at all).
     NewIn(Option<i64>),
@@ -63,7 +63,7 @@ pub(super) enum WriteTarget {
     NewProject,
 }
 
-/// Which of the eleven definition tables a [`WriteTarget::AutomationPart`] names.
+/// Which of the twelve definition tables a [`WriteTarget::AutomationPart`] names.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum AutomationPart {
     Automation,
@@ -75,10 +75,12 @@ pub(super) enum AutomationPart {
     Port,
     /// A file a step is handed to read.
     StepFile,
+    /// An MCP server a clean-room step is handed.
+    StepMcp,
     Cfg,
     Edge,
     Wire,
-    /// One launch of an automation. It is on this list rather than beside the eleven because a run walks
+    /// One launch of an automation. It is on this list rather than beside the twelve because a run walks
     /// up to a project by a road of its own: it carries the project it was launched from, and so
     /// stays readable after the automation it came from is archived.
     Run,
@@ -100,6 +102,7 @@ impl AutomationPart {
             AutomationPart::Exit => owner::automation_exit(conn, id),
             AutomationPart::Port => owner::automation_port(conn, id),
             AutomationPart::StepFile => owner::automation_step_file(conn, id),
+            AutomationPart::StepMcp => owner::automation_step_mcp(conn, id),
             AutomationPart::Cfg => owner::automation_cfg(conn, id),
             AutomationPart::Edge => owner::automation_edge(conn, id),
             AutomationPart::Wire => owner::automation_wire(conn, id),
@@ -120,6 +123,7 @@ impl AutomationPart {
             AutomationPart::Exit => "automation way out",
             AutomationPart::Port => "automation port",
             AutomationPart::StepFile => "automation file to read",
+            AutomationPart::StepMcp => "automation MCP server",
             AutomationPart::Cfg => "automation setting",
             AutomationPart::Edge => "automation edge",
             AutomationPart::Wire => "automation wire",

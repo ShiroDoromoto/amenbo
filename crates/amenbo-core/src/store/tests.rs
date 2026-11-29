@@ -1747,6 +1747,7 @@ fn an_import_leaves_nothing_when_refused_and_the_device_library_is_a_humans() {
         expected_minutes: None,
         clean_room: false,
         files: vec![],
+        mcp: vec![],
         inputs: vec![],
         exits: vec![],
     };

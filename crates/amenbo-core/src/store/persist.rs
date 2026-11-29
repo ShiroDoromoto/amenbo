@@ -2598,6 +2598,42 @@ impl Store {
         })
     }
 
+    /// Hand a clean-room step an MCP server, at the bottom of its list (one operation = one transaction).
+    pub fn automation_step_mcp_add(
+        &mut self,
+        step_id: i64,
+        name: &str,
+        command: &str,
+        args: &[String],
+        tools: &[String],
+    ) -> Result<crate::model::AutomationStepMcp> {
+        self.write_one(&[WriteTarget::AutomationPart(AutomationPart::Step, step_id)], |tx| {
+            crate::ops::automation::step_mcp_add(tx, step_id, name, command, args, tools)
+        })
+    }
+
+    /// Change an MCP server a step is handed: its name, its program, its arguments or the tools the agent
+    /// is let use (one operation = one transaction).
+    pub fn automation_step_mcp_update(
+        &mut self,
+        id: i64,
+        name: Option<&str>,
+        command: Option<&str>,
+        args: Option<&[String]>,
+        tools: Option<&[String]>,
+    ) -> Result<crate::model::AutomationStepMcp> {
+        self.write_one(&[WriteTarget::AutomationPart(AutomationPart::StepMcp, id)], |tx| {
+            crate::ops::automation::step_mcp_update(tx, id, name, command, args, tools)
+        })
+    }
+
+    /// Stop handing a step an MCP server (one operation = one transaction).
+    pub fn automation_step_mcp_delete(&mut self, id: i64) -> Result<()> {
+        self.write_one(&[WriteTarget::AutomationPart(AutomationPart::StepMcp, id)], |tx| {
+            crate::ops::automation::step_mcp_delete(tx, id)
+        })
+    }
+
     /// Declare a setting on a library action (one operation = one transaction).
     pub fn automation_cfg_add(
         &mut self,

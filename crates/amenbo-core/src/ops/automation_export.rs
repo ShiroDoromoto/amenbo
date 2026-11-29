@@ -225,6 +225,10 @@ pub struct StepFile {
     /// and a file written before steps were handed files has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<ReadFile>,
+    /// The MCP servers a clean-room step is handed, in the order it lists them. Left out when there are
+    /// none, and a file written before steps were handed servers has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp: Vec<McpFile>,
     pub inputs: Vec<PortFile>,
     pub exits: Vec<ExitFile>,
 }
@@ -237,6 +241,20 @@ pub struct ReadFile {
     /// Whether the step goes on without it. Left out when it is required.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
+}
+
+/// One MCP server a clean-room step is handed: the name its tools are called under, the program it is
+/// started as with that program's arguments, and the tools the agent is let use.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct McpFile {
+    pub name: String,
+    pub command: String,
+    /// Left out when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    /// Left out when there are none, which lets the agent use every tool the server has.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<String>,
 }
 
 /// **Write out the newest saved version of one automation**, with the actions it places.
@@ -399,6 +417,11 @@ fn action_file(name: &str, note: &str, global: bool, def: &ActionDef) -> Result<
                 .files_of(s.id)
                 .into_iter()
                 .map(|f| ReadFile { name: f.name, path: f.path, optional: f.optional })
+                .collect(),
+            mcp: def
+                .mcp_of(s.id)
+                .into_iter()
+                .map(|m| McpFile { name: m.name, command: m.command, args: m.args, tools: m.tools })
                 .collect(),
             inputs: ports(&def.ports_of(AutomationPortOwner::Step, s.id, into)),
             exits: exits_of(AutomationOwner::Step, s.id),

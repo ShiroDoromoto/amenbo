@@ -131,6 +131,14 @@ pub(super) fn automation_step_file(conn: &Connection, id: i64) -> Result<Owner> 
     }
 }
 
+/// The project an MCP server a step is handed is in: its step's.
+pub(super) fn automation_step_mcp(conn: &Connection, id: i64) -> Result<Owner> {
+    match read::automation_step_mcp(conn, id).map_err(crate::error::engine_on(conn))? {
+        Some(m) => automation_step(conn, m.step_id),
+        None => Ok(Owner::Missing),
+    }
+}
+
 /// The project a placement is on — its automation's.
 pub(super) fn automation_placement(conn: &Connection, id: i64) -> Result<Owner> {
     match read::automation_placement(conn, id).map_err(crate::error::engine_on(conn))? {

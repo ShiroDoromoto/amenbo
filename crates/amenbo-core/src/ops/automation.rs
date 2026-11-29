@@ -48,7 +48,7 @@ use crate::model::{
     AutomationCfgOwner, AutomationEdge, AutomationEnds, AutomationExit,
     AutomationOwner, AutomationPictureOwner, AutomationPlacement, AutomationPlacementStep,
     AutomationPort, AutomationPortDirection, AutomationPortKind, AutomationPortOwner, AutomationRole,
-    AutomationStep, AutomationStepFile, AutomationVersion, AutomationWire, StepScript, ACTION_BOUNDARY,
+    AutomationStep, AutomationStepFile, AutomationStepMcp, AutomationVersion, AutomationWire, StepScript, ACTION_BOUNDARY,
     DEFAULT_MAX_TIMES, DEFAULT_ROLE_HEADCOUNT, DEFAULT_SCRIPT_TIMEOUT_MINUTES, DONE_EXIT,
     ERROR_EXIT, FailuresTo, MAX_EXPECTED_MINUTES, MAX_ROLE_HEADCOUNT, MAX_RUN_LIMIT, MAX_SCRIPT_TIMEOUT_MINUTES,
     AutomationFailureValue, AutomationTrigger, AutomationTriggerValue, Priority, RoleStart, TakeOrder,
@@ -125,6 +125,10 @@ fn live_port(tx: &WriteTx<'_>, id: i64) -> Result<AutomationPort> {
 
 fn live_step_file(tx: &WriteTx<'_>, id: i64) -> Result<AutomationStepFile> {
     read::automation_step_file(tx.conn(), id)?.ok_or_else(|| not_found("file to read", id))
+}
+
+fn live_step_mcp(tx: &WriteTx<'_>, id: i64) -> Result<AutomationStepMcp> {
+    read::automation_step_mcp(tx.conn(), id)?.ok_or_else(|| not_found("MCP server", id))
 }
 
 fn live_cfg(tx: &WriteTx<'_>, id: i64) -> Result<AutomationCfg> {
@@ -266,7 +270,8 @@ fn box_declarer(tx: &WriteTx<'_>, owner_kind: AutomationPictureOwner, box_id: i6
     match owner_kind {
         AutomationPictureOwner::Automation => {
             let placement = live_placement(tx, box_id)?;
-            Ok(Declarer::Placement(ActionDef::placed(tx.conn(), &placement)?))
+            let def = ActionDef::placed(tx.conn(), &placement)?;
+            Ok(Declarer::Placement(Box::new(def)))
         }
         AutomationPictureOwner::Action => Ok(Declarer::Step(live_step(tx, box_id)?.id)),
     }
@@ -274,7 +279,7 @@ fn box_declarer(tx: &WriteTx<'_>, owner_kind: AutomationPictureOwner, box_id: i6
 
 /// What [`box_declarer`] answers: the action a placement stands on, or a step by its id.
 enum Declarer {
-    Placement(ActionDef),
+    Placement(Box<ActionDef>),
     Step(i64),
 }
 
@@ -926,6 +931,7 @@ pub fn action_discard(tx: &WriteTx<'_>, action_id: i64) -> Result<AutomationActi
     restore_rows(tx, &draft.wires, &saved.wires, record::automation_wire)?;
     restore_rows(tx, &draft.edges, &saved.edges, record::automation_edge)?;
     restore_rows(tx, &draft.files, &saved.files, record::automation_step_file)?;
+    restore_rows(tx, &draft.mcp, &saved.mcp, record::automation_step_mcp)?;
     restore_rows(tx, &draft.ports, &saved.ports, record::automation_port)?;
     restore_rows(tx, &draft.exits, &saved.exits, record::automation_exit)?;
     restore_rows(tx, &draft.cfgs, &saved.cfgs, record::automation_cfg)?;
@@ -933,11 +939,11 @@ pub fn action_discard(tx: &WriteTx<'_>, action_id: i64) -> Result<AutomationActi
     Ok(saved)
 }
 
-/// **What is inside one action** — the steps, the files each step is handed to read, the ways out of the
-/// action and of each step, the inputs and the outputs on those ways out, the settings the action
-/// declares, the edges and wires drawn inside it, the step it opens first, and whether one run at a time
-/// may be inside it. Read either off the action's rows as they stand now ([`Self::live`]) or off one
-/// saved version of it, and asked the same way either way.
+/// **What is inside one action** — the steps, the files each step is handed to read, the MCP servers each
+/// clean-room step is handed, the ways out of the action and of each step, the inputs and the outputs on
+/// those ways out, the settings the action declares, the edges and wires drawn inside it, the step it
+/// opens first, and whether one run at a time may be inside it. Read either off the action's rows as
+/// they stand now ([`Self::live`]) or off one saved version of it, and asked the same way either way.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ActionDef {
     pub action_id: i64,
@@ -945,6 +951,7 @@ pub(crate) struct ActionDef {
     pub one_at_a_time: bool,
     pub steps: Vec<AutomationStep>,
     pub files: Vec<AutomationStepFile>,
+    pub mcp: Vec<AutomationStepMcp>,
     pub exits: Vec<AutomationExit>,
     pub ports: Vec<AutomationPort>,
     pub cfgs: Vec<AutomationCfg>,
@@ -960,8 +967,10 @@ impl ActionDef {
         let mut exits = read::automation_exits_of(conn, AutomationOwner::Action, action_id)?;
         let mut ports = read::automation_ports_of(conn, AutomationPortOwner::Action, action_id, into)?;
         let mut files = Vec::new();
+        let mut mcp = Vec::new();
         for step in &steps {
             files.extend(read::automation_step_files_of(conn, step.id)?);
+            mcp.extend(read::automation_step_mcps_of(conn, step.id)?);
             exits.extend(read::automation_exits_of(conn, AutomationOwner::Step, step.id)?);
             ports.extend(read::automation_ports_of(conn, AutomationPortOwner::Step, step.id, into)?);
         }
@@ -975,6 +984,7 @@ impl ActionDef {
             one_at_a_time: action.is_some_and(|a| a.one_at_a_time),
             steps,
             files,
+            mcp,
             exits,
             ports,
             cfgs: read::automation_cfgs_of(conn, AutomationCfgOwner::Action, action_id)?,
@@ -1000,6 +1010,7 @@ impl ActionDef {
             steps: serde_json::from_str(&saved.steps)?,
             // A row written without the column holds its default, `''`: a step handed nothing.
             files: if saved.files.is_empty() { Vec::new() } else { serde_json::from_str(&saved.files)? },
+            mcp: if saved.mcp.is_empty() { Vec::new() } else { serde_json::from_str(&saved.mcp)? },
             exits: serde_json::from_str(&saved.exits)?,
             ports: serde_json::from_str(&saved.ports)?,
             cfgs: serde_json::from_str(&saved.cfgs)?,
@@ -1011,6 +1022,11 @@ impl ActionDef {
     /// The files one step is handed to read, in display order.
     pub fn files_of(&self, step_id: i64) -> Vec<AutomationStepFile> {
         self.files.iter().filter(|f| f.step_id == step_id).cloned().collect()
+    }
+
+    /// The MCP servers one step is handed, in display order.
+    pub fn mcp_of(&self, step_id: i64) -> Vec<AutomationStepMcp> {
+        self.mcp.iter().filter(|m| m.step_id == step_id).cloned().collect()
     }
 
     /// The ways out one owner inside the action declares, in display order.
@@ -1091,6 +1107,7 @@ impl ActionDef {
             && self.one_at_a_time == saved.one_at_a_time
             && same_rows(&self.steps, &saved.steps)?
             && same_rows(&self.files, &saved.files)?
+            && same_rows(&self.mcp, &saved.mcp)?
             && same_rows(&self.exits, &saved.exits)?
             && same_rows(&self.ports, &saved.ports)?
             && same_rows(&self.cfgs, &saved.cfgs)?
@@ -1170,6 +1187,7 @@ pub fn action_version_add(tx: &WriteTx<'_>, action_id: i64) -> Result<Automation
         wires: serde_json::to_string(&def.wires).map_err(Error::from)?,
         one_at_a_time: def.one_at_a_time,
         files: serde_json::to_string(&def.files).map_err(Error::from)?,
+        mcp: serde_json::to_string(&def.mcp).map_err(Error::from)?,
         created_at: now,
         updated_at: now,
     };
@@ -3857,7 +3875,8 @@ fn write_step(
 /// Change a step. Only the `Some` fields are written. `script` turns the step into a script, or with
 /// `Some(None)` back into a step an agent carries out; it is written whole. `expected_minutes` with
 /// `Some(None)` puts the step back on the default. A step that ends up both in a clean room and a script
-/// or a built-in is refused ([`checked_clean_room`]).
+/// or a built-in is refused ([`checked_clean_room`]), and so is taking a step handed MCP servers out of
+/// its clean room ([`step_mcp_add`]).
 #[allow(clippy::too_many_arguments)]
 pub fn step_update(
     tx: &WriteTx<'_>,
@@ -3915,6 +3934,13 @@ pub fn step_update(
         after.clean_room = clean_room;
     }
     checked_clean_room(&after)?;
+    if before.clean_room && !after.clean_room && !read::automation_step_mcps_of(tx.conn(), id)?.is_empty() {
+        return Err(Error::invalid(format!(
+            "step '{}' is handed MCP servers, and only a step run in a clean room is handed one — take them \
+             off to take the step out of its clean room",
+            after.name
+        )));
+    }
     after.updated_at = Timestamp::now();
     emit_update(
         tx,
@@ -3967,6 +3993,9 @@ fn delete_step_row(tx: &WriteTx<'_>, id: i64) -> Result<()> {
     delete_declarations(tx, AutomationOwner::Step, AutomationPortOwner::Step, id)?;
     for file in read::automation_step_files_of(tx.conn(), id)? {
         tx.delete_record("automation_step_file", file.id)?;
+    }
+    for server in read::automation_step_mcps_of(tx.conn(), id)? {
+        tx.delete_record("automation_step_mcp", server.id)?;
     }
     // Who each placement chose for it stays: the version a placement points at keeps the step's id.
     tx.delete_record("automation_action_step", id)?;
@@ -4051,6 +4080,165 @@ fn file_name_free(tx: &WriteTx<'_>, step_id: i64, name: &str, except: Option<i64
         .any(|f| f.name == name && Some(f.id) != except);
     if taken {
         return Err(Error::invalid(format!("the step already reads a file called '{name}'")));
+    }
+    Ok(())
+}
+
+// ───────────────────────────── MCP servers a clean-room step is handed ─────────────────────────────
+
+/// **Hand a clean-room step an MCP server** — an inspection tool the agent may call, started over stdio
+/// as `command` with `args` (`AMB-D-1225`). It goes to the bottom of the step's list. `tools` are the
+/// server's tools the agent is let use; none lets it use them all.
+///
+/// Refused on a step not run in a clean room: an agent outside one already reads whatever MCP servers
+/// its own settings name. Refused too are a name the step already hands a server under, a name the agent
+/// could not call a tool by ([`checked_server_name`]), and Amenbo's own server ([`checked_server`]).
+pub fn step_mcp_add(
+    tx: &WriteTx<'_>,
+    step_id: i64,
+    name: &str,
+    command: &str,
+    args: &[String],
+    tools: &[String],
+) -> Result<AutomationStepMcp> {
+    let step = live_step(tx, step_id)?;
+    rewritable(tx, Def::Step(step_id))?;
+    if !step.clean_room {
+        return Err(Error::invalid(format!(
+            "step '{}' is not run in a clean room, and only a step run in one is handed MCP servers",
+            step.name
+        )));
+    }
+    let name = checked_server_name(name)?;
+    server_name_free(tx, step_id, &name, None)?;
+    let sibs = read::automation_step_mcp_siblings(tx.conn(), step_id, None)?;
+    let order_key = place(&sibs, &Position::Bottom)?;
+    let now = Timestamp::now();
+    let server = AutomationStepMcp {
+        id: read::next_id(tx.conn(), "automation_step_mcp")?,
+        step_id,
+        name,
+        command: command.trim().to_string(),
+        args: args.to_vec(),
+        tools: checked_tools(tools)?,
+        order_key,
+        created_at: now,
+        updated_at: now,
+    };
+    checked_server(&server)?;
+    emit_create(tx, record::automation_step_mcp(&server))?;
+    Ok(server)
+}
+
+/// Change an MCP server a step is handed: its name, the program it is started as, that program's
+/// arguments, or the tools the agent is let use. Only the `Some` fields are written, and `args` and
+/// `tools` are written whole. What [`step_mcp_add`] refuses is refused here too.
+pub fn step_mcp_update(
+    tx: &WriteTx<'_>,
+    id: i64,
+    name: Option<&str>,
+    command: Option<&str>,
+    args: Option<&[String]>,
+    tools: Option<&[String]>,
+) -> Result<AutomationStepMcp> {
+    let before = live_step_mcp(tx, id)?;
+    rewritable(tx, Def::Step(before.step_id))?;
+    let mut after = before.clone();
+    if let Some(name) = name {
+        let name = checked_server_name(name)?;
+        server_name_free(tx, before.step_id, &name, Some(id))?;
+        after.name = name;
+    }
+    if let Some(command) = command {
+        after.command = command.trim().to_string();
+    }
+    if let Some(args) = args {
+        after.args = args.to_vec();
+    }
+    if let Some(tools) = tools {
+        after.tools = checked_tools(tools)?;
+    }
+    checked_server(&after)?;
+    after.updated_at = Timestamp::now();
+    emit_update(tx, record::automation_step_mcp(&before), record::automation_step_mcp(&after))?;
+    Ok(after)
+}
+
+/// Stop handing a step an MCP server.
+pub fn step_mcp_delete(tx: &WriteTx<'_>, id: i64) -> Result<()> {
+    let server = live_step_mcp(tx, id)?;
+    rewritable(tx, Def::Step(server.step_id))?;
+    tx.delete_record("automation_step_mcp", id)?;
+    Ok(())
+}
+
+/// **A name the agent calls a server's tools by** — `mcp__<name>__<tool>`. Letters, digits, `-` and `_`
+/// alone, so the name reads back out of a tool's name as it went in. `amenbo` is refused: Amenbo's own
+/// server is never handed to a clean room, which would let the agent run any of its commands.
+fn checked_server_name(name: &str) -> Result<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(Error::invalid("an MCP server's name cannot be empty"));
+    }
+    if !is_tool_word(name) {
+        return Err(Error::invalid(format!(
+            "'{name}' cannot name an MCP server — use letters, digits, '-' and '_' alone"
+        )));
+    }
+    if name.eq_ignore_ascii_case("amenbo") {
+        return Err(Error::invalid("Amenbo's own MCP server is not handed to a clean room"));
+    }
+    Ok(name.to_string())
+}
+
+/// **The tools of a server the agent is let use**, by the server's own names: each one a name the agent
+/// can call, and none twice.
+fn checked_tools(tools: &[String]) -> Result<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for tool in tools {
+        let tool = tool.trim();
+        if !is_tool_word(tool) {
+            return Err(Error::invalid(format!(
+                "'{tool}' cannot name an MCP tool — use letters, digits, '-' and '_' alone"
+            )));
+        }
+        if out.iter().any(|t| t == tool) {
+            return Err(Error::invalid(format!("the tool '{tool}' is named twice")));
+        }
+        out.push(tool.to_string());
+    }
+    Ok(out)
+}
+
+/// Letters, digits, `-` and `_`, and at least one of them.
+fn is_tool_word(word: &str) -> bool {
+    !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// **The program a server is started as**: one is written, and it is not `amenbo mcp` — Amenbo's own
+/// server, under whatever name this machine's build of it goes by, is never handed to a clean room.
+fn checked_server(server: &AutomationStepMcp) -> Result<()> {
+    if server.command.is_empty() {
+        return Err(Error::invalid(format!("MCP server '{}' needs the program it is started as", server.name)));
+    }
+    let program = std::path::Path::new(&server.command)
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if program.starts_with("amenbo") && server.args.iter().any(|arg| arg.trim() == "mcp") {
+        return Err(Error::invalid("Amenbo's own MCP server is not handed to a clean room"));
+    }
+    Ok(())
+}
+
+/// **One name to one server within a step**: the agent calls a tool by the server's name, and two under
+/// one name would leave it calling either. `except` is the row being renamed.
+fn server_name_free(tx: &WriteTx<'_>, step_id: i64, name: &str, except: Option<i64>) -> Result<()> {
+    let taken = read::automation_step_mcps_of(tx.conn(), step_id)?
+        .iter()
+        .any(|m| m.name == name && Some(m.id) != except);
+    if taken {
+        return Err(Error::invalid(format!("the step is already handed an MCP server called '{name}'")));
     }
     Ok(())
 }
@@ -8815,6 +9003,114 @@ mod tests {
             action_discard(tx, action.id).expect("go back to the version");
             assert_eq!(read::automation_step_file(tx.conn(), read_one.id).unwrap(), Some(read_one), "back under its id");
             assert_eq!(live_port(tx, file.id).unwrap().place_at.as_deref(), Some("docs/plan.md"));
+        });
+    }
+
+    fn strings(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| (*w).to_string()).collect()
+    }
+
+    /// **A clean-room step is handed MCP servers one by one**, each by a name unique within the step, and
+    /// they are rewritten and taken off one by one. A step outside a clean room, a name the agent could
+    /// not call a tool by, and Amenbo's own server are refused, and a refusal writes nothing. A step
+    /// handed one cannot be taken out of its clean room until it is taken off, and the servers go with
+    /// the step.
+    #[test]
+    fn a_clean_room_step_is_handed_mcp_servers_and_they_are_rewritten() {
+        with_tx(|tx| {
+            let action = action_add(tx, None, "確かめる", "").expect("add action");
+            let plain = step_add(tx, action.id, NewStep::new("書く", "write")).expect("add a step");
+            assert!(
+                matches!(step_mcp_add(tx, plain.id, "lint", "lint-mcp", &[], &[]), Err(Error::Invalid(_))),
+                "only a clean room is handed a server"
+            );
+            let step = step_add(tx, action.id, NewStep { clean_room: true, ..NewStep::new("読む", "read") })
+                .expect("add a clean-room step");
+            let lint = step_mcp_add(tx, step.id, " lint ", " lint-mcp ", &strings(&["--stdio"]), &strings(&["check", " fix "]))
+                .expect("hand it a linter");
+            assert_eq!((lint.name.as_str(), lint.command.as_str()), ("lint", "lint-mcp"));
+            assert_eq!((lint.args.clone(), lint.tools.clone()), (strings(&["--stdio"]), strings(&["check", "fix"])));
+            let spell = step_mcp_add(tx, step.id, "spell", "/opt/spell/bin/server", &[], &[]).expect("and every tool of another");
+            let listed: Vec<String> =
+                read::automation_step_mcps_of(tx.conn(), step.id).unwrap().into_iter().map(|m| m.name).collect();
+            assert_eq!(listed, ["lint", "spell"], "in the order they were handed");
+            assert_eq!(read::automation_step_mcp(tx.conn(), lint.id).unwrap(), Some(lint.clone()), "read back as written");
+
+            for (name, command, args, tools) in [
+                ("", "x", vec![], vec![]),
+                ("lint", "x", vec![], vec![]),
+                ("with space", "x", vec![], vec![]),
+                ("Amenbo", "x", vec![], vec![]),
+                ("other", "", vec![], vec![]),
+                ("other", "x", vec![], strings(&["a b"])),
+                ("other", "x", vec![], strings(&["check", "check"])),
+                ("other", "amenbo", strings(&["mcp"]), vec![]),
+                ("other", "/Applications/Amenbo.app/Contents/MacOS/amenbo-dev", strings(&["mcp"]), vec![]),
+            ] {
+                assert!(
+                    matches!(step_mcp_add(tx, step.id, name, command, &args, &tools), Err(Error::Invalid(_))),
+                    "{name:?} {command:?} {args:?} {tools:?}"
+                );
+            }
+            assert!(matches!(step_mcp_update(tx, spell.id, Some("lint"), None, None, None), Err(Error::Invalid(_))));
+            assert!(matches!(
+                step_mcp_update(tx, spell.id, None, Some("amenbo"), Some(strings(&["mcp"]).as_slice()), None),
+                Err(Error::Invalid(_))
+            ));
+            assert_eq!(read::automation_step_mcp(tx.conn(), spell.id).unwrap(), Some(spell.clone()), "a refusal writes nothing");
+
+            let rewritten = step_mcp_update(tx, spell.id, Some("words"), Some("words-mcp"), Some(&[][..]), Some(strings(&["look_up"]).as_slice()))
+                .expect("rewrite");
+            assert_eq!(
+                (rewritten.name.as_str(), rewritten.command.as_str(), rewritten.args.is_empty(), rewritten.tools.clone()),
+                ("words", "words-mcp", true, strings(&["look_up"]))
+            );
+            step_mcp_update(tx, lint.id, Some("lint"), None, None, None).expect("keep its own name");
+
+            let take_out = |tx: &WriteTx<'_>| {
+                step_update(tx, step.id, None, None, None, None, None, None, None, None, None, None, None, Some(false))
+            };
+            assert!(matches!(take_out(tx), Err(Error::Invalid(_))), "it is handed servers");
+            step_mcp_delete(tx, lint.id).expect("take one off");
+            assert_eq!(read::automation_step_mcps_of(tx.conn(), step.id).unwrap(), vec![rewritten.clone()]);
+            step_delete(tx, step.id).expect("delete the step");
+            assert!(read::automation_step_mcp(tx.conn(), rewritten.id).unwrap().is_none(), "the servers go with the step");
+
+            let empty = step_add(tx, action.id, NewStep { clean_room: true, ..NewStep::new("空", "") }).expect("add");
+            step_update(tx, empty.id, None, None, None, None, None, None, None, None, None, None, None, Some(false))
+                .expect("a step handed none comes out of its clean room");
+        });
+    }
+
+    /// **A version saved before steps were handed MCP servers is still the action as it stands**: it
+    /// holds `[]`, so an older version is not taken for unsaved work. Handing a server is unsaved until
+    /// saved, is held by the version, and is thrown away with the draft.
+    #[test]
+    fn mcp_servers_are_part_of_a_version() {
+        with_tx(|tx| {
+            let action = action_add(tx, None, "確かめる", "").expect("add action");
+            let step = fill(tx, action.id);
+            step_update(tx, step.id, None, None, None, None, None, None, None, None, None, None, None, Some(true))
+                .expect("into a clean room");
+            let saved = action_save(tx, action.id).expect("save");
+            assert_eq!(saved.mcp, "[]");
+            assert!(!action_unsaved(tx.conn(), action.id).expect("unsaved"));
+
+            let lint = step_mcp_add(tx, step.id, "lint", "lint-mcp", &[], &[]).expect("hand it a server");
+            assert!(action_unsaved(tx.conn(), action.id).expect("unsaved"), "a server handed is part of the version");
+            action_discard(tx, action.id).expect("throw it away");
+            assert!(read::automation_step_mcp(tx.conn(), lint.id).unwrap().is_none());
+            assert!(!action_unsaved(tx.conn(), action.id).expect("unsaved"));
+
+            let lint = step_mcp_add(tx, step.id, "lint", "lint-mcp", &strings(&["--stdio"]), &strings(&["check"]))
+                .expect("hand it a server");
+            let saved = action_save(tx, action.id).expect("save again");
+            let held: Vec<AutomationStepMcp> = serde_json::from_str(&saved.mcp).expect("read the servers back");
+            assert_eq!(held, vec![lint.clone()]);
+
+            step_mcp_delete(tx, lint.id).expect("take it off");
+            action_discard(tx, action.id).expect("go back to the version");
+            assert_eq!(read::automation_step_mcp(tx.conn(), lint.id).unwrap(), Some(lint), "back under its id");
         });
     }
 

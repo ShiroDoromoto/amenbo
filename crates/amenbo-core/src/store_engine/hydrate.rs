@@ -41,7 +41,7 @@ use crate::model::{
     AutomationPort, AutomationPortDirection, AutomationPortKind,
     AutomationPortOwner, AutomationRun, AutomationRunStatus,
     AutomationRunPass, AutomationRunStep, AutomationRunStepStatus, AutomationRunTask, AutomationRunValue,
-    AutomationFailureValue, AutomationStep, AutomationStepFile, AutomationStoppedReason, AutomationTrigger, AutomationTriggerValue,
+    AutomationFailureValue, AutomationStep, AutomationStepFile, AutomationStepMcp, AutomationStoppedReason, AutomationTrigger, AutomationTriggerValue,
     AutomationVersion, AutomationWire, Database, RoleStart, TakeOrder, TriggerCondition, TriggerRefusal, TriggerTask,
     TriggerWhen,
     Decision, DecisionComment, DecisionDimensionValue, DecisionEdge, DecisionEdgeKind,
@@ -832,6 +832,30 @@ pub(super) fn automation_step_file_row(r: &Row) -> rusqlite::Result<AutomationSt
     })
 }
 
+/// One MCP server a clean-room step is handed, read back from its row. `args` and `tools` are JSON
+/// arrays, and `''` — the column's default — reads as none.
+pub(super) fn automation_step_mcp_row(r: &Row) -> rusqlite::Result<AutomationStepMcp> {
+    const C: col::automation_step_mcp::Cols = col::automation_step_mcp::ALL;
+    let (created_at, updated_at) = audit(r, C.created_at, C.updated_at)?;
+    let list = |raw: String, what: &str| -> rusqlite::Result<Vec<String>> {
+        match raw.as_str() {
+            "" => Ok(Vec::new()),
+            json => serde_json::from_str(json).map_err(|e| bad(format!("bad {what} {json:?}: {e}"))),
+        }
+    };
+    Ok(AutomationStepMcp {
+        id: get(r, C.id)?,
+        step_id: get(r, C.step_id)?,
+        name: get(r, C.name)?,
+        command: get(r, C.command)?,
+        args: list(get(r, C.args)?, "args")?,
+        tools: list(get(r, C.tools)?, "tools")?,
+        order_key: get(r, C.order_key)?,
+        created_at,
+        updated_at,
+    })
+}
+
 pub(super) fn automation_edge_row(r: &Row) -> rusqlite::Result<AutomationEdge> {
     const C: col::automation_edge::Cols = col::automation_edge::ALL;
     let (created_at, updated_at) = audit(r, C.created_at, C.updated_at)?;
@@ -954,6 +978,7 @@ pub(super) fn automation_action_version_row(r: &Row) -> rusqlite::Result<Automat
         wires: get(r, C.wires)?,
         one_at_a_time: get(r, C.one_at_a_time)?,
         files: get(r, C.files)?,
+        mcp: get(r, C.mcp)?,
         created_at,
         updated_at,
     })

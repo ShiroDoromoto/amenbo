@@ -7021,6 +7021,36 @@ pub fn automation_port_by_name(
         .next())
 }
 
+/// The `automation_step_file` record with this id.
+pub fn automation_step_file(conn: &Connection, id: i64) -> Result<Option<crate::model::AutomationStepFile>> {
+    super::hydrate::row_by_id(conn, "automation_step_file", id, super::hydrate::automation_step_file_row)
+}
+
+/// The files one step is handed to read, in display order.
+pub fn automation_step_files_of(
+    conn: &Connection,
+    step_id: i64,
+) -> Result<Vec<crate::model::AutomationStepFile>> {
+    const F: col::automation_step_file::Cols = col::automation_step_file::ALL;
+    automation_rows(
+        conn,
+        F.table,
+        &Pred::eq(F.step_id, step_id),
+        &[Sort::by(F.order_key), Sort::by(F.id)],
+        super::hydrate::automation_step_file_row,
+    )
+}
+
+/// Live siblings among the files one step is handed to read.
+pub fn automation_step_file_siblings(
+    conn: &Connection,
+    step_id: i64,
+    exclude: Option<i64>,
+) -> Result<Vec<(i64, String)>> {
+    const F: col::automation_step_file::Cols = col::automation_step_file::ALL;
+    order_siblings(conn, F.id, F.order_key, Some(Pred::eq(F.step_id, step_id)), exclude)
+}
+
 /// The settings one owner carries, in display order.
 pub fn automation_cfgs_of(
     conn: &Connection,

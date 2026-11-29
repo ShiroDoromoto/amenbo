@@ -1434,6 +1434,27 @@ datasets! {
         kind: enum_col("value", "file", "task_take", "task_make"),
         required: bool_col,
         order_key: col(ORDER_KEY),
+        // Where the file an output carries is put back, relative to the step's working folder, and
+        // the extension the file is named with. A file output's alone (`kind = 'file'`, `direction =
+        // 'out'`); NULL on every other port, and on a file output that says nothing, whose file stays
+        // where the step wrote it and is named `.md`.
+        place_at: col(OPT),
+        ext: col(OPT),
+    }
+
+    // **A file a step is handed to read**, one file to a row: its name, and where it is, relative to
+    // the step's working folder. No glob and no folder: each file is named one by one. A step is
+    // stopped where a file it reads is not there, unless the file is marked `optional`. The name is what
+    // the step's prompt reads it by, unique within the step.
+    //
+    // `step_id` is a plain key, as `automation_placement_step.step_id` is: deleting a step sweeps these
+    // by hand, and a saved version keeps each row under its own id (`automation_action_version.files`).
+    automation_step_file {
+        step_id: col(KEY_REF),
+        name: col(REQ),
+        path: col(REQ),
+        optional: bool_col,
+        order_key: col(ORDER_KEY),
     }
 
     // **What happens after a way out is taken.** The edge carries no condition of its own: the exit
@@ -1502,7 +1523,7 @@ datasets! {
     // `version` counts up from 1 within one action. A built-in has no rows here: its versions are
     // actions of their own (`AMB-D-1000`).
     //
-    // The six JSON columns hold the rows as they stood — the steps, the ways out of the action and of
+    // The JSON columns hold the rows as they stood — the steps, the ways out of the action and of
     // each step, the inputs and the outputs on those ways out, the action's settings, and the edges and
     // wires drawn inside it — each the row's own record, under its own id. Ids are never reused
     // (`AUTOINCREMENT`), so an edge or a wire in the copy keys its way out and its ports exactly as the
@@ -1521,6 +1542,9 @@ datasets! {
         wires: col(REQ),
         // `automation_action.one_at_a_time` as it stood when this version was saved.
         one_at_a_time: bool_col,
+        // The files each step is handed to read (`automation_step_file`), held as the columns above hold
+        // their rows. A version saved before steps were handed files holds `[]`.
+        files: col(REQ),
     } => "UNIQUE (action_id, version)"
 
     // **One saved version of an automation** — its picture at the moment it was saved, copied whole and

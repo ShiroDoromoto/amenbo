@@ -1717,7 +1717,54 @@ pub const STEPS: &[Step] = &[
         // run's old copies are not given it. No task is touched.
         apply: Apply::Custom(let_a_step_run_in_a_clean_room),
     },
+    Step {
+        to: 156,
+        name: "add automation_step_file, the files a step is handed to read, automation_action_version.files, and automation_port.place_at and ext, where a file output is put back",
+        // **Seeded with nothing.** No step was handed a file to read before, so every step has none, and
+        // every version already saved holds `[]`. No file output said where its file goes, so each one
+        // leaves its file where it was written, named `.md`. A run reads these off the saved version it
+        // points at (`AMB-D-1219`), so the run's old copies are not given them. No task is touched.
+        apply: Apply::Custom(hand_a_step_files_to_read),
+    },
 ];
+
+/// v156: `automation_step_file`, the files a step is handed to read, `automation_action_version.files`,
+/// the same rows as each saved version holds them, and `automation_port.place_at` and `ext`, where the
+/// file a file output carries is put back and what it is named with. No step has a file, every version
+/// already saved holds `[]`, and no output says where its file goes.
+///
+/// **Appended only where missing**, v68's guard and for v53's reason. `automation_run_def` is not given
+/// them: nothing writes or reads that table's rows any more (`AMB-D-1219`).
+fn hand_a_step_files_to_read(ctx: &Ctx<'_>) -> Result<()> {
+    let tx = ctx.tx;
+    tx.execute_batch(AUTOMATION_STEP_FILE_TABLE)?;
+    if !column_names(tx, "automation_action_version")?.iter().any(|c| c == "files") {
+        tx.execute_batch("ALTER TABLE automation_action_version ADD COLUMN files TEXT NOT NULL DEFAULT '';")?;
+    }
+    tx.execute_batch("UPDATE automation_action_version SET files = '[]' WHERE files = '';")?;
+    let columns = column_names(tx, "automation_port")?;
+    if !columns.iter().any(|c| c == "place_at") {
+        tx.execute_batch("ALTER TABLE automation_port ADD COLUMN place_at TEXT;")?;
+    }
+    if !columns.iter().any(|c| c == "ext") {
+        tx.execute_batch("ALTER TABLE automation_port ADD COLUMN ext TEXT;")?;
+    }
+    Ok(())
+}
+
+/// The table v156 lays down — frozen text, like every step's.
+const AUTOMATION_STEP_FILE_TABLE: &str = r"
+CREATE TABLE IF NOT EXISTS automation_step_file (
+    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+    step_id BIGINT NOT NULL DEFAULT 0,
+    name TEXT NOT NULL DEFAULT '',
+    path TEXT NOT NULL DEFAULT '',
+    optional BOOLEAN NOT NULL DEFAULT 0 CHECK(optional IN (0, 1)),
+    order_key TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT '' CHECK(created_at = '' OR created_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z'),
+    updated_at TEXT NOT NULL DEFAULT '' CHECK(updated_at = '' OR updated_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z')
+);
+";
 
 /// v155: `automation_action_step.clean_room` — whether an agent step is run in a clean room
 /// (`AMB-D-1227`). Every step already there is off.
@@ -17374,6 +17421,55 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
+        assert_eq!(on_copies, 0, "nothing reads a run's old copies");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// v156: a step written before it is handed no file, a version saved before it holds `[]`, a file
+    /// output says nothing of where its file goes, and a run's old copies are not given any of it.
+    #[test]
+    fn a_step_written_before_v156_reads_no_file() {
+        let dir = scratch("step-files");
+        let engine = store_at(&dir, 155);
+        engine
+            .conn()
+            .execute_batch(
+                "INSERT INTO project (id, name) VALUES (1, 'A');
+                 INSERT INTO automation_action (id, project_id, name) VALUES (1, 1, 'work');
+                 INSERT INTO automation_action_step (id, action_id, name) VALUES (1, 1, 'write');
+                 INSERT INTO automation_exit (id, owner_kind, owner_id, name) VALUES (1, 'step', 1, '完了');
+                 INSERT INTO automation_port (id, owner_kind, owner_id, direction, name, kind)
+                     VALUES (1, 'exit', 1, 'out', '計画', 'file');
+                 INSERT INTO automation_action_version
+                     (id, action_id, version, steps, exits, ports, cfgs, edges, wires)
+                     VALUES (1, 1, 1, '[]', '[]', '[]', '[]', '[]', '[]');",
+            )
+            .unwrap();
+
+        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+
+        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        let count = |sql: &str| -> i64 { engine.conn().query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(count("SELECT COUNT(*) FROM automation_step_file"), 0, "no step was handed a file");
+        let files: String =
+            engine.conn().query_row("SELECT files FROM automation_action_version WHERE id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(files, "[]", "a version saved before holds none");
+        let (place_at, ext): (Option<String>, Option<String>) = engine
+            .conn()
+            .query_row("SELECT place_at, ext FROM automation_port WHERE id = 1", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!((place_at, ext), (None, None), "no output said where its file goes");
+        engine
+            .conn()
+            .execute_batch(
+                "INSERT INTO automation_step_file (id, step_id, name, path, optional) VALUES (1, 1, '仕様', 'spec.md', 1);",
+            )
+            .unwrap();
+        let refused = engine.conn().execute("UPDATE automation_step_file SET optional = 2 WHERE id = 1", []);
+        assert!(refused.is_err(), "a file is required or not: {refused:?}");
+        let on_copies = count(
+            "SELECT COUNT(*) FROM pragma_table_info('automation_run_def') WHERE name IN ('files', 'place_at', 'ext')",
+        );
         assert_eq!(on_copies, 0, "nothing reads a run's old copies");
         std::fs::remove_dir_all(&dir).ok();
     }

@@ -3258,7 +3258,7 @@ fn on_the_line(mut card: AutomationBuiltinRunDto, line: Option<(String, Vec<Stri
 /// What starting a clean-room step's agent came to.
 enum RoomStart {
     /// Its agent is running in its room, what it prints drawn in the terminal beside it.
-    Started(amenbo_core::ops::automation_clean_room::Started, crate::pty::PipedTerminal),
+    Started(amenbo_core::ops::automation_clean_room::Started, Box<crate::pty::PipedTerminal>),
     /// The step has already ended — a file it reads was not there, and it left by the error way out
     /// ([`amenbo_core::ops::automation_report::room_placed`]). Nothing was started.
     Ended,
@@ -3312,7 +3312,7 @@ fn start_clean_room(
     }
     let terminal = crate::pty::open_piped(app, run_id);
     match clean_room::start(&program, &args, &dir, &ready.text, terminal.echo()) {
-        Ok(started) => RoomStart::Started(started, terminal),
+        Ok(started) => RoomStart::Started(started, Box::new(terminal)),
         Err(why) => {
             terminal.discard();
             RoomStart::NotStarted(format!("'{program}' could not be started: {why}"))

@@ -352,6 +352,8 @@ pub fn clean_room_line(launch: &Launch, model: Option<&str>) -> Option<Vec<Strin
         args.push(model.to_string());
     }
     Some(args)
+}
+
 /// **How a provider is handed MCP servers** for a step run in a clean room (`AMB-D-1225`): the flag a
 /// file of servers goes behind, and the flag the tools the agent is let use go behind.
 ///

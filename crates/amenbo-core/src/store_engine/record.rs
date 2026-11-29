@@ -24,7 +24,7 @@ use crate::model::{
     AutomationEdge, AutomationExit, AutomationPlacement, AutomationPlacementStep, AutomationPort,
     AutomationLaunch, AutomationLaunchRole, AutomationRole, AutomationRun,
     AutomationRunPass, AutomationRunStep, AutomationRunTask, AutomationRunValue,
-    AutomationFailureValue, AutomationStep, AutomationTrigger, AutomationTriggerValue, AutomationVersion,
+    AutomationFailureValue, AutomationStep, AutomationStepFile, AutomationTrigger, AutomationTriggerValue, AutomationVersion,
     TriggerTask, TriggerWhen,
     AutomationWire, Database, Decision, DecisionComment, DecisionDimensionValue,
     DecisionEdge, DecisionMadeIn, DecisionTaskLink,
@@ -824,9 +824,29 @@ pub fn automation_port(p: &AutomationPort) -> Record {
                 ("kind", tv(p.kind.as_str())),
                 ("required", bv(p.required)),
                 ("order_key", tv(&p.order_key)),
+                ("place_at", ov(&p.place_at)),
+                ("ext", ov(&p.ext)),
             ],
             &p.created_at,
             &p.updated_at,
+        ),
+    )
+}
+
+pub fn automation_step_file(f: &AutomationStepFile) -> Record {
+    Record::new(
+        "automation_step_file",
+        f.id,
+        with_audit(
+            vec![
+                ("step_id", kv(f.step_id)),
+                ("name", tv(&f.name)),
+                ("path", tv(&f.path)),
+                ("optional", bv(f.optional)),
+                ("order_key", tv(&f.order_key)),
+            ],
+            &f.created_at,
+            &f.updated_at,
         ),
     )
 }
@@ -968,6 +988,7 @@ pub fn automation_action_version(v: &AutomationActionVersion) -> Record {
                 ("edges", tv(&v.edges)),
                 ("wires", tv(&v.wires)),
                 ("one_at_a_time", bv(v.one_at_a_time)),
+                ("files", tv(&v.files)),
             ],
             &v.created_at,
             &v.updated_at,

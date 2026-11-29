@@ -2516,7 +2516,7 @@ impl Store {
         required: Option<bool>,
     ) -> Result<crate::model::AutomationPort> {
         self.write_one(&[WriteTarget::AutomationPart(AutomationPart::Port, id)], |tx| {
-            crate::ops::automation::port_update(tx, id, name, kind, required)
+            crate::ops::automation::port_update(tx, id, name, kind, required, None, None)
         })
     }
 

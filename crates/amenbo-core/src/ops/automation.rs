@@ -48,7 +48,7 @@ use crate::model::{
     AutomationCfgOwner, AutomationEdge, AutomationEnds, AutomationExit,
     AutomationOwner, AutomationPictureOwner, AutomationPlacement, AutomationPlacementStep,
     AutomationPort, AutomationPortDirection, AutomationPortKind, AutomationPortOwner, AutomationRole,
-    AutomationStep, AutomationVersion, AutomationWire, StepScript, ACTION_BOUNDARY,
+    AutomationStep, AutomationStepFile, AutomationVersion, AutomationWire, StepScript, ACTION_BOUNDARY,
     DEFAULT_MAX_TIMES, DEFAULT_ROLE_HEADCOUNT, DEFAULT_SCRIPT_TIMEOUT_MINUTES, DONE_EXIT,
     ERROR_EXIT, FailuresTo, MAX_EXPECTED_MINUTES, MAX_ROLE_HEADCOUNT, MAX_RUN_LIMIT, MAX_SCRIPT_TIMEOUT_MINUTES,
     AutomationFailureValue, AutomationTrigger, AutomationTriggerValue, Priority, RoleStart, TakeOrder,
@@ -121,6 +121,10 @@ fn live_exit(tx: &WriteTx<'_>, id: i64) -> Result<AutomationExit> {
 
 fn live_port(tx: &WriteTx<'_>, id: i64) -> Result<AutomationPort> {
     read::automation_port(tx.conn(), id)?.ok_or_else(|| not_found("port", id))
+}
+
+fn live_step_file(tx: &WriteTx<'_>, id: i64) -> Result<AutomationStepFile> {
+    read::automation_step_file(tx.conn(), id)?.ok_or_else(|| not_found("file to read", id))
 }
 
 fn live_cfg(tx: &WriteTx<'_>, id: i64) -> Result<AutomationCfg> {
@@ -921,6 +925,7 @@ pub fn action_discard(tx: &WriteTx<'_>, action_id: i64) -> Result<AutomationActi
     }
     restore_rows(tx, &draft.wires, &saved.wires, record::automation_wire)?;
     restore_rows(tx, &draft.edges, &saved.edges, record::automation_edge)?;
+    restore_rows(tx, &draft.files, &saved.files, record::automation_step_file)?;
     restore_rows(tx, &draft.ports, &saved.ports, record::automation_port)?;
     restore_rows(tx, &draft.exits, &saved.exits, record::automation_exit)?;
     restore_rows(tx, &draft.cfgs, &saved.cfgs, record::automation_cfg)?;
@@ -928,17 +933,18 @@ pub fn action_discard(tx: &WriteTx<'_>, action_id: i64) -> Result<AutomationActi
     Ok(saved)
 }
 
-/// **What is inside one action** — the steps, the ways out of the action and of each step, the inputs
-/// and the outputs on those ways out, the settings the action declares, the edges and wires drawn inside
-/// it, the step it opens first, and whether one run at a time may be inside it. Read either off the
-/// action's rows as they stand now ([`Self::live`]) or off one saved version of it, and asked the same
-/// way either way.
+/// **What is inside one action** — the steps, the files each step is handed to read, the ways out of the
+/// action and of each step, the inputs and the outputs on those ways out, the settings the action
+/// declares, the edges and wires drawn inside it, the step it opens first, and whether one run at a time
+/// may be inside it. Read either off the action's rows as they stand now ([`Self::live`]) or off one
+/// saved version of it, and asked the same way either way.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ActionDef {
     pub action_id: i64,
     pub entry_step_id: Option<i64>,
     pub one_at_a_time: bool,
     pub steps: Vec<AutomationStep>,
+    pub files: Vec<AutomationStepFile>,
     pub exits: Vec<AutomationExit>,
     pub ports: Vec<AutomationPort>,
     pub cfgs: Vec<AutomationCfg>,
@@ -953,7 +959,9 @@ impl ActionDef {
         let steps = read::automation_action_steps_of(conn, action_id)?;
         let mut exits = read::automation_exits_of(conn, AutomationOwner::Action, action_id)?;
         let mut ports = read::automation_ports_of(conn, AutomationPortOwner::Action, action_id, into)?;
+        let mut files = Vec::new();
         for step in &steps {
+            files.extend(read::automation_step_files_of(conn, step.id)?);
             exits.extend(read::automation_exits_of(conn, AutomationOwner::Step, step.id)?);
             ports.extend(read::automation_ports_of(conn, AutomationPortOwner::Step, step.id, into)?);
         }
@@ -966,6 +974,7 @@ impl ActionDef {
             entry_step_id: action.as_ref().and_then(|a| a.entry_step_id),
             one_at_a_time: action.is_some_and(|a| a.one_at_a_time),
             steps,
+            files,
             exits,
             ports,
             cfgs: read::automation_cfgs_of(conn, AutomationCfgOwner::Action, action_id)?,
@@ -989,12 +998,19 @@ impl ActionDef {
             entry_step_id: saved.entry_step_id,
             one_at_a_time: saved.one_at_a_time,
             steps: serde_json::from_str(&saved.steps)?,
+            // A row written without the column holds its default, `''`: a step handed nothing.
+            files: if saved.files.is_empty() { Vec::new() } else { serde_json::from_str(&saved.files)? },
             exits: serde_json::from_str(&saved.exits)?,
             ports: serde_json::from_str(&saved.ports)?,
             cfgs: serde_json::from_str(&saved.cfgs)?,
             edges: serde_json::from_str(&saved.edges)?,
             wires: serde_json::from_str(&saved.wires)?,
         })
+    }
+
+    /// The files one step is handed to read, in display order.
+    pub fn files_of(&self, step_id: i64) -> Vec<AutomationStepFile> {
+        self.files.iter().filter(|f| f.step_id == step_id).cloned().collect()
     }
 
     /// The ways out one owner inside the action declares, in display order.
@@ -1074,6 +1090,7 @@ impl ActionDef {
         Ok(self.entry_step_id == saved.entry_step_id
             && self.one_at_a_time == saved.one_at_a_time
             && same_rows(&self.steps, &saved.steps)?
+            && same_rows(&self.files, &saved.files)?
             && same_rows(&self.exits, &saved.exits)?
             && same_rows(&self.ports, &saved.ports)?
             && same_rows(&self.cfgs, &saved.cfgs)?
@@ -1152,6 +1169,7 @@ pub fn action_version_add(tx: &WriteTx<'_>, action_id: i64) -> Result<Automation
         edges: serde_json::to_string(&def.edges).map_err(Error::from)?,
         wires: serde_json::to_string(&def.wires).map_err(Error::from)?,
         one_at_a_time: def.one_at_a_time,
+        files: serde_json::to_string(&def.files).map_err(Error::from)?,
         created_at: now,
         updated_at: now,
     };
@@ -3947,8 +3965,93 @@ pub fn step_delete(tx: &WriteTx<'_>, id: i64) -> Result<()> {
 fn delete_step_row(tx: &WriteTx<'_>, id: i64) -> Result<()> {
     delete_lines_naming_box(tx, AutomationPictureOwner::Action, id)?;
     delete_declarations(tx, AutomationOwner::Step, AutomationPortOwner::Step, id)?;
+    for file in read::automation_step_files_of(tx.conn(), id)? {
+        tx.delete_record("automation_step_file", file.id)?;
+    }
     // Who each placement chose for it stays: the version a placement points at keeps the step's id.
     tx.delete_record("automation_action_step", id)?;
+    Ok(())
+}
+
+// ───────────────────────────── files a step reads ─────────────────────────────
+
+/// **Hand a step a file to read**: its name, which the step's prompt reads it by, and where it is,
+/// relative to the step's working folder ([`checked_relative_path`]). It goes to the bottom of the
+/// step's list. A name the step already reads a file by is refused. Required unless `optional`.
+pub fn step_file_add(
+    tx: &WriteTx<'_>,
+    step_id: i64,
+    name: &str,
+    path: &str,
+    optional: bool,
+) -> Result<AutomationStepFile> {
+    live_step(tx, step_id)?;
+    rewritable(tx, Def::Step(step_id))?;
+    let name = checked_name("file", name)?;
+    file_name_free(tx, step_id, &name, None)?;
+    let path = checked_relative_path("the file to read", path)?;
+    let sibs = read::automation_step_file_siblings(tx.conn(), step_id, None)?;
+    let order_key = place(&sibs, &Position::Bottom)?;
+    let now = Timestamp::now();
+    let file = AutomationStepFile {
+        id: read::next_id(tx.conn(), "automation_step_file")?,
+        step_id,
+        name,
+        path,
+        optional,
+        order_key,
+        created_at: now,
+        updated_at: now,
+    };
+    emit_create(tx, record::automation_step_file(&file))?;
+    Ok(file)
+}
+
+/// Change a file a step reads: its name, where it is, or whether the step goes on without it. Only the
+/// `Some` fields are written.
+pub fn step_file_update(
+    tx: &WriteTx<'_>,
+    id: i64,
+    name: Option<&str>,
+    path: Option<&str>,
+    optional: Option<bool>,
+) -> Result<AutomationStepFile> {
+    let before = live_step_file(tx, id)?;
+    rewritable(tx, Def::Step(before.step_id))?;
+    let mut after = before.clone();
+    if let Some(name) = name {
+        let name = checked_name("file", name)?;
+        file_name_free(tx, before.step_id, &name, Some(id))?;
+        after.name = name;
+    }
+    if let Some(path) = path {
+        after.path = checked_relative_path("the file to read", path)?;
+    }
+    if let Some(optional) = optional {
+        after.optional = optional;
+    }
+    after.updated_at = Timestamp::now();
+    emit_update(tx, record::automation_step_file(&before), record::automation_step_file(&after))?;
+    Ok(after)
+}
+
+/// Stop handing a step a file to read.
+pub fn step_file_delete(tx: &WriteTx<'_>, id: i64) -> Result<()> {
+    let file = live_step_file(tx, id)?;
+    rewritable(tx, Def::Step(file.step_id))?;
+    tx.delete_record("automation_step_file", id)?;
+    Ok(())
+}
+
+/// **One name to one file within a step**: the step's prompt reads a file by its name, and two under one
+/// name would leave it reading either. `except` is the row being renamed.
+fn file_name_free(tx: &WriteTx<'_>, step_id: i64, name: &str, except: Option<i64>) -> Result<()> {
+    let taken = read::automation_step_files_of(tx.conn(), step_id)?
+        .iter()
+        .any(|f| f.name == name && Some(f.id) != except);
+    if taken {
+        return Err(Error::invalid(format!("the step already reads a file called '{name}'")));
+    }
     Ok(())
 }
 
@@ -4147,6 +4250,8 @@ pub(crate) fn declare_port(
         kind,
         required,
         order_key,
+        place_at: None,
+        ext: None,
         created_at: now,
         updated_at: now,
     };
@@ -4154,7 +4259,10 @@ pub(crate) fn declare_port(
     Ok(port)
 }
 
-/// Change a port's name, what it carries, or whether it is required. Only the `Some` fields are written.
+/// Change a port's name, what it carries, whether it is required, or, on a file output, where its file
+/// is put back and the extension it is named with. Only the `Some` fields are written, and `place_at` or
+/// `ext` with `Some(None)` takes it off. A port that ends up with either while it is not a file output is
+/// refused ([`checked_file_out`]).
 ///
 /// Renaming leaves every wire on the port standing: a wire keys the port it joins, not its name
 /// (`AMB-D-961`).
@@ -4164,6 +4272,8 @@ pub fn port_update(
     name: Option<&str>,
     kind: Option<AutomationPortKind>,
     required: Option<bool>,
+    place_at: Option<Option<&str>>,
+    ext: Option<Option<&str>>,
 ) -> Result<AutomationPort> {
     let before = live_port(tx, id)?;
     rewritable(tx, def_of_port_owner(tx, before.owner_kind, before.owner_id)?)?;
@@ -4190,9 +4300,72 @@ pub fn port_update(
     if let Some(required) = required {
         after.required = required;
     }
+    if let Some(place_at) = place_at {
+        after.place_at = place_at.map(|p| checked_relative_path("the place a file is put back", p)).transpose()?;
+    }
+    if let Some(ext) = ext {
+        after.ext = ext.map(checked_ext).transpose()?;
+    }
+    checked_file_out(&after)?;
     after.updated_at = Timestamp::now();
     emit_update(tx, record::automation_port(&before), record::automation_port(&after))?;
     Ok(after)
+}
+
+/// **Only a file output says where its file goes**: where it is put back and the extension it is named
+/// with are about the file a way out hands on, and an input or an output carrying anything else has no
+/// such file. Read off the port as it is to be saved, so a kind and a place written together are refused
+/// whichever came first.
+fn checked_file_out(port: &AutomationPort) -> Result<()> {
+    let file_out = port.direction == AutomationPortDirection::Out && port.kind == AutomationPortKind::File;
+    if file_out || (port.place_at.is_none() && port.ext.is_none()) {
+        return Ok(());
+    }
+    Err(Error::invalid(format!(
+        "port '{}' is not a file output, and only a file output says where its file is put back and what \
+         it is named with — take those off to change what it carries",
+        port.name
+    )))
+}
+
+/// **A path a step reads or puts a file back at**: one file, relative to the step's working folder, and
+/// inside it. An absolute path, a `..` that climbs out and a path ending in a folder are refused.
+fn checked_relative_path(what: &str, path: &str) -> Result<String> {
+    use std::path::Component;
+    let path = path.trim();
+    if path.is_empty() {
+        return Err(Error::invalid(format!("{what} cannot be empty")));
+    }
+    let refused = |why: &str| Err(Error::invalid(format!("{what} '{path}' {why}")));
+    if path.ends_with('/') || path.ends_with('\\') {
+        return refused("names a folder — name one file");
+    }
+    let mut names_a_file = false;
+    for part in std::path::Path::new(path).components() {
+        match part {
+            Component::Normal(_) => names_a_file = true,
+            Component::CurDir => {}
+            Component::ParentDir => return refused("climbs out of the working folder with '..'"),
+            Component::RootDir | Component::Prefix(_) => {
+                return refused("is not relative to the working folder");
+            }
+        }
+    }
+    if !names_a_file {
+        return refused("names no file");
+    }
+    Ok(path.to_string())
+}
+
+/// The extension a file output's file is named with: a dot and what follows it (`.json`), with no
+/// folder in it.
+fn checked_ext(ext: &str) -> Result<String> {
+    let ext = ext.trim();
+    let bad = ext.len() < 2 || !ext.starts_with('.') || ext.contains(['/', '\\']) || ext.contains(char::is_whitespace);
+    if bad {
+        return Err(Error::invalid(format!("'{ext}' is not an extension — write it with its dot, as '.json'")));
+    }
+    Ok(ext.to_string())
 }
 
 /// Reorder a port within its owner's list for that direction.
@@ -6382,7 +6555,7 @@ mod tests {
                     true,
                 )
                 .expect("declare a value");
-                port_update(tx, note.id, None, Some(AutomationPortKind::TaskTake), None)
+                port_update(tx, note.id, None, Some(AutomationPortKind::TaskTake), None, None, None)
                     .expect_err("turning an output into the task taken is refused");
                 assert_eq!(live_port(tx, note.id).expect("read").kind, AutomationPortKind::Value);
             }
@@ -6398,7 +6571,7 @@ mod tests {
                 true,
             )
             .expect("an input reads the task taken");
-            port_update(tx, input.id, None, Some(AutomationPortKind::TaskTake), Some(false))
+            port_update(tx, input.id, None, Some(AutomationPortKind::TaskTake), Some(false), None, None)
                 .expect("an input may stay the task taken");
         });
     }
@@ -7342,8 +7515,8 @@ mod tests {
             let wire = wire_add(tx, on, from.id, None, "差分", to.id, "差分").expect("wire");
             assert_eq!((wire.from_port_id, wire.to_port_id), (out.id, into.id));
 
-            port_update(tx, out.id, Some("変更点"), None, None).expect("rename the output");
-            port_update(tx, into.id, Some("見る差分"), None, None).expect("rename the input");
+            port_update(tx, out.id, Some("変更点"), None, None, None, None).expect("rename the output");
+            port_update(tx, into.id, Some("見る差分"), None, None, None, None).expect("rename the input");
             assert_eq!(
                 read::automation_wire(tx.conn(), wire.id).expect("read").map(|w| (w.from_port_id, w.to_port_id)),
                 Some((out.id, into.id)),
@@ -7441,7 +7614,7 @@ mod tests {
 
             exit_delete(tx, gone_exit.id).expect("delete the way out");
             port_delete(tx, outs[1].id).expect("delete the output");
-            port_update(tx, outs[0].id, Some("変更点"), None, None).expect("rename the output");
+            port_update(tx, outs[0].id, Some("変更点"), None, None, None, None).expect("rename the output");
             step_delete(tx, gone_step.id).expect("delete the step");
             action_version_add(tx, action.id).expect("save version 2");
             let moved = placement_version_set(tx, placed.id, 2).expect("onto version 2");
@@ -7582,7 +7755,7 @@ mod tests {
             )
             .expect("read")
             .expect("the input");
-            port_update(tx, into.id, None, Some(AutomationPortKind::File), None).expect("retype it");
+            port_update(tx, into.id, None, Some(AutomationPortKind::File), None, None, None).expect("retype it");
             let (wire, drawn) = draw_wire(
                 tx,
                 AutomationPictureOwner::Automation,
@@ -8520,6 +8693,131 @@ mod tests {
         });
     }
 
+    /// **A step is handed files to read one by one**, each by a name unique within the step and a path
+    /// inside its working folder, and they are rewritten and taken off one by one. A path out of the
+    /// folder, an absolute one and a folder are refused, and a refusal writes nothing.
+    #[test]
+    fn a_step_is_handed_files_to_read_and_they_are_rewritten() {
+        with_tx(|tx| {
+            let action = action_add(tx, None, "確かめる", "").expect("add action");
+            let step = step_add(tx, action.id, NewStep::new("読む", "read")).expect("add step");
+            let plan = step_file_add(tx, step.id, "計画", "docs/plan.md", false).expect("hand it the plan");
+            assert!(!plan.optional, "a file is required unless marked");
+            let notes = step_file_add(tx, step.id, " メモ ", "./notes.md", true).expect("hand it the notes");
+            assert_eq!(notes.name, "メモ");
+            assert!(notes.optional);
+            let listed: Vec<String> =
+                read::automation_step_files_of(tx.conn(), step.id).unwrap().into_iter().map(|f| f.name).collect();
+            assert_eq!(listed, ["計画", "メモ"], "in the order they were handed");
+
+            for refused in ["", "/etc/hosts", "../plan.md", "docs/../../plan.md", "docs/", "."] {
+                assert!(
+                    matches!(step_file_add(tx, step.id, "別", refused, false), Err(Error::Invalid(_))),
+                    "{refused:?}"
+                );
+            }
+            assert!(matches!(step_file_add(tx, step.id, "計画", "other.md", false), Err(Error::Invalid(_))), "a name taken");
+            assert!(matches!(step_file_update(tx, notes.id, Some("計画"), None, None), Err(Error::Invalid(_))));
+            assert!(matches!(step_file_update(tx, notes.id, None, Some("../x"), None), Err(Error::Invalid(_))));
+            assert_eq!(read::automation_step_file(tx.conn(), notes.id).unwrap().unwrap(), notes, "a refusal writes nothing");
+
+            let rewritten = step_file_update(tx, notes.id, Some("覚え書き"), Some("memo.md"), Some(false)).expect("rewrite");
+            assert_eq!((rewritten.name.as_str(), rewritten.path.as_str(), rewritten.optional), ("覚え書き", "memo.md", false));
+            step_file_update(tx, plan.id, Some("計画"), None, None).expect("keep its own name");
+            step_file_delete(tx, plan.id).expect("take it off");
+            assert_eq!(read::automation_step_files_of(tx.conn(), step.id).unwrap(), vec![rewritten]);
+
+            step_delete(tx, step.id).expect("delete the step");
+            assert!(read::automation_step_file(tx.conn(), notes.id).unwrap().is_none(), "the files go with the step");
+        });
+    }
+
+    /// **Only a file output says where its file is put back and what it is named with**, whichever of the
+    /// kind and the place is written first. Taking them off in the same update lets the kind change.
+    #[test]
+    fn only_a_file_output_says_where_its_file_goes() {
+        with_tx(|tx| {
+            let action = action_add(tx, None, "確かめる", "").expect("add action");
+            let step = step_add(tx, action.id, NewStep::new("書く", "write")).expect("add step");
+            let exit = read::automation_exit_by_name(tx.conn(), AutomationOwner::Step, step.id, None)
+                .unwrap()
+                .expect("the done way out");
+            let out = AutomationPortDirection::Out;
+            let file = port_add(tx, AutomationPortOwner::Exit, exit.id, out, "計画", AutomationPortKind::File, false)
+                .expect("a file output");
+            assert_eq!((file.place_at.clone(), file.ext.clone()), (None, None), "it says nothing at first");
+            let set = port_update(tx, file.id, None, None, None, Some(Some("docs/plan.md")), Some(Some(".json")))
+                .expect("say where it goes");
+            assert_eq!(set.place_at.as_deref(), Some("docs/plan.md"));
+            assert_eq!(set.ext.as_deref(), Some(".json"));
+            for (place_at, ext) in [(Some(Some("/tmp/plan.md")), None), (Some(Some("../plan.md")), None), (None, Some(Some("json"))), (None, Some(Some(".")))] {
+                assert!(
+                    matches!(port_update(tx, file.id, None, None, None, place_at, ext), Err(Error::Invalid(_))),
+                    "{place_at:?} {ext:?}"
+                );
+            }
+            assert!(
+                matches!(port_update(tx, file.id, None, Some(AutomationPortKind::Value), None, None, None), Err(Error::Invalid(_))),
+                "a value does not go anywhere"
+            );
+            let value = port_update(tx, file.id, None, Some(AutomationPortKind::Value), None, Some(None), Some(None))
+                .expect("taken off, and the kind changed");
+            assert_eq!((value.place_at, value.ext), (None, None));
+
+            let input = port_add(tx, AutomationPortOwner::Step, step.id, AutomationPortDirection::In, "仕様", AutomationPortKind::File, false)
+                .expect("a file input");
+            assert!(
+                matches!(port_update(tx, input.id, None, None, None, Some(Some("spec.md")), None), Err(Error::Invalid(_))),
+                "an input is not put back anywhere"
+            );
+        });
+    }
+
+    /// **A version saved before steps were handed files, or outputs said where their files go, is still
+    /// the action as it stands**: an output that says nothing writes no `place_at` or `ext`, and a step
+    /// handed nothing holds `[]`, so an older version is not taken for unsaved work. Handing a file or
+    /// saying where one goes is unsaved until saved, is held by the version, and is thrown away with the
+    /// draft.
+    #[test]
+    fn files_to_read_and_where_a_file_goes_are_part_of_a_version() {
+        with_tx(|tx| {
+            let action = action_add(tx, None, "確かめる", "").expect("add action");
+            let step = fill(tx, action.id);
+            let exit = read::automation_exit_by_name(tx.conn(), AutomationOwner::Step, step.id, None)
+                .unwrap()
+                .expect("the done way out");
+            let out = AutomationPortDirection::Out;
+            let file = port_add(tx, AutomationPortOwner::Exit, exit.id, out, "計画", AutomationPortKind::File, false)
+                .expect("a file output");
+            let saved = action_save(tx, action.id).expect("save");
+            assert_eq!(saved.files, "[]");
+            assert!(!saved.ports.contains("place_at") && !saved.ports.contains("\"ext\""), "{}", saved.ports);
+            assert!(!action_unsaved(tx.conn(), action.id).expect("unsaved"));
+
+            let read_one = step_file_add(tx, step.id, "仕様", "spec.md", false).expect("hand it a file");
+            assert!(action_unsaved(tx.conn(), action.id).expect("unsaved"), "a file handed is part of the version");
+            action_discard(tx, action.id).expect("throw it away");
+            assert!(read::automation_step_file(tx.conn(), read_one.id).unwrap().is_none());
+            assert!(!action_unsaved(tx.conn(), action.id).expect("unsaved"));
+
+            port_update(tx, file.id, None, None, None, Some(Some("docs/plan.md")), None).expect("say where it goes");
+            assert!(action_unsaved(tx.conn(), action.id).expect("unsaved"), "where it goes is part of the version");
+            let read_one = step_file_add(tx, step.id, "仕様", "spec.md", true).expect("hand it a file");
+            let saved = action_save(tx, action.id).expect("save again");
+            let files: Vec<AutomationStepFile> = serde_json::from_str(&saved.files).expect("read the files back");
+            assert_eq!(files, vec![read_one.clone()]);
+            let ports: Vec<AutomationPort> = serde_json::from_str(&saved.ports).expect("read the ports back");
+            let kept = ports.iter().find(|p| p.id == file.id).expect("the output");
+            assert_eq!(kept.place_at.as_deref(), Some("docs/plan.md"));
+
+            step_file_delete(tx, read_one.id).expect("take it off");
+            port_update(tx, file.id, None, None, None, Some(None), None).expect("take the place off");
+            action_discard(tx, action.id).expect("go back to the version");
+            assert_eq!(read::automation_step_file(tx.conn(), read_one.id).unwrap(), Some(read_one), "back under its id");
+            assert_eq!(live_port(tx, file.id).unwrap().place_at.as_deref(), Some("docs/plan.md"));
+        });
+    }
+
     /// `AMB-T-5517`: deleting the entry hands it to the first of the steps left, in list order — not
     /// to the oldest, and not to none.
     #[test]
@@ -9335,7 +9633,7 @@ mod rewritten_under_a_run {
                 false,
             ),
         );
-        not_held("rewrite a port", port_update(tx, note, Some("memo"), None, None));
+        not_held("rewrite a port", port_update(tx, note, Some("memo"), None, None, None, None));
         not_held("reorder a port", port_move(tx, note, Position::Top));
         not_held("delete a port", port_delete(tx, note));
         not_held(

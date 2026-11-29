@@ -70,10 +70,10 @@ use crate::model::{
     AutomationLaunch, AutomationLaunchRole, AutomationLaunchStatus, AutomationOwner, AutomationPictureOwner,
     AutomationPlacement,
     AutomationRole,
-    AutomationPortDirection,
+    AutomationPort, AutomationPortDirection,
     AutomationPortKind, AutomationPortOwner, AutomationRun, AutomationRunDef, AutomationRunStatus,
     AutomationRunStep, AutomationRunStepStatus, AutomationStep, AutomationStoppedReason, AutomationEdge,
-    Priority, RoleStart, RunDefCfg, RunDefExit, RunDefIn, RunDefKey, RunDefLine, RunDefPort, RunDefSource, StepScript,
+    Priority, RoleStart, RunDefCfg, RunDefExit, RunDefIn, RunDefKey, RunDefFile, RunDefLine, RunDefPort, RunDefSource, StepScript,
     ACTION_BOUNDARY,
     DEFAULT_EXPECTED_MINUTES, ERROR_EXIT, MAX_TRIGGER_DATA_BYTES, TakeOrder,
 };
@@ -5153,10 +5153,11 @@ fn refused_over(head: String, code: ErrorCode, field: &'static str, name: &str, 
 /// The ways out and the inputs are **the step's own**: they are what the agent is told it may leave by
 /// and what it is handed, and the action's declarations are reached through the lines drawn across its
 /// edge ([`onward`], [`wired_into`]). Each input carries the outputs wired into it, resolved here, so a
-/// run hands a value along the wires of the version it points at (`AMB-D-961`). The settings are the
-/// placement's — the action's declarations with this spot's answers written in. The agent and the model
-/// are `carried` — the step's own choice at the placement, else its role's default, else Amenbo's
-/// ([`carrier`]).
+/// run hands a value along the wires of the version it points at (`AMB-D-961`). The files it is handed to
+/// read and where a file output's file is put back are the version's too, so writing on in the action
+/// changes neither for a run already pointing at it. The settings are the placement's — the action's
+/// declarations with this spot's answers written in. The agent and the model are `carried` — the step's
+/// own choice at the placement, else its role's default, else Amenbo's ([`carrier`]).
 ///
 /// **A step none of the three names an agent for is left out**, and `None` says so. The launch check
 /// refuses a run that could open one ([`Unmet::AgentUnchosen`]), so the only such step left here stands
@@ -5187,7 +5188,7 @@ fn step_def(
         let outs = def
             .outs_of(exit.id)
             .into_iter()
-            .map(|p| RunDefPort { id: p.id, name: p.name, kind: p.kind, required: p.required })
+            .map(run_def_port)
             .collect();
         let (then, returns_to) = line_after(pic, placement, defs, step.id, exit.id);
         exits.push(RunDefExit { id: exit.id, name: exit.name.clone(), outs, then, returns_to });
@@ -5195,9 +5196,13 @@ fn step_def(
     let mut ins: Vec<RunDefIn> = Vec::new();
     for p in def.ports_of(AutomationPortOwner::Step, step.id, AutomationPortDirection::In) {
         let from = wired_into(pic, placement, defs, step.id, p.id);
-        let port = RunDefPort { id: p.id, name: p.name, kind: p.kind, required: p.required };
-        ins.push(RunDefIn { port, from });
+        ins.push(RunDefIn { port: run_def_port(p), from });
     }
+    let files: Vec<RunDefFile> = def
+        .files_of(step.id)
+        .into_iter()
+        .map(|f| RunDefFile { id: f.id, name: f.name, path: f.path, optional: f.optional })
+        .collect();
     // The version of the built-in the placed action was written from (`AMB-D-1000`) — the one whose ways
     // out were just read, and so the one its code is to behave as.
     let builtin_version = match &step.builtin {
@@ -5236,6 +5241,7 @@ fn step_def(
         // nothing.
         expected_minutes: Some(step.expected_minutes.unwrap_or(DEFAULT_EXPECTED_MINUTES)),
         clean_room: step.clean_room,
+        files: serde_json::to_string(&files).map_err(Error::from)?,
         exits: serde_json::to_string(&exits).map_err(Error::from)?,
         ins: serde_json::to_string(&ins).map_err(Error::from)?,
         cfg: serde_json::to_string(&cfg).map_err(Error::from)?,
@@ -5243,6 +5249,12 @@ fn step_def(
         created_at: Timestamp::default(),
         updated_at: Timestamp::default(),
     }))
+}
+
+/// One port as a step's run definition holds it — with where a file output's file is put back and the
+/// extension it is named with, as the version says.
+fn run_def_port(p: AutomationPort) -> RunDefPort {
+    RunDefPort { id: p.id, name: p.name, kind: p.kind, required: p.required, place_at: p.place_at, ext: p.ext }
 }
 
 /// **The definition a run reads, assembled from the saved version it points at** (`AMB-D-1219`) — every
@@ -7913,6 +7925,70 @@ mod tests {
         });
     }
 
+    /// **A run reads the files a step is handed and where a file output's file goes off the version the
+    /// placement stands on** (`AMB-D-1219`), so writing on in the action changes neither for it. A step
+    /// handed nothing, and an output that says nothing, read as such.
+    #[test]
+    fn a_run_reads_the_files_a_step_reads_and_where_its_file_goes_off_the_version() {
+        with_tx(|tx| {
+            let (automation, action, placement) = launchable(tx);
+            let step = only_step(tx, &action);
+            let done = exit_id(tx, AutomationOwner::Step, step.id, None);
+            let out = AutomationPortDirection::Out;
+            let plan = automation::port_add(tx, AutomationPortOwner::Exit, done, out, "計画", AutomationPortKind::File, false)
+                .expect("a file output");
+            let stand_on_it = |tx: &WriteTx<'_>| {
+                let saved = automation::action_save(tx, action.id).expect("save the action");
+                automation::placement_version_set(tx, placement.id, saved.version).expect("stand on it");
+            };
+            let def_of = |tx: &WriteTx<'_>, run: i64| {
+                current_defs(tx.conn(), run)
+                    .expect("defs")
+                    .into_iter()
+                    .find(|d| d.placement_id == Some(placement.id))
+                    .expect("the placement's step")
+            };
+            let plan_of = |def: &AutomationRunDef| {
+                let exits: Vec<RunDefExit> = serde_json::from_str(&def.exits).expect("exits");
+                exits.into_iter().flat_map(|e| e.outs).find(|p| p.id == plan.id).expect("the file output")
+            };
+            let stop = |tx: &WriteTx<'_>, run: i64| {
+                crate::ops::automation_stop::stop(tx, run, crate::ops::automation_stop::Ending::Canceled)
+                    .expect("stop")
+            };
+
+            stand_on_it(tx);
+            let first = launch(tx, automation.id, &here(&claude())).expect("launch");
+            let def = def_of(tx, first.id);
+            assert!(def.read_files().is_empty(), "a step handed nothing");
+            assert_eq!((plan_of(&def).place_at, plan_of(&def).ext), (None, None), "an output that says nothing");
+            stop(tx, first.id);
+
+            let spec = automation::step_file_add(tx, step.id, "仕様", "docs/spec.md", false).expect("hand it a file");
+            let memo = automation::step_file_add(tx, step.id, "メモ", "memo.md", true).expect("and one it may go without");
+            automation::port_update(tx, plan.id, None, None, None, Some(Some("docs/plan.md")), Some(Some(".txt")))
+                .expect("say where the file goes");
+            stand_on_it(tx);
+            let second = launch(tx, automation.id, &here(&claude())).expect("launch");
+            let def = def_of(tx, second.id);
+            let handed = vec![
+                RunDefFile { id: spec.id, name: "仕様".into(), path: "docs/spec.md".into(), optional: false },
+                RunDefFile { id: memo.id, name: "メモ".into(), path: "memo.md".into(), optional: true },
+            ];
+            assert_eq!(def.read_files(), handed);
+            assert_eq!(plan_of(&def).place_at.as_deref(), Some("docs/plan.md"));
+            assert_eq!(plan_of(&def).ext.as_deref(), Some(".txt"));
+
+            automation::step_file_update(tx, spec.id, None, Some("docs/other.md"), Some(true)).expect("rewrite the file");
+            automation::step_file_delete(tx, memo.id).expect("take one off");
+            automation::port_update(tx, plan.id, None, None, None, Some(None), Some(None)).expect("take the place off");
+            let def = def_of(tx, second.id);
+            assert_eq!(def.read_files(), handed, "the version is what the run reads from");
+            assert_eq!(plan_of(&def).place_at.as_deref(), Some("docs/plan.md"));
+            assert_eq!(plan_of(&def).ext.as_deref(), Some(".txt"));
+        });
+    }
+
     /// **A placement standing on a saved version is checked and read as that version holds the
     /// action**, not as the action has been written on since: a way out and a required input written
     /// after the save ask nothing of it, and the run reads the prompt as it was saved.
@@ -9048,7 +9124,7 @@ mod tests {
             .into_iter()
             .find(|p| p.name == "下書き")
             .expect("the step's input");
-            automation::port_update(tx, port.id, None, None, Some(true)).expect("required inside");
+            automation::port_update(tx, port.id, None, None, Some(true), None, None).expect("required inside");
             assert_eq!(
                 check(tx.conn(), automation.id, Some(&claude()), nothing_asked(), None).expect("check"),
                 vec![Unmet::UnwiredInput {

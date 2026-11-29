@@ -269,6 +269,11 @@ fn project_predicate(dataset: &Dataset) -> Option<&'static str> {
         "automation_action_step" | "automation_action_version" => {
             "action_id IN (SELECT id FROM automation_action WHERE project_id = ?1)"
         }
+        // The files a step is handed to read travel with the step, through its action.
+        "automation_step_file" => concat!(
+            "step_id IN (SELECT id FROM automation_action_step",
+            " WHERE action_id IN (SELECT id FROM automation_action WHERE project_id = ?1))",
+        ),
         // Who carries a step out is chosen where the action is placed, so it travels with the
         // placement — even where the step it names is inside a device-wide action, for the reason the
         // placement itself does.
@@ -1091,6 +1096,12 @@ mod tests {
         put(
             "UPDATE automation_action SET entry_step_id = ?2 WHERE id = ?1",
             rusqlite::params![action, step],
+        );
+        put(
+            "INSERT INTO automation_step_file \
+                 (step_id, name, path, optional, order_key, created_at, updated_at) \
+             VALUES (?1, '計画', 'docs/plan.md', 0, 'a0', ?2, ?2)",
+            rusqlite::params![step, at],
         );
         put(
             "INSERT INTO automation_action_version \

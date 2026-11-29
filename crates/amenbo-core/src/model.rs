@@ -2571,6 +2571,38 @@ pub struct AutomationPort {
     pub kind: AutomationPortKind,
     pub required: bool,
     pub order_key: String,
+    /// **Where the file a file output carries is put back**, relative to the step's working folder — a
+    /// file output's alone. `None` leaves the file where the step wrote it.
+    ///
+    /// **Left out of the JSON when unwritten**, for the reason [`AutomationStep::expected_minutes`] is:
+    /// a saved version is compared with the live ports as JSON, and one saved before ports said this has
+    /// no such key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place_at: Option<String>,
+    /// **The extension the file a file output carries is named with**, its dot included (`.json`) — a
+    /// file output's alone. An output with a [`AutomationPort::place_at`] is named with that path's
+    /// extension instead, and one that says neither with `.md`. Left out of the JSON when unwritten, as
+    /// `place_at` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ext: Option<String>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+/// **A file a step is handed to read** — one file, named one by one: no glob and no folder. `path` is
+/// relative to the step's working folder, and `name` is what the step's prompt reads it by, unique within
+/// the step. A file not there stops the step, unless it is `optional`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomationStepFile {
+    pub id: i64,
+    pub step_id: i64,
+    pub name: String,
+    pub path: String,
+    /// Whether the step goes on without the file where it is not there. Left out of the JSON when off,
+    /// as [`AutomationStep::clean_room`] is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
+    pub order_key: String,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -2640,7 +2672,7 @@ pub struct AutomationWire {
 /// copied whole and never rewritten. A placement stands on one ([`AutomationPlacement::version`]), so
 /// writing on in the action changes no automation until a placement is moved onto a newer version.
 ///
-/// The six JSON fields are the rows as they stood, each its own record under its own id: ids are never
+/// The JSON fields are the rows as they stood, each its own record under its own id: ids are never
 /// reused, so the edges and wires here key their ways out and ports exactly as the rows did
 /// (`AMB-D-961`), and a row deleted from the action afterwards still means the same thing here.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -2668,6 +2700,10 @@ pub struct AutomationActionVersion {
     /// [`AutomationAction::one_at_a_time`] as it stood when this version was saved.
     #[serde(default)]
     pub one_at_a_time: bool,
+    /// The files each step is handed to read — JSON, [`AutomationStepFile`]s. A version saved before
+    /// steps were handed files holds `[]`, and a row written without the column `''`; both read as none.
+    #[serde(default)]
+    pub files: String,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -3147,6 +3183,10 @@ pub struct AutomationRunDef {
     /// before this was kept wrote.
     #[serde(default)]
     pub clean_room: bool,
+    /// The files the step is handed to read — JSON ([`RunDefFile`]). Empty, or `[]`, on a step handed
+    /// none and on a row a build before this was kept wrote.
+    #[serde(default)]
+    pub files: String,
     /// The ways out, with the outputs declared on each — JSON ([`RunDefExit`]).
     pub exits: String,
     /// The inputs the step takes, each with the outputs wired into it — JSON ([`RunDefIn`]).
@@ -3174,6 +3214,12 @@ impl AutomationRunDef {
     /// is empty or does not read.
     pub fn role_ids(&self) -> Vec<i64> {
         serde_json::from_str(&self.roles).unwrap_or_default()
+    }
+
+    /// **The files the step is handed to read** ([`AutomationRunDef::files`]), in the order the step
+    /// lists them — none where its JSON is empty or does not read.
+    pub fn read_files(&self) -> Vec<RunDefFile> {
+        serde_json::from_str(&self.files).unwrap_or_default()
     }
 
     /// **Which step this is** ([`RunDefKey`]) — what a step execution opened from it names.
@@ -3253,6 +3299,26 @@ pub struct RunDefPort {
     pub name: String,
     pub kind: AutomationPortKind,
     pub required: bool,
+    /// Where a file output's file is put back ([`AutomationPort::place_at`]). `None` on every other
+    /// port, and on a row a build before this was kept wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place_at: Option<String>,
+    /// The extension a file output's file is named with ([`AutomationPort::ext`]), as the step wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ext: Option<String>,
+}
+
+/// One file the step is handed to read, as [`AutomationRunDef::files`] holds it
+/// ([`AutomationStepFile`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunDefFile {
+    /// The [`AutomationStepFile`] row this was read from. Kept after the row itself is rewritten or gone.
+    pub id: i64,
+    pub name: String,
+    /// Relative to the step's working folder.
+    pub path: String,
+    #[serde(default)]
+    pub optional: bool,
 }
 
 /// One input, as [`AutomationRunDef::ins`] holds it: the port, and every step output the wires joined

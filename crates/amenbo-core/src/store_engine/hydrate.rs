@@ -41,7 +41,7 @@ use crate::model::{
     AutomationPort, AutomationPortDirection, AutomationPortKind,
     AutomationPortOwner, AutomationRun, AutomationRunStatus,
     AutomationRunPass, AutomationRunStep, AutomationRunStepStatus, AutomationRunTask, AutomationRunValue,
-    AutomationFailureValue, AutomationStep, AutomationStoppedReason, AutomationTrigger, AutomationTriggerValue,
+    AutomationFailureValue, AutomationStep, AutomationStepFile, AutomationStoppedReason, AutomationTrigger, AutomationTriggerValue,
     AutomationVersion, AutomationWire, Database, RoleStart, TakeOrder, TriggerCondition, TriggerRefusal, TriggerTask,
     TriggerWhen,
     Decision, DecisionComment, DecisionDimensionValue, DecisionEdge, DecisionEdgeKind,
@@ -809,6 +809,24 @@ pub(super) fn automation_port_row(r: &Row) -> rusqlite::Result<AutomationPort> {
         kind: enum_req(r, C.kind, AutomationPortKind::parse)?,
         required: get(r, C.required)?,
         order_key: get(r, C.order_key)?,
+        place_at: get(r, C.place_at)?,
+        ext: get(r, C.ext)?,
+        created_at,
+        updated_at,
+    })
+}
+
+/// One file a step is handed to read, read back from its row.
+pub(super) fn automation_step_file_row(r: &Row) -> rusqlite::Result<AutomationStepFile> {
+    const C: col::automation_step_file::Cols = col::automation_step_file::ALL;
+    let (created_at, updated_at) = audit(r, C.created_at, C.updated_at)?;
+    Ok(AutomationStepFile {
+        id: get(r, C.id)?,
+        step_id: get(r, C.step_id)?,
+        name: get(r, C.name)?,
+        path: get(r, C.path)?,
+        optional: get(r, C.optional)?,
+        order_key: get(r, C.order_key)?,
         created_at,
         updated_at,
     })
@@ -935,6 +953,7 @@ pub(super) fn automation_action_version_row(r: &Row) -> rusqlite::Result<Automat
         edges: get(r, C.edges)?,
         wires: get(r, C.wires)?,
         one_at_a_time: get(r, C.one_at_a_time)?,
+        files: get(r, C.files)?,
         created_at,
         updated_at,
     })

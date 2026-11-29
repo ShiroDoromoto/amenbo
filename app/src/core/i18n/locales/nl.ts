@@ -2037,6 +2037,7 @@ export const nl: Translation = {
     not_ready_automation_folder_unchosen: "{step}: de instelling ‘{cfg}’ is leeg en dit project heeft {count} gekoppelde mappen — vul in welke",
     not_ready_automation_agent_unchosen: "{step}: er is geen agent gekozen — kies er een bij ‘Agent’ in Projectinstellingen",
     not_ready_automation_agent_missing: "{step}: deze machine kan ‘{agent}’ niet starten",
+    not_ready_automation_clean_room_unsupported: "{step}: ‘{agent}’ kan niet in een cleanroom draaien",
     not_ready_automation_model_missing: "{step}: de agent hier biedt het model ‘{model}’ niet aan",
     not_ready_automation_script_missing: "{step}: er staat geen bestand op ‘{program}’",
     not_ready_automation_script_not_executable: "{step}: ‘{program}’ mag niet worden uitgevoerd — geef het bestand uitvoerrechten",

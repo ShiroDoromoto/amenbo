@@ -48,7 +48,8 @@ pub struct Opening {
     /// and where its working folder is taken from.
     pub run_def: AutomationRunDef,
     /// The whole text handed to the agent, preamble first and the step's own prompt after the material
-    /// it is to read.
+    /// it is to read — or, on a step run in a clean room, the step's own prompt and the fixed sentences
+    /// after it, and nothing else ([`clean_room_prompt`], `AMB-D-1229`).
     pub text: String,
     /// **The folder the terminal is opened in**: the one the step names, or else the working folder of
     /// the task the run is on. `None` where it has neither, and the pane opens wherever a pane of that
@@ -68,6 +69,10 @@ pub struct Opening {
     /// down ([`super::automation_report::room_placed`]). The room is removed once the step is closed,
     /// whichever way it ends.
     pub room: Option<super::automation_room::Room>,
+    /// **The names [`Opening::text`] gives the files of a clean-room step's room** — what it reads, the
+    /// file it names its way out in, and the file each output is written to — so what it wrote is read
+    /// back by the same names. `None` on a step not run in a clean room.
+    pub room_names: Option<RoomNames>,
 }
 
 /// The ways opening a step can end.
@@ -420,6 +425,7 @@ fn open_as(
             text: String::new(),
             folder: None,
             room: None,
+            room_names: None,
         })));
     }
     if let Some(script) = def.script.clone() {
@@ -444,16 +450,21 @@ fn open_as(
             super::automation_builtin::carry_out(tx, &run, &run_step, &def, &exits, &ins, task_id, outside)?;
         return Ok(Opened::Carried { run_step_id: run_step.id, next });
     }
-    let text = compose(tx, &def, &exits, &handed, start.as_ref(), stretch.as_ref())?;
+    // **A step run in a clean room is told only its own prompt and the sentences that say where its
+    // files lie** (`AMB-D-1229`): no preamble, and nothing of the run or the task.
+    let (text, room, room_names) = match def.clean_room {
+        true => {
+            let room = room_for(tx, &def, &handed)?;
+            let names = room_names_for(&room, &exits);
+            (clean_room_prompt(tx, &def, &exits, &names)?, Some(room), Some(names))
+        }
+        false => (compose(tx, &def, &exits, &handed, start.as_ref(), stretch.as_ref())?, None, None),
+    };
     let folder = match working_folder(&def, &handed)? {
         Some(named) => Some(named),
         None => task_folder(conn, run.project_id, stretch.as_ref())?,
     };
-    let room = match def.clean_room {
-        true => Some(room_for(tx, &def, &handed)?),
-        false => None,
-    };
-    Ok(Opened::Ready(Box::new(Opening { run_step, run_def: def, text, folder, room })))
+    Ok(Opened::Ready(Box::new(Opening { run_step, run_def: def, text, folder, room, room_names })))
 }
 
 /// **What a clean-room step is handed in its room**: each input that stands ready, then each file the
@@ -1366,6 +1377,44 @@ pub struct RoomOut {
     pub room: String,
 }
 
+/// **The names a clean-room step's room gives its files** — each file put down in it under the name
+/// [`super::automation_room::Room`] chose, and a random name of its own, no two alike, for the file it
+/// names its way out in and for each output of each way out but the error one.
+///
+/// Everything put down is listed as something to read, the inputs first: the agent sees no other way to
+/// know what they are. The way out is named in a `.txt`, and so is a value. A file output keeps the
+/// extension its port names, or else that of where it is put back, or else is a `.md`.
+fn room_names_for(room: &super::automation_room::Room, exits: &[RunDefExit]) -> RoomNames {
+    let mut taken: std::collections::BTreeSet<String> = room.files.iter().map(|f| f.placed_as.clone()).collect();
+    let mut named = |ext: &str| loop {
+        let name = crate::tmpdir::random_name(ext);
+        if taken.insert(name.clone()) {
+            break name;
+        }
+    };
+    let read = room.files.iter().map(|f| RoomFile { name: f.name.clone(), room: f.placed_as.clone() }).collect();
+    let exit = named(".txt");
+    let mut outs = Vec::new();
+    for way in exits.iter().filter(|e| e.name != ERROR_EXIT) {
+        for port in &way.outs {
+            outs.push(RoomOut { exit_id: way.id, port_id: port.id, room: named(&out_ext(port)) });
+        }
+    }
+    RoomNames { read, exit, outs }
+}
+
+/// The extension the file an output of a clean-room step is written to is named with, its dot included.
+fn out_ext(port: &RunDefPort) -> String {
+    if port.kind != AutomationPortKind::File {
+        return ".txt".to_string();
+    }
+    let from_place = || {
+        let place = port.place_at.as_deref()?;
+        std::path::Path::new(place).extension().map(|ext| format!(".{}", ext.to_string_lossy()))
+    };
+    port.ext.clone().filter(|ext| !ext.is_empty()).or_else(from_place).unwrap_or_else(|| ".md".to_string())
+}
+
 /// **What a clean-room step is told**: the person's prompt, and after it the fixed sentences Amenbo
 /// writes from the step's definition ([`clean_room_frame`]). Nothing else — no preamble, no task, no
 /// story so far, nothing handed and no settings (`AMB-D-1229`, `AMB-D-1225`).
@@ -1504,7 +1553,7 @@ mod tests {
     }
 
     fn a_run(tx: &WriteTx<'_>, automation: &Automation) -> AutomationRun {
-        let startable = vec!["claude".to_string()];
+        let startable = vec!["claude".to_string(), "claude-code".to_string()];
         let by = Launcher {
             default_agent: None,
             startable: Some(&startable),
@@ -3078,6 +3127,8 @@ mod tests {
         let step = crate::ops::test_support::only_step(tx, &p.second_action);
         automation::step_update(tx, step.id, None, None, None, None, None, None, None, None, None, None, None, Some(true))
             .expect("run it in a clean room");
+        // Claude Code is the one provider a clean room is started on (`AMB-D-1226`).
+        automation::placement_step_set(tx, p.second.id, step.id, "claude-code", None).expect("its agent");
         automation::step_file_add(tx, step.id, "仕様", "docs/spec.md", false).expect("a file to read");
         automation::step_file_add(tx, step.id, "メモ", "memo.md", true).expect("one it may go without");
         let task = crate::ops::test_support::mk_task_in(tx, "部屋で見る", Some(p.automation.project_id));
@@ -3087,6 +3138,38 @@ mod tests {
         crate::ops::automation_report::take(tx, first.run_step.id, task).expect("take");
         reported(tx, &first.run_step, "found", "Found one thing.", "the note");
         (p, run)
+    }
+
+    /// **A clean-room step is told its own prompt and where its files lie, and nothing else**
+    /// (`AMB-D-1229`): every file put down in its room by the name it was put down as, and a file of its
+    /// own to name its way out in — none of them the same — with no preamble and no way back to Amenbo.
+    #[test]
+    fn a_clean_room_step_is_told_its_prompt_and_its_room_and_nothing_else() {
+        with_tx(|tx| {
+            let (p, run) = a_clean_room_step(tx);
+            let opening = ready(open(tx, run.id, def_of(tx, &run, &p.second).key(), None).expect("open"));
+            let room = opening.room.as_ref().expect("a room");
+            let names = opening.room_names.as_ref().expect("its names");
+
+            let as_read: Vec<(&str, &str)> = names.read.iter().map(|f| (f.name.as_str(), f.room.as_str())).collect();
+            let as_put: Vec<(&str, &str)> = room.files.iter().map(|f| (f.name.as_str(), f.placed_as.as_str())).collect();
+            assert_eq!(as_read, as_put, "everything put down is read, by the name it was put down as");
+            assert!(names.exit.ends_with(".txt"));
+            assert!(room.files.iter().all(|f| f.placed_as != names.exit), "no two alike");
+            let exits: Vec<RunDefExit> = serde_json::from_str(&opening.run_def.exits).expect("exits");
+            assert_eq!(opening.text, clean_room_prompt(tx, &opening.run_def, &exits, names).expect("told"));
+            assert_eq!(
+                names.outs.len(),
+                exits.iter().filter(|e| e.name != ERROR_EXIT).map(|e| e.outs.len()).sum::<usize>(),
+                "a file for each output of each way out but the error one",
+            );
+            for (name, placed) in as_put {
+                assert!(opening.text.contains(&format!("- {name}: {placed}")), "{}", opening.text);
+            }
+            assert!(opening.text.contains(&names.exit), "{}", opening.text);
+            assert!(!opening.text.contains("step-done"), "no way back to Amenbo: {}", opening.text);
+            assert!(!opening.text.contains("Found one thing."), "nothing of the run so far: {}", opening.text);
+        });
     }
 
     /// The working folder with `docs/spec.md` in it, and a blob store.
@@ -3376,6 +3459,21 @@ mod tests {
 
     fn room_out(exit_id: i64, port_id: i64, room: &str) -> RoomOut {
         RoomOut { exit_id, port_id, room: room.to_string() }
+    }
+
+    /// A value is written to a `.txt`; a file output to the extension its port names, or else that of
+    /// where it is put back, or else a `.md`.
+    #[test]
+    fn a_clean_room_output_is_written_to_a_file_named_for_what_it_holds() {
+        let file = |ext: Option<&str>, place_at: Option<&str>| RunDefPort {
+            ext: ext.map(str::to_string),
+            place_at: place_at.map(str::to_string),
+            ..port(1, "out", AutomationPortKind::File, true)
+        };
+        assert_eq!(out_ext(&port(1, "v", AutomationPortKind::Value, true)), ".txt");
+        assert_eq!(out_ext(&file(Some(".json"), Some("docs/plan.md"))), ".json");
+        assert_eq!(out_ext(&file(None, Some("docs/plan.yaml"))), ".yaml");
+        assert_eq!(out_ext(&file(None, None)), ".md");
     }
 
     #[test]

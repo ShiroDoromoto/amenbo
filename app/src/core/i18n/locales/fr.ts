@@ -2055,6 +2055,7 @@ export const fr: Translation = {
     not_ready_automation_folder_unchosen: "{step} : le réglage « {cfg} » est vide, et ce projet a {count} dossiers liés — indiquez lequel",
     not_ready_automation_agent_unchosen: "{step} : aucun agent n’est choisi — choisissez-le dans « Agent » des Réglages du projet",
     not_ready_automation_agent_missing: "{step} : cette machine ne peut pas lancer « {agent} »",
+    not_ready_automation_clean_room_unsupported: "{step} : « {agent} » ne peut pas s’exécuter en salle blanche",
     not_ready_automation_model_missing: "{step} : son agent ici ne propose pas le modèle « {model} »",
     not_ready_automation_script_missing: "{step} : aucun fichier à « {program} »",
     not_ready_automation_script_not_executable: "{step} : « {program} » n’a pas le droit d’être exécuté — donnez au fichier la permission d’exécution",

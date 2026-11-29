@@ -2063,6 +2063,7 @@ export const uk: Translation = {
     not_ready_automation_folder_unchosen: "{step}: налаштування «{cfg}» порожнє, а в цього проєкту {count} пов’язаних папок — вкажіть одну",
     not_ready_automation_agent_unchosen: "{step}: не обрано агента — оберіть його в полі «Агент» у налаштуваннях проєкту",
     not_ready_automation_agent_missing: "{step}: ця машина не може запустити «{agent}»",
+    not_ready_automation_clean_room_unsupported: "{step}: «{agent}» не можна запустити в чистій кімнаті",
     not_ready_automation_model_missing: "{step}: тутешній агент не пропонує модель «{model}»",
     not_ready_automation_script_missing: "{step}: за шляхом «{program}» немає файлу",
     not_ready_automation_script_not_executable: "{step}: «{program}» не має права на виконання — дайте файлу право на запуск",

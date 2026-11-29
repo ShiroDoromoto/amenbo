@@ -2037,6 +2037,7 @@ export const vi: Translation = {
     not_ready_automation_folder_unchosen: "{step}: thiết lập “{cfg}” đang trống, và dự án này có {count} thư mục đã liên kết — hãy ghi rõ thư mục nào",
     not_ready_automation_agent_unchosen: "{step}: chưa chọn tác nhân — chọn ở mục “Tác nhân” trong Cài đặt dự án",
     not_ready_automation_agent_missing: "{step}: máy này không chạy được “{agent}”",
+    not_ready_automation_clean_room_unsupported: "{step}: không chạy được “{agent}” trong phòng sạch",
     not_ready_automation_model_missing: "{step}: tác nhân ở đây không có mô hình “{model}”",
     not_ready_automation_script_missing: "{step}: không có tệp nào ở “{program}”",
     not_ready_automation_script_not_executable: "{step}: “{program}” không có quyền thực thi — hãy cấp quyền chạy cho tệp",

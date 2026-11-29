@@ -2038,6 +2038,7 @@ export const id: Translation = {
     not_ready_automation_folder_unchosen: "{step}: setelan “{cfg}” kosong, dan proyek ini punya {count} folder tertaut — tulis salah satunya",
     not_ready_automation_agent_unchosen: "{step}: belum ada agen yang dipilih — pilih di “Agen” pada Pengaturan proyek",
     not_ready_automation_agent_missing: "{step}: mesin ini tidak bisa menjalankan “{agent}”",
+    not_ready_automation_clean_room_unsupported: "{step}: “{agent}” tidak bisa dijalankan di ruang bersih",
     not_ready_automation_model_missing: "{step}: agennya di sini tidak menyediakan model “{model}”",
     not_ready_automation_script_missing: "{step}: tidak ada berkas di “{program}”",
     not_ready_automation_script_not_executable: "{step}: “{program}” tidak diizinkan dijalankan — beri berkas itu izin eksekusi",

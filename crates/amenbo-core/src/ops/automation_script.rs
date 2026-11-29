@@ -252,15 +252,26 @@ fn folder() -> std::io::Result<PathBuf> {
 pub fn wait(
     group: &ProcessGroup,
     timeout: Duration,
+    exited: impl FnMut() -> std::io::Result<Option<ExitStatus>>,
+    stop: impl FnMut() -> bool,
+) -> Result<ExitStatus, Ended> {
+    wait_until(group, Some(Instant::now() + timeout), exited, stop)
+}
+
+/// [`wait`], with the moment the group is killed at given as `deadline` — or `None` for a program
+/// with no time limit, which is killed only when `stop` says so (a clean-room step's agent,
+/// [`super::automation_clean_room`]).
+pub fn wait_until(
+    group: &ProcessGroup,
+    deadline: Option<Instant>,
     mut exited: impl FnMut() -> std::io::Result<Option<ExitStatus>>,
     mut stop: impl FnMut() -> bool,
 ) -> Result<ExitStatus, Ended> {
-    let deadline = Instant::now() + timeout;
     let mut asked = Instant::now();
     let cut = loop {
         match exited() {
             Ok(Some(status)) => return Ok(status),
-            Ok(None) if Instant::now() < deadline => {
+            Ok(None) if deadline.is_none_or(|deadline| Instant::now() < deadline) => {
                 if asked.elapsed() >= STOP_EVERY {
                     asked = Instant::now();
                     if stop() {
@@ -390,19 +401,29 @@ fn read_output(out: &Path, output: &Path) -> Ended {
 /// The end of what a program prints, read on a thread of its own so a program that prints more than a
 /// pipe holds is not stuck waiting for a reader. Its escape sequences are taken out as it is read, so
 /// what is kept is [`TAIL_BYTES`] of text.
-struct Tail {
+pub(crate) struct Tail {
     kept: Arc<Mutex<Vec<u8>>>,
     reader: JoinHandle<()>,
 }
 
 impl Tail {
-    fn drain(mut pipe: impl Read + Send + 'static) -> Tail {
+    pub(crate) fn drain(pipe: impl Read + Send + 'static) -> Tail {
+        Tail::echoing(pipe, |_| {})
+    }
+
+    /// [`Tail::drain`], handing each chunk read to `echo` as it was read, escape sequences and all,
+    /// before its end is kept — for a program whose output is also drawn somewhere as it comes.
+    pub(crate) fn echoing(
+        mut pipe: impl Read + Send + 'static,
+        mut echo: impl FnMut(&[u8]) + Send + 'static,
+    ) -> Tail {
         let kept = Arc::new(Mutex::new(Vec::new()));
         let into = Arc::clone(&kept);
         let reader = std::thread::spawn(move || {
             let mut chunk = [0u8; 8192];
             let mut escape = Escape::None;
             while let Ok(n @ 1..) = pipe.read(&mut chunk) {
+                echo(&chunk[..n]);
                 let mut kept = into.lock().unwrap_or_else(|e| e.into_inner());
                 kept.extend(chunk[..n].iter().copied().filter(|b| escape.text(*b)));
                 let over = kept.len().saturating_sub(TAIL_BYTES);
@@ -414,7 +435,7 @@ impl Tail {
 
     /// What was read, once the stream has ended or `deadline` has passed. A character cut in two at the
     /// front is dropped.
-    fn until(self, deadline: Instant) -> String {
+    pub(crate) fn until(self, deadline: Instant) -> String {
         while !self.reader.is_finished() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
         }

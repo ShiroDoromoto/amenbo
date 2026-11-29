@@ -33,7 +33,7 @@
 //! | | [`HARNESSES`] — wired | [`LAUNCHES`] — started |
 //! |---|---|---|
 //! | what it does | a hook in the folder's own settings runs `amenbo agent` when a session starts | Amenbo opens a pane and starts the agent in it, saying the same thing as its first argument |
-//! | what a row holds | [`event`](Harness::event), [`places`](Harness::places), [`home`](Harness::home), [`paste_into`](Harness::paste_into), [`template`](Harness::template), [`json_layers`](Harness::json_layers) | [`command`](Launch::command), [`prompt_flag`](Launch::prompt_flag), [`model_flag`](Launch::model_flag), [`models`](Launch::models), [`switch`](Launch::switch), [`rename`](Launch::rename), [`resume`](Launch::resume) |
+//! | what a row holds | [`event`](Harness::event), [`places`](Harness::places), [`home`](Harness::home), [`paste_into`](Harness::paste_into), [`template`](Harness::template), [`json_layers`](Harness::json_layers) | [`command`](Launch::command), [`prompt_flag`](Launch::prompt_flag), [`model_flag`](Launch::model_flag), [`models`](Launch::models), [`switch`](Launch::switch), [`rename`](Launch::rename), [`resume`](Launch::resume), [`clean_room`](Launch::clean_room) |
 //!
 //! One product can stand in both, and Claude Code does — that repetition is what this costs. What it buys
 //! is a row for a provider that can only be started: with no session-start hook to write, the price of a
@@ -299,6 +299,14 @@ pub struct Launch {
     /// **It says nothing about a line that starts a session.** Every row names the model there
     /// (`AMB-D-865`): that model is being chosen, not restored.
     pub model_on_the_way_back: bool,
+    /// How this provider is started for a step run in a clean room, or `None` where Amenbo does not
+    /// know how to start it in one ([`CleanRoom`], `AMB-D-1226`).
+    ///
+    /// A column for the reason the flags are: the line is per provider, and a provider Amenbo cannot
+    /// start that way is a row saying so rather than a branch in the code that starts it. A step run in
+    /// a clean room on a provider whose row says `None` is refused before the run starts
+    /// ([`crate::ops::automation_run::Unmet::CleanRoomUnsupported`]).
+    pub clean_room: Option<CleanRoom>,
     /// How this provider is handed the MCP servers a clean-room step declares, or `None` where Amenbo
     /// has no way to hand it one ([`McpFlags`], [`mcp_args`]).
     ///
@@ -312,6 +320,38 @@ pub struct Launch {
     /// out: an unconfirmed row is still the best answer Amenbo has for somebody who works with that
     /// tool, and what it must not do is read as tried when nobody has tried it.
     pub confirmed: bool,
+}
+
+/// **How a provider is started for a step run in a clean room** (`AMB-D-1226`) — once, in the room's
+/// folder, with its prompt written to its standard input, and left to run until it ends.
+///
+/// **What the line is chosen for is keeping out what the step was not handed** (`AMB-D-1225`): the
+/// person's own settings and tools, a session kept past the run, a question nobody is there to answer.
+/// It is not a promise of safety, and nothing here is one.
+///
+/// **No timeout and no output schema.** A step in a clean room runs until it ends, and what it hands
+/// back is the files it writes in the room, not a document the provider checks.
+pub struct CleanRoom {
+    /// The arguments that follow the program, in the order they are written. The model goes after
+    /// them, behind [`Launch::model_flag`] ([`clean_room_line`]), and the prompt goes in on standard
+    /// input, never on the line.
+    pub args: &'static [&'static str],
+}
+
+/// **What `launch` is started with for a step run in a clean room** — the row's
+/// [`clean_room`](Launch::clean_room) line, and the model behind [`model_flag`](Launch::model_flag)
+/// after it — or `None` where the row has no such line.
+///
+/// `model` is read as [`opening_saying`] reads it: `None`, or a name that is blank or only spaces,
+/// leaves the flag off and the provider's own setting deciding (`AMB-D-865`).
+pub fn clean_room_line(launch: &Launch, model: Option<&str>) -> Option<Vec<String>> {
+    let room = launch.clean_room.as_ref()?;
+    let mut args: Vec<String> = room.args.iter().map(|arg| (*arg).to_string()).collect();
+    if let Some(model) = model.map(str::trim).filter(|name| !name.is_empty()) {
+        args.push(launch.model_flag.to_string());
+        args.push(model.to_string());
+    }
+    Some(args)
 }
 
 /// **How a provider is handed MCP servers** for a step run in a clean room (`AMB-D-1225`): the flag a
@@ -663,6 +703,30 @@ pub static LAUNCHES: &[Launch] = &[
         // and is written into that record — so the override outlives the line that made it, and the
         // model the person chose is not come back to by leaving it off later (`AMB-T-4694`).
         model_on_the_way_back: false,
+        // `-p` runs once and exits, and takes its prompt on standard input when none is on the line.
+        // Its stream-json output is refused under `-p` without `--verbose`. `--restricted` takes off the
+        // tools that run commands and the user's, project's and local settings, and keeps the file tools
+        // inside the working folder; `--strict-mcp-config` starts no MCP server but those named in a
+        // `--mcp-config` on the same line (`mcp_args`), and none at all without one; `--tools` names
+        // the file tools the room is worked with. Nobody is there to answer a permission prompt, so
+        // none is asked (`AMB-T-17880`, `AMB-T-17892`).
+        clean_room: Some(CleanRoom {
+            args: &[
+                "-p",
+                "--verbose",
+                "--output-format",
+                "stream-json",
+                "--restricted",
+                "--strict-mcp-config",
+                "--tools",
+                "Read,Write,Edit,Glob,Grep",
+                "--permission-mode",
+                "acceptEdits",
+                "--permission-prompts",
+                "none",
+                "--no-session-persistence",
+            ],
+        }),
         // `--strict-mcp-config` on a clean room's line keeps out every server not in this file.
         mcp: Some(McpFlags { config: "--mcp-config", allowed_tools: "--allowedTools" }),
         confirmed: true,
@@ -707,6 +771,7 @@ pub static LAUNCHES: &[Launch] = &[
         // Falls to `config.toml`'s default on the way back and says so itself — "recorded with X but
         // is resuming with Y" (`AMB-T-4694`).
         model_on_the_way_back: true,
+        clean_room: None,
         mcp: None,
         confirmed: true,
     },
@@ -741,6 +806,7 @@ pub static LAUNCHES: &[Launch] = &[
         // per provider. Whether it restores its own could not be measured — the account that was
         // asked can reach only `auto` (`AMB-T-4694`).
         model_on_the_way_back: false,
+        clean_room: None,
         mcp: None,
         confirmed: true,
     },
@@ -786,6 +852,7 @@ pub static LAUNCHES: &[Launch] = &[
         // pane's own rather than the provider's (`AMB-T-4694`, `AMB-T-4698` —
         // `crate::frames::SavedPane::model`).
         model_on_the_way_back: true,
+        clean_room: None,
         mcp: None,
         confirmed: true,
     },
@@ -830,6 +897,7 @@ pub static LAUNCHES: &[Launch] = &[
         // Comes back on the model its own database last recorded, and an override on this line is
         // written into that database — the same shape as Claude Code's (`AMB-T-4694`).
         model_on_the_way_back: false,
+        clean_room: None,
         mcp: None,
         confirmed: true,
     },
@@ -866,6 +934,7 @@ pub static LAUNCHES: &[Launch] = &[
         // Comes back on the session's own model, reading its settings file for a new session and not
         // for a resumed one. A name on this line overrides it (`AMB-T-4694`).
         model_on_the_way_back: false,
+        clean_room: None,
         mcp: None,
         confirmed: true,
     },
@@ -1534,6 +1603,45 @@ mod tests {
                 assert_eq!(opening(launch, "amenbo", empty, None), bare, "{}: {empty:?}", launch.id);
             }
             assert!(!bare.contains(&launch.model_flag.to_string()), "{}", launch.id);
+        }
+    }
+
+    /// **Claude Code is the one provider started in a clean room, and its line keeps out what the step
+    /// was not handed** (`AMB-D-1226`): it runs once and exits, writes stream-json, takes no settings,
+    /// MCP server, command-running tool or session past the run, asks nobody anything, and carries no
+    /// prompt and no output schema on the line. The model goes after it, and a blank one is left off.
+    #[test]
+    fn only_claude_code_is_started_in_a_clean_room_on_a_line_that_keeps_out_what_it_was_not_handed() {
+        let startable: Vec<&str> = LAUNCHES.iter().filter(|l| l.clean_room.is_some()).map(|l| l.id).collect();
+        assert_eq!(startable, ["claude-code"]);
+        for launch in LAUNCHES.iter().filter(|l| l.clean_room.is_none()) {
+            assert_eq!(clean_room_line(launch, Some("a-model")), None, "{}", launch.id);
+        }
+
+        let claude = find_launch("claude-code").expect("the row");
+        let line = clean_room_line(claude, None).expect("a line");
+        let pairs = [
+            ("--output-format", "stream-json"),
+            ("--tools", "Read,Write,Edit,Glob,Grep"),
+            ("--permission-mode", "acceptEdits"),
+            ("--permission-prompts", "none"),
+        ];
+        for (flag, value) in pairs {
+            let at = line.iter().position(|arg| arg == flag).unwrap_or_else(|| panic!("{flag} in {line:?}"));
+            assert_eq!(line.get(at + 1).map(String::as_str), Some(value), "{flag}");
+        }
+        for flag in ["-p", "--verbose", "--restricted", "--strict-mcp-config", "--no-session-persistence"] {
+            assert!(line.iter().any(|arg| arg == flag), "{flag} in {line:?}");
+        }
+        for flag in ["--json-schema", "--mcp-config", "--model", "--resume", "--session-id"] {
+            assert!(!line.iter().any(|arg| arg == flag), "{flag} is not on {line:?}");
+        }
+
+        let named = clean_room_line(claude, Some(" opus ")).expect("a line");
+        assert_eq!(named[..line.len()], line[..]);
+        assert_eq!(named[line.len()..], ["--model".to_string(), "opus".to_string()]);
+        for blank in [Some(""), Some("   ")] {
+            assert_eq!(clean_room_line(claude, blank).as_ref(), Some(&line), "{blank:?}");
         }
     }
 

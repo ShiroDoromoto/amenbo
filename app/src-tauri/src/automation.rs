@@ -2697,8 +2697,33 @@ fn open_one(
     }
     let opened = store.automation_step_open(run_id, at, startable.as_deref())?;
     let mut script_to_run = None;
+    let mut room_to_run = None;
     let mut session = None;
     let (run, step, builtin, missing) = match opened {
+        // A step run in a clean room (`AMB-D-1226`): its agent is started once in a room of its own,
+        // on a line its provider's row spells, and nobody types at it. It is waited for on a thread of
+        // its own (`run_clean_room`), as a script is, and its card is a script's: the program and the
+        // line it was started on. What it prints is drawn on a terminal nobody writes into, whose
+        // session goes out with the step for the pane to take up (`crate::pty::open_piped`).
+        Opened::Ready(ready) if ready.room.is_some() => {
+            let run_step_id = ready.run_step.id;
+            log::info!("run {run_id} opened clean-room step {run_step_id} ({})", ready.run_def.agent);
+            crate::pty::end_steps_of(app, run_id);
+            let run = read::automation_run(store.read_model().conn(), run_id)?
+                .ok_or_else(|| CmdError::from(amenbo_core::error::Error::not_found(
+                    format!("run '{run_id}' not found"),
+                )))?;
+            let folder = ready.folder.clone().or_else(|| project_folder(store, run.project_id));
+            let started = start_clean_room(app, run_id, store, &ready, folder.as_deref());
+            if let RoomStart::Started(_, terminal) = &started {
+                session = Some(terminal.session.clone());
+            }
+            let line = clean_room_line(&ready.run_def);
+            let (run, builtin) = builtin_of_step(store, run_id, run_step_id)?;
+            let builtin = on_the_line(builtin, line.clone());
+            room_to_run = Some((run_step_id, line, session.clone(), started));
+            (run, None, Some(builtin), Vec::new())
+        }
         Opened::Ready(ready) => {
             let def = &ready.run_def;
             let run = read::automation_run(store.read_model().conn(), run_id)?
@@ -2844,6 +2869,10 @@ fn open_one(
     if let Some((run_step_id, started)) = script_to_run {
         let app = app.clone();
         std::thread::spawn(move || run_script(&app, run_id, run_step_id, started));
+    }
+    if let Some((run_step_id, line, session, started)) = room_to_run {
+        let app = app.clone();
+        std::thread::spawn(move || run_clean_room(&app, run_id, run_step_id, line, session, started));
     }
     Ok(dto)
 }
@@ -3205,6 +3234,137 @@ fn run_script(
             crate::automation_watch::wake();
         }
         Err(e) => log::warn!("script step {run_step_id} of run {run_id} ended and was not written down: {e:?}"),
+    }
+}
+
+/// **The program a clean-room step's agent is started as, and the line after it**
+/// ([`amenbo_core::ops::automation_clean_room::line`]) — `None` where its provider has no clean-room
+/// line, which the launch check refuses before a run starts.
+fn clean_room_line(def: &amenbo_core::model::AutomationRunDef) -> Option<(String, Vec<String>)> {
+    let launch = amenbo_core::harness::find_launch(&def.agent)?;
+    amenbo_core::ops::automation_clean_room::line(launch, def.model.as_deref())
+}
+
+/// A clean-room step's card, naming the program its agent is started as and the line after it where
+/// there is one — the two a script's card names.
+fn on_the_line(mut card: AutomationBuiltinRunDto, line: Option<(String, Vec<String>)>) -> AutomationBuiltinRunDto {
+    if let Some((program, args)) = line {
+        card.program = Some(program);
+        card.args = Some(args);
+    }
+    card
+}
+
+/// What starting a clean-room step's agent came to.
+enum RoomStart {
+    /// Its agent is running in its room, what it prints drawn in the terminal beside it.
+    Started(amenbo_core::ops::automation_clean_room::Started, Box<crate::pty::PipedTerminal>),
+    /// The step has already ended — a file it reads was not there, and it left by the error way out
+    /// ([`amenbo_core::ops::automation_report::room_placed`]). Nothing was started.
+    Ended,
+    /// Its agent could not be started. Why, in words the run's step is failed with.
+    NotStarted(String),
+}
+
+/// **Start a clean-room step's agent** (`AMB-D-1226`): make its room, put its files down in it and write
+/// down what came of that, then start the agent in it on its provider's line, handing it what it is
+/// told on its standard input. What it prints is drawn in a terminal nobody writes into
+/// (`crate::pty::open_piped`), whose session goes out with the step for the run's pane to take up, as
+/// a script's does.
+fn start_clean_room(
+    app: &tauri::AppHandle,
+    run_id: i64,
+    store: &mut amenbo_core::Store,
+    ready: &amenbo_core::ops::automation_step::Opening,
+    folder: Option<&str>,
+) -> RoomStart {
+    use amenbo_core::ops::automation_clean_room as clean_room;
+    let Some(room) = ready.room.as_ref() else { return RoomStart::NotStarted("it has no room".to_string()) };
+    let Some((program, args)) = clean_room_line(&ready.run_def) else {
+        return RoomStart::NotStarted(format!("'{}' cannot be run in a clean room", ready.run_def.agent));
+    };
+    // The room is made where the step was given it as it was opened, and goes when the step is closed
+    // (`amenbo_core::tmpdir::make_room`, `AMB-T-18001`).
+    let dir = std::path::PathBuf::from(&ready.run_step.room);
+    if let Err(e) = amenbo_core::tmpdir::make_room(&dir) {
+        return RoomStart::NotStarted(format!("its room could not be made: {e}"));
+    }
+    let placing = match room.place(&dir, folder.map(std::path::Path::new), &store.blobs()) {
+        Ok(placing) => placing,
+        Err(e) => {
+            return RoomStart::NotStarted(format!(
+                "its files could not be put down in its room: {}",
+                CmdError::from(e).message_en
+            ))
+        }
+    };
+    let placed = store.automation_room_placed(ready.run_step.id, &placing);
+    crate::delivery::drive(store);
+    match placed {
+        Ok(Some(_)) => return RoomStart::Ended,
+        Ok(None) => {}
+        Err(e) => {
+            return RoomStart::NotStarted(format!(
+                "what was put down in its room could not be written down: {}",
+                CmdError::from(e).message_en
+            ))
+        }
+    }
+    let terminal = crate::pty::open_piped(app, run_id);
+    match clean_room::start(&program, &args, &dir, &ready.text, terminal.echo()) {
+        Ok(started) => RoomStart::Started(started, Box::new(terminal)),
+        Err(why) => {
+            terminal.discard();
+            RoomStart::NotStarted(format!("'{program}' could not be started: {why}"))
+        }
+    }
+}
+
+/// **Wait for a clean-room step's agent to end** (`AMB-D-1226`), on the thread [`open_one`] started for
+/// it, stopping it with every process it started where the step stops being under way while it runs
+/// ([`still_running`]) or its terminal is ended (`crate::pty::open_piped`). There is no time limit.
+/// Its terminal is kept, ended, for the run's pane to read what it printed, as a script's is.
+///
+/// What it wrote in its room is not read here. It ending is taken as any step's program ending
+/// ([`step_program_ended`]): a step that never reported fails its run, keeping the end of what it
+/// printed — or why it could not be started. The card is told again, ended, and the watch is woken.
+fn run_clean_room(
+    app: &tauri::AppHandle,
+    run_id: i64,
+    run_step_id: i64,
+    line: Option<(String, Vec<String>)>,
+    session: Option<String>,
+    started: RoomStart,
+) {
+    let (screen, code) = match started {
+        RoomStart::Ended => (None, None),
+        RoomStart::NotStarted(why) => (Some(why), None),
+        RoomStart::Started(started, terminal) => {
+            let waited = started.wait(|| terminal.stop_asked() || !still_running(run_step_id));
+            let code = waited.ended.as_ref().ok().and_then(std::process::ExitStatus::code);
+            terminal.ended(code);
+            (Some(waited.output_tail), code)
+        }
+    };
+    if let Some(screen) = screen {
+        step_program_ended(run_step_id, &screen, code);
+    }
+    let told = crate::commands::open_store_read().and_then(|store| builtin_of_step(&store, run_id, run_step_id));
+    match told {
+        Ok((run, builtin)) => {
+            log::info!("run {run_id} ran clean-room step {run_step_id}");
+            tell(app, AutomationStepOpenDto {
+                run: run_id,
+                project: run.project_id,
+                launch: run.launch_id,
+                step: None,
+                builtin: Some(on_the_line(builtin, line)),
+                session,
+                missing: Vec::new(),
+            });
+            crate::automation_watch::wake();
+        }
+        Err(e) => log::warn!("clean-room step {run_step_id} of run {run_id} ended and was not told: {e:?}"),
     }
 }
 

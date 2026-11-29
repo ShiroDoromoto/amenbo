@@ -2038,6 +2038,7 @@ export const zhHant: Translation = {
     not_ready_automation_folder_unchosen: "{step}：設定「{cfg}」為空，而此專案連結了 {count} 個資料夾，請寫明是哪一個",
     not_ready_automation_agent_unchosen: "{step}：未選擇代理，可在「專案設定」的「代理」中選擇",
     not_ready_automation_agent_missing: "{step}：這台機器啟動不了「{agent}」",
+    not_ready_automation_clean_room_unsupported: "{step}：「{agent}」無法在無塵室中執行",
     not_ready_automation_model_missing: "{step}：這裡的代理不提供「{model}」模型",
     not_ready_automation_script_missing: "{step}：「{program}」處沒有檔案",
     not_ready_automation_script_not_executable: "{step}：「{program}」沒有執行權限",

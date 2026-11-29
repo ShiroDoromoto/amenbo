@@ -2037,6 +2037,7 @@ export const hi: Translation = {
     not_ready_automation_folder_unchosen: "{step}: सेटिंग “{cfg}” खाली है, और इस प्रोजेक्ट से {count} फ़ोल्डर जुड़े हैं — उनमें से एक लिखें",
     not_ready_automation_agent_unchosen: "{step}: कोई एजेंट नहीं चुना गया — प्रोजेक्ट सेटिंग के “एजेंट” में चुनें",
     not_ready_automation_agent_missing: "{step}: यह मशीन “{agent}” को शुरू नहीं कर सकती।",
+    not_ready_automation_clean_room_unsupported: "{step}: “{agent}” को क्लीन रूम में नहीं चलाया जा सकता।",
     not_ready_automation_model_missing: "{step}: यहाँ इसका एजेंट “{model}” मॉडल नहीं देता।",
     not_ready_automation_script_missing: "{step}: “{program}” पर कोई फ़ाइल नहीं है।",
     not_ready_automation_script_not_executable: "{step}: “{program}” को चलाने की अनुमति नहीं है — फ़ाइल को चलाने की अनुमति दें।",

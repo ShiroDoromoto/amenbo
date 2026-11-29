@@ -2055,6 +2055,7 @@ export const it: Translation = {
     not_ready_automation_folder_unchosen: "{step}: l’impostazione «{cfg}» è vuota e questo progetto ha {count} cartelle collegate: scrivi quale",
     not_ready_automation_agent_unchosen: "{step}: non è stato scelto alcun agente — sceglilo in «Agente» nelle Impostazioni del progetto",
     not_ready_automation_agent_missing: "{step}: questa macchina non può avviare «{agent}»",
+    not_ready_automation_clean_room_unsupported: "{step}: «{agent}» non può essere eseguito in una clean room",
     not_ready_automation_model_missing: "{step}: il suo agente qui non offre il modello «{model}»",
     not_ready_automation_script_missing: "{step}: non c’è nessun file in «{program}»",
     not_ready_automation_script_not_executable: "{step}: «{program}» non ha il permesso di esecuzione — dai al file il permesso di essere eseguito",

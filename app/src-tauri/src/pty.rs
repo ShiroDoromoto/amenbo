@@ -396,6 +396,7 @@ impl Terminals {
                 // with it; nothing is written into this terminal either way (`AMB-D-931`).
                 terminal.master = None;
                 terminal.keys = mpsc::channel().0;
+                terminal.running = false;
                 true
             }
             Some(_) => {
@@ -1073,7 +1074,8 @@ pub struct Terminal {
     /// ([`crate::dto::PtySessionDto`]).
     frame: Option<String>,
     /// The master side, kept for one purpose: telling the terminal how large the pane is. Let go of
-    /// once the program has ended ([`Terminal::ended`]), with the pty it holds.
+    /// once the program has ended ([`Terminal::ended`]), with the pty it holds. `None` from the start
+    /// for a program that was not started on a pty, whose output is only drawn here ([`open_piped`]).
     master: Option<Box<dyn MasterPty + Send>>,
     /// The keystrokes side: what is sent here is written to the master, in order, by a thread that
     /// belongs to this session alone ([`write_keys`]). Writing to the master is what a key press is.
@@ -1099,10 +1101,12 @@ pub struct Terminal {
     /// terminal, a script's among them. It is what the screen is kept on where the step failed its
     /// run ([`step_screens_of`]).
     run_step: Option<i64>,
-    /// Whether nobody may write into it — a script step's terminal ([`open_script`]). Its program
-    /// was handed everything it is given before it started, so nothing typed, pasted or handed over
-    /// goes in (`AMB-D-931`).
+    /// Whether nobody may write into it — a script step's terminal ([`open_script`]), or a clean-room
+    /// step's ([`open_piped`]). Its program was handed everything it is given before it started, so
+    /// nothing typed, pasted or handed over goes in (`AMB-D-931`).
     read_only: bool,
+    /// Whether its program is still running. Cleared as it ends ([`Terminals::program_ended`]).
+    running: bool,
 }
 
 impl Terminal {
@@ -1116,7 +1120,7 @@ impl Terminal {
     /// ([`Terminals::program_ended`]), so a terminal kept for every run whose last step was a script
     /// does not hold a pty each.
     fn ended(&self) -> bool {
-        self.master.is_none()
+        !self.running
     }
 }
 
@@ -1885,6 +1889,7 @@ fn spawn(
             run,
             run_step,
             read_only,
+            running: true,
         },
     );
 
@@ -2556,6 +2561,132 @@ pub fn open_script(
     })
 }
 
+/// **A terminal nobody writes into, for a program that was not started on it** — a clean-room step's
+/// agent (`AMB-D-1226`), which is handed its prompt on a pipe and so cannot be started on a pty
+/// (`amenbo_core::ops::automation_clean_room::start`). What the program prints is drawn here as it is
+/// read ([`PipedTerminal::echo`]), on the road a script's terminal takes ([`open_script`]): the run's
+/// frame, the same size, the same window, kept once it ends for the run's pane to read.
+///
+/// Ending it — the run's next step, the run being over, its pane being closed — does not kill anything
+/// itself: it asks the caller to stop the program ([`PipedTerminal::stop_asked`]), which holds it.
+pub fn open_piped(app: &tauri::AppHandle, run: i64) -> PipedTerminal {
+    let target = if app.get_webview_window(crate::windows::TALK).is_some() {
+        crate::windows::TALK
+    } else {
+        crate::windows::BOARD
+    };
+    let session = new_session();
+    let pane = Arc::new(Pane::new(target, STEP_SIZE));
+    let stop = Arc::new(AtomicBool::new(false));
+    app.state::<Terminals>()
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(session.clone(), piped(run, Arc::clone(&pane), Arc::clone(&stop)));
+    PipedTerminal { app: app.clone(), session, pane, stop }
+}
+
+/// The registry's entry for a terminal [`open_piped`] opens: nobody writes into it, it has no pty, and
+/// ending it raises `stop`.
+fn piped(run: i64, pane: Arc<Pane>, stop: Arc<AtomicBool>) -> Terminal {
+    Terminal {
+        folder: None,
+        agent: None,
+        frame: None,
+        master: None,
+        // Nothing is written into it: the sender's other end is gone, so a write is refused.
+        keys: mpsc::channel().0,
+        killer: Box::new(AskToStop(stop)),
+        pane,
+        started_at: amenbo_core::time::Timestamp::now().to_rfc3339_z(),
+        run: Some(run),
+        run_step: None,
+        read_only: true,
+        running: true,
+    }
+}
+
+/// **A chunk read off a pipe, as a terminal draws it**: a line feed that does not follow a carriage
+/// return is given one, as a pty's line discipline would. `after_cr` says whether the chunk before
+/// ended in a carriage return, and is left saying whether this one did.
+fn as_drawn(after_cr: &mut bool, read: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(read.len() + read.len() / 32);
+    for &b in read {
+        if b == b'\n' && !*after_cr {
+            bytes.push(b'\r');
+        }
+        bytes.push(b);
+        *after_cr = b == b'\r';
+    }
+    bytes
+}
+
+/// The way a terminal opened by [`open_piped`] is ended: it raises the flag its caller stops the
+/// program by, since the program is the caller's and not the terminal's.
+#[derive(Debug, Clone)]
+struct AskToStop(Arc<AtomicBool>);
+
+impl ChildKiller for AskToStop {
+    fn kill(&mut self) -> std::io::Result<()> {
+        self.0.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
+        Box::new(self.clone())
+    }
+}
+
+/// A terminal opened by [`open_piped`] — what its caller draws the program's output in.
+pub struct PipedTerminal {
+    app: tauri::AppHandle,
+    /// The session its terminal is, for the run's pane to take up.
+    pub session: String,
+    pane: Arc<Pane>,
+    stop: Arc<AtomicBool>,
+}
+
+impl PipedTerminal {
+    /// **What draws a chunk of the program's output in the terminal**, as it is read ([`as_drawn`]):
+    /// what a pipe carries is lines, and a terminal that is only fed line feeds draws each line further
+    /// right than the last.
+    pub fn echo(&self) -> impl FnMut(&[u8]) + Send + 'static {
+        let (app, session, pane) = (self.app.clone(), self.session.clone(), Arc::clone(&self.pane));
+        let mut after_cr = false;
+        move |read: &[u8]| {
+            let bytes = as_drawn(&mut after_cr, read);
+            if bytes.is_empty() {
+                return;
+            }
+            let target = pane.keep(&bytes);
+            let chunk = PtyChunkDto {
+                session: session.clone(),
+                base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+            };
+            let _ = app.emit_to(target.as_str(), OUTPUT_EVENT, chunk);
+        }
+    }
+
+    /// Whether the terminal has been ended and the program is to be stopped.
+    pub fn stop_asked(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
+    }
+
+    /// **Take the terminal away** — for a program that could not be started, which has nothing to draw:
+    /// why it could not be is kept on its step instead.
+    pub fn discard(self) {
+        self.app.state::<Terminals>().0.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.session);
+    }
+
+    /// **The program has ended**, with `code` where it exited by itself: the terminal is kept, ended,
+    /// for the run's pane to read what it wrote, and the pane is told it closed.
+    pub fn ended(self, code: Option<i32>) {
+        self.app.state::<Terminals>().program_ended(&self.session);
+        let ending = PtyClosedDto { session: self.session, code, no_way_back: false };
+        let _ = self.app.emit_to(self.pane.target().as_str(), CLOSED_EVENT, ending);
+    }
+}
+
 /// A script step's program, started on its terminal by [`open_script`] — what its caller waits on.
 pub struct ScriptTerminal {
     /// The session its terminal is, for the run's pane to take up.
@@ -2793,7 +2924,8 @@ pub fn pty_resize(
     let open = terminals.0.lock().unwrap_or_else(PoisonError::into_inner);
     let terminal = open.get(&session).ok_or_else(|| gone(&session))?;
     // A terminal whose program has ended has nothing to reflow, and a run opened for a size nothing
-    // will write at is a fold the next pane would be handed for nothing.
+    // will write at is a fold the next pane would be handed for nothing. A program that was not
+    // started on a pty (`open_piped`) writes at no size at all.
     let Some(master) = &terminal.master else {
         return Ok(());
     };
@@ -3640,9 +3772,59 @@ mod tests {
                 // An agent's step is numbered after its run here, so a test can tell which it read.
                 run_step: run.filter(|_| !read_only).map(|run| run * 10),
                 read_only,
+                running: true,
             },
         );
         child
+    }
+
+    /// **A clean-room step's terminal is ended as any step's is** — the run's next step, or the run
+    /// being over, takes it out of the registry — and ending it asks its caller to stop the program,
+    /// which is not the terminal's to kill (`open_piped`). Nothing is written into it.
+    #[test]
+    fn ending_a_piped_terminal_asks_its_caller_to_stop_the_program() {
+        let open = Terminals::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let pane = Arc::new(Pane::new(crate::windows::BOARD, OPENED_AT));
+        open.0.lock().unwrap().insert("piped".to_owned(), piped(7, pane, Arc::clone(&stop)));
+
+        assert!(matches!(open.writable("piped"), Err(e) if e.code == "pty_read_only"));
+        assert_eq!(open.runs_running_steps(), vec![7], "running while its program runs");
+        for mut one in open.take_steps_of(7) {
+            one.killer.kill().expect("asked");
+        }
+
+        assert!(stop.load(Ordering::Acquire), "its caller is asked to stop the program");
+        assert!(open.0.lock().unwrap().is_empty());
+    }
+
+    /// **A piped terminal whose program has ended is kept**, ended, for the run's pane to read — as a
+    /// script's is.
+    #[test]
+    fn a_piped_terminal_whose_program_ended_is_kept_ended() {
+        let open = Terminals::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let pane = Arc::new(Pane::new(crate::windows::BOARD, OPENED_AT));
+        open.0.lock().unwrap().insert("piped".to_owned(), piped(7, pane, Arc::clone(&stop)));
+
+        assert!(open.program_ended("piped"), "ended by itself");
+
+        assert!(open.runs_running_steps().is_empty());
+        assert_eq!(open.open(), 0);
+        assert!(open.0.lock().unwrap().contains_key("piped"), "kept for the pane to read");
+        assert!(open.take_steps_of(7).is_empty(), "nothing left to stop");
+        assert!(!stop.load(Ordering::Acquire));
+    }
+
+    /// What a pipe carries is drawn as a pty would draw it: each line feed after a carriage return,
+    /// one already there left alone — across chunks too.
+    #[test]
+    fn a_line_feed_off_a_pipe_is_drawn_after_a_carriage_return() {
+        let mut after_cr = false;
+        assert_eq!(as_drawn(&mut after_cr, b"{\"a\":1}\n{\"b\":2}\n"), b"{\"a\":1}\r\n{\"b\":2}\r\n");
+        assert_eq!(as_drawn(&mut after_cr, b"one\r"), b"one\r");
+        assert_eq!(as_drawn(&mut after_cr, b"\ntwo\r\n"), b"\ntwo\r\n", "a carriage return in the chunk before");
+        assert!(as_drawn(&mut after_cr, b"").is_empty());
     }
 
     /// End each program a test started, and wait for it.

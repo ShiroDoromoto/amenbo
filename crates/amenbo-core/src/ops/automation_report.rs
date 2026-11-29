@@ -757,38 +757,44 @@ pub fn script_ran(
 
     let (exit_id, report) = match left_by(tx, &tailed, &def, &exits, ran, kept) {
         Ok(left) => {
-            for (port, what) in &left.outs {
-                let produced = match what {
-                    Listed::Value(value) => Produced::Value(value),
-                    Listed::File { name, blob } => {
-                        let size = i64::try_from(blob.size_bytes).unwrap_or(i64::MAX);
-                        let held = crate::ops::attachment::add_blob(
-                            tx,
-                            AttachmentTarget::AutomationRunStep,
-                            tailed.id,
-                            &blob.hash,
-                            name,
-                            crate::blob::mime_from_filename(name),
-                            size,
-                            ActorKind::Ai,
-                        )?;
-                        Produced::File(held.id)
-                    }
-                    Listed::Task(id) => Produced::Task(*id),
-                };
-                put(tx, &tailed, port, left.exit, produced)?;
-            }
+            hand_on(tx, &tailed, left.exit, &left.outs)?;
             (left.exit.id, left.report)
         }
-        Err(why) => {
-            let error = exits
-                .iter()
-                .find(|e| e.name == ERROR_EXIT)
-                .ok_or_else(|| Error::invalid("the step carries no error way out"))?;
-            (error.id, why)
-        }
+        Err(why) => (error_exit(&exits)?.id, why),
     };
     done(tx, run_step_id, Some(exit_id), &report)
+}
+
+/// The error way out every step carries.
+fn error_exit(exits: &[RunDefExit]) -> Result<&RunDefExit> {
+    exits.iter().find(|e| e.name == ERROR_EXIT).ok_or_else(|| Error::invalid("the step carries no error way out"))
+}
+
+/// **Put down each output a program or an agent left**, once all of them have held: a file attached to
+/// this execution under its name first.
+fn hand_on(tx: &WriteTx<'_>, run_step: &AutomationRunStep, exit: &RunDefExit, outs: &[(&RunDefPort, Listed)]) -> Result<()> {
+    for (port, what) in outs {
+        let produced = match what {
+            Listed::Value(value) => Produced::Value(value),
+            Listed::File { name, blob } => {
+                let size = i64::try_from(blob.size_bytes).unwrap_or(i64::MAX);
+                let held = crate::ops::attachment::add_blob(
+                    tx,
+                    AttachmentTarget::AutomationRunStep,
+                    run_step.id,
+                    &blob.hash,
+                    name,
+                    crate::blob::mime_from_filename(name),
+                    size,
+                    ActorKind::Ai,
+                )?;
+                Produced::File(held.id)
+            }
+            Listed::Task(id) => Produced::Task(*id),
+        };
+        put(tx, run_step, port, exit, produced)?;
+    }
+    Ok(())
 }
 
 /// What `output.json` was found to say, once it has held.
@@ -922,7 +928,8 @@ fn left_by<'a>(
 // ───────────────────────── a clean room's agent ─────────────────────────
 
 /// **What a clean-room step's agent came to**, as the app saw it once it was gone: how it ended, what
-/// it wrote in the file it names its way out in, and the end of what it printed.
+/// it wrote in the file it names its way out in and in each output's file, and the end of what it
+/// printed — read out of its room before the room is removed.
 ///
 /// An agent stopped because its run ended is not one of these: the step was closed with its run
 /// ([`super::automation_stop::ended`]), and there is no way out left to decide.
@@ -935,6 +942,14 @@ pub struct RoomLeft {
     /// The end of what it printed to stdout and stderr, in the order it was written, without its escape
     /// sequences.
     pub output_tail: String,
+    /// The name of the way-out file in the room ([`super::automation_step::RoomNames::exit`]).
+    pub exit_file: String,
+    /// What it wrote to each output's file ([`crate::ops::automation_room::outs_written`]), read with
+    /// the names the step was opened with ([`super::automation_step::RoomNames::outs`]).
+    pub outs: Vec<crate::ops::automation_room::OutWritten>,
+    /// The step's working folder, which a file output's place to be put back at is relative to. `None`
+    /// where it has none.
+    pub folder: Option<std::path::PathBuf>,
 }
 
 /// How a clean-room step's agent ended.
@@ -947,21 +962,40 @@ pub enum AgentEnded {
 }
 
 /// **What a clean-room step's agent came to, checked against the step and written down** — the end of
-/// what it printed kept on the execution, and the way out it names ending the step as [`done`] ends any
-/// other agent's (`AMB-D-1227`).
+/// what it printed kept on the execution, the outputs of the way out it names handed on, and that way
+/// out ending the step as [`done`] ends any other agent's (`AMB-D-1227`).
 ///
 /// **A failed agent leaves by the error way out before its way-out file is read**, the report saying
 /// why: it could not be started, it exited other than with 0, or the `result` line it printed last says
 /// `"is_error": true` — which is how an agent that is not logged in ends, too. Whatever it wrote in the
-/// file is not trusted then: the work it stands for did not finish (`AMB-D-1016`).
+/// files is not trusted then: the work it stands for did not finish (`AMB-D-1016`).
 ///
-/// Otherwise the way out is the one the file names ([`exit_named`]).
-pub fn room_left(tx: &WriteTx<'_>, run_step_id: i64, left: &RoomLeft) -> Result<Next> {
+/// Otherwise the way out is the one the file names ([`exit_named`]), and **each output it declares is
+/// read from the file the agent wrote it to**: a value as its text, the spaces and line breaks around it
+/// dropped; a file attached to this execution, and copied to where the output says it is put back in
+/// the working folder. **An output it requires that the agent did not write leaves by the error way
+/// out**, as does an output that carries a task, or a file that cannot be put back: nothing is handed
+/// on then, and nothing is put back. Every output is checked before any file is put back.
+///
+/// **The report is the agent's last message** (the `result` of its last `result` line), or, where it
+/// left none, a sentence naming the way out. The report and the end of what it printed are kept with the
+/// random names of the room turned back into the names the step declared them under (`AMB-D-1229`).
+///
+/// `kept` is what each of [`RoomLeft::outs`] held, in the same order, already in the blob store — put
+/// there before the transaction, as an attachment's bytes always are ([`crate::ops::attachment`]).
+/// `None` where the agent wrote none.
+pub fn room_left(
+    tx: &WriteTx<'_>,
+    run_step_id: i64,
+    left: &RoomLeft,
+    kept: &[Option<crate::blob::BlobRef>],
+) -> Result<Next> {
     let run_step = live_execution(tx, run_step_id)?;
     let def = def_of(tx, &run_step)?;
     let exits = exits_of(&def)?;
+    let named_back = |text: &str| names_turned_back(text, &run_step, &exits, left);
     let mut tailed = run_step.clone();
-    tailed.output_tail = left.output_tail.clone();
+    tailed.output_tail = named_back(&left.output_tail);
     tailed.updated_at = Timestamp::now();
     crate::ops::emit_update(tx, record::automation_run_step(&run_step), record::automation_run_step(&tailed))?;
 
@@ -969,17 +1003,148 @@ pub fn room_left(tx: &WriteTx<'_>, run_step_id: i64, left: &RoomLeft) -> Result<
         Some(why) => Err(why),
         None => exit_named(&exits, left.exit_written.as_deref()),
     };
-    let (exit_id, report) = match decided {
-        Ok(taken) => (taken.id, format!("The clean-room step left through {}.", named(&taken.name))),
-        Err(why) => {
-            let error = exits
-                .iter()
-                .find(|e| e.name == ERROR_EXIT)
-                .ok_or_else(|| Error::invalid("the step carries no error way out"))?;
-            (error.id, why)
+    let handed = decided.and_then(|taken| {
+        let outs = room_outs(taken, left, kept)?;
+        put_back(taken, left)?;
+        Ok((taken, outs))
+    });
+    let (exit_id, report) = match handed {
+        Ok((taken, outs)) => {
+            hand_on(tx, &tailed, taken, &outs)?;
+            let said = last_result(&left.output_tail)
+                .and_then(|r| r.get("result").and_then(serde_json::Value::as_str).map(str::trim).map(str::to_string))
+                .filter(|said| !said.is_empty());
+            let report = said.unwrap_or_else(|| format!("The clean-room step left through {}.", named(&taken.name)));
+            (taken.id, report)
         }
+        Err(why) => (error_exit(&exits)?.id, why),
     };
-    done(tx, run_step_id, Some(exit_id), &report)
+    done(tx, run_step_id, Some(exit_id), &named_back(&report))
+}
+
+/// **What the agent wrote to each output of the way out it took**, read as its port's kind, or why it
+/// does not hold — the sentence the error way out is reported with.
+fn room_outs<'a>(
+    taken: &'a RunDefExit,
+    left: &RoomLeft,
+    kept: &[Option<crate::blob::BlobRef>],
+) -> std::result::Result<Vec<(&'a RunDefPort, Listed)>, String> {
+    let mut listed = Vec::new();
+    let mut missing = Vec::new();
+    for port in &taken.outs {
+        if matches!(port.kind, AutomationPortKind::TaskTake | AutomationPortKind::TaskMake) {
+            return Err(format!("output \"{}\" carries a task, which a clean-room step does not hand on", port.name));
+        }
+        let found = left
+            .outs
+            .iter()
+            .enumerate()
+            .find(|(_, o)| (o.out.exit_id, o.out.port_id) == (taken.id, port.id))
+            .and_then(|(n, o)| o.written.as_deref().map(|bytes| (n, o, bytes)));
+        let Some((n, out, bytes)) = found else {
+            if port.required {
+                missing.push(format!("\"{}\"", port.name));
+            }
+            continue;
+        };
+        let what = match port.kind {
+            AutomationPortKind::Value => Listed::Value(String::from_utf8_lossy(bytes).trim().to_string()),
+            _ => {
+                let Some(blob) = kept.get(n).and_then(Option::as_ref) else {
+                    return Err(format!("output \"{}\" was not kept", port.name));
+                };
+                Listed::File { name: attached_as(port, &out.out.room), blob: blob.clone() }
+            }
+        };
+        listed.push((port, what));
+    }
+    if !missing.is_empty() {
+        return Err(format!(
+            "the agent did not write what leaving through {} requires: {}",
+            named(&taken.name),
+            missing.join(", ")
+        ));
+    }
+    Ok(listed)
+}
+
+/// **Copy each file output the agent wrote to where it is put back**, relative to the step's working
+/// folder, making the folders on the way — or say why one could not be.
+fn put_back(taken: &RunDefExit, left: &RoomLeft) -> std::result::Result<(), String> {
+    for port in taken.outs.iter().filter(|p| p.kind == AutomationPortKind::File) {
+        let Some(place_at) = port.place_at.as_deref() else { continue };
+        let Some(bytes) = left
+            .outs
+            .iter()
+            .find(|o| (o.out.exit_id, o.out.port_id) == (taken.id, port.id))
+            .and_then(|o| o.written.as_deref())
+        else {
+            continue;
+        };
+        let Some(folder) = left.folder.as_deref() else {
+            return Err(format!("output \"{}\" cannot be put back at {place_at}: the step has no working folder", port.name));
+        };
+        let to = folder.join(place_at);
+        let wrote = to.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&to, bytes));
+        if let Err(e) = wrote {
+            return Err(format!("output \"{}\" could not be put back at {place_at}: {e}", port.name));
+        }
+    }
+    Ok(())
+}
+
+/// **The name a file output is attached under**: the file name of where it is put back, or else the
+/// output's name, with what a file name cannot hold replaced, and the extension of its file in the room.
+fn attached_as(port: &RunDefPort, room: &str) -> String {
+    if let Some(name) = port.place_at.as_deref().and_then(|p| std::path::Path::new(p).file_name()) {
+        return name.to_string_lossy().into_owned();
+    }
+    let ext = std::path::Path::new(room)
+        .extension()
+        .map_or_else(|| ".md".to_string(), |ext| format!(".{}", ext.to_string_lossy()));
+    let stem: String = port
+        .name
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+    format!("{stem}{ext}")
+}
+
+/// What the way-out file is called once its random name is turned back: the step declares no name for
+/// it.
+const WAY_OUT_FILE: &str = "the way-out file";
+
+/// **`text` with the random names of the room turned back into the names the step declared them
+/// under** (`AMB-D-1229`): each input and file to read ([`AutomationRunStep::placed_files`]), each
+/// output, and the way-out file — with the room's path before it too, as the agent's tool calls print
+/// it. No other name is touched.
+fn names_turned_back(text: &str, run_step: &AutomationRunStep, exits: &[RunDefExit], left: &RoomLeft) -> String {
+    let mut names: Vec<(String, String)> =
+        run_step.placed_files().into_iter().map(|f| (f.placed_as, f.name)).collect();
+    names.push((left.exit_file.clone(), WAY_OUT_FILE.to_string()));
+    for out in &left.outs {
+        let declared = exits
+            .iter()
+            .filter(|e| e.id == out.out.exit_id)
+            .flat_map(|e| &e.outs)
+            .find(|p| p.id == out.out.port_id);
+        if let Some(port) = declared {
+            names.push((out.out.room.clone(), port.name.clone()));
+        }
+    }
+    let room = run_step.room.trim_end_matches('/');
+    let mut text = text.to_string();
+    for (random, declared) in names.iter().filter(|(r, d)| !r.is_empty() && !d.is_empty()) {
+        if !room.is_empty() {
+            text = text.replace(&format!("{room}/{random}"), declared);
+        }
+        text = text.replace(random.as_str(), declared);
+    }
+    text
 }
 
 /// **Why the agent failed**, or `None` where it exited with 0 and its last `result` line, if it printed

@@ -191,6 +191,13 @@ pub struct PortFile {
     pub name: String,
     pub kind: AutomationPortKind,
     pub required: bool,
+    /// Where a file output's file is put back, relative to the step's working folder. Left out where it
+    /// says none, and on a file an older build wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place_at: Option<String>,
+    /// The extension a file output's file is named with. Left out where it says none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ext: Option<String>,
 }
 
 /// A way out, with what it hands on.
@@ -480,7 +487,16 @@ fn action_file(name: &str, note: &str, global: bool, def: &ActionDef) -> Result<
 }
 
 fn ports(ports: &[AutomationPort]) -> Vec<PortFile> {
-    ports.iter().map(|p| PortFile { name: p.name.clone(), kind: p.kind, required: p.required }).collect()
+    ports
+        .iter()
+        .map(|p| PortFile {
+            name: p.name.clone(),
+            kind: p.kind,
+            required: p.required,
+            place_at: p.place_at.clone(),
+            ext: p.ext.clone(),
+        })
+        .collect()
 }
 
 /// The name of the way out under this id — one the saved rows hold, so a miss is a broken version.

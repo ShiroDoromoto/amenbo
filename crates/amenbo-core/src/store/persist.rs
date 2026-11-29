@@ -2072,14 +2072,24 @@ impl Store {
 
     /// **A clean-room step's agent has ended**: write down what it came to, and answer with what the
     /// run does next, as [`Self::automation_done`] does ([`crate::ops::automation_report::room_left`]).
+    ///
+    /// What it wrote to each output's file is put in the blob store first, outside the transaction, as
+    /// an attachment's bytes always are. One that no file output takes stays unreferenced, and the sweep
+    /// collects it ([`Self::gc_blobs`]).
     pub fn automation_room_left(
         &mut self,
         run_step_id: i64,
         left: &crate::ops::automation_report::RoomLeft,
     ) -> Result<crate::ops::automation_report::Next> {
+        let blobs = self.blobs();
+        let kept = left
+            .outs
+            .iter()
+            .map(|one| one.written.as_deref().map(|bytes| blobs.ingest_bytes(bytes)).transpose())
+            .collect::<Result<Vec<_>>>()?;
         self.write_one(
             &[WriteTarget::AttachTo(crate::model::AttachmentTarget::AutomationRunStep, run_step_id)],
-            |tx| crate::ops::automation_report::room_left(tx, run_step_id, left),
+            |tx| crate::ops::automation_report::room_left(tx, run_step_id, left, &kept),
         )
     }
 

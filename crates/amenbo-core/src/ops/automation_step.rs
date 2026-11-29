@@ -3074,7 +3074,13 @@ mod tests {
     /// wire and two files to read — one it requires and one it may go without — and the run brought up
     /// to that spot.
     fn a_clean_room_step(tx: &WriteTx<'_>) -> (Picture, AutomationRun) {
+        a_clean_room_step_with(tx, |_, _| {})
+    }
+
+    /// [`a_clean_room_step`], its step given more by `more` before the run is launched.
+    fn a_clean_room_step_with(tx: &WriteTx<'_>, more: impl FnOnce(&WriteTx<'_>, &Picture)) -> (Picture, AutomationRun) {
         let p = picture(tx, true, true);
+        more(tx, &p);
         let step = crate::ops::test_support::only_step(tx, &p.second_action);
         automation::step_update(tx, step.id, None, None, None, None, None, None, None, None, None, None, None, Some(true))
             .expect("run it in a clean room");
@@ -3272,6 +3278,9 @@ mod tests {
             ended: crate::ops::automation_report::AgentEnded::Exited(exit_code(code)),
             exit_written: exit_written.map(str::to_string),
             output_tail: output_tail.to_string(),
+            exit_file: String::new(),
+            outs: Vec::new(),
+            folder: None,
         }
     }
 
@@ -3286,13 +3295,13 @@ mod tests {
                 let (_, opening, room) = in_its_room(tx, "left");
                 let tail = "{\"type\":\"result\",\"is_error\":false,\"result\":\"直しました\"}\n";
 
-                crate::ops::automation_report::room_left(tx, opening.run_step.id, &left(0, written, tail))
+                crate::ops::automation_report::room_left(tx, opening.run_step.id, &left(0, written, tail), &[])
                     .expect("recorded");
 
                 let ended = read::automation_run_step(tx.conn(), opening.run_step.id).expect("read").expect("row");
                 assert_eq!(ended.status, AutomationRunStepStatus::Done, "{case}");
                 assert_eq!(ended.exit_id, crate::ops::test_support::way_out(tx, ended.id, crate::model::DONE_EXIT), "{case}");
-                assert_eq!(ended.report, format!("The clean-room step left through \"{}\".", crate::model::DONE_EXIT));
+                assert_eq!(ended.report, "直しました", "{case}: the agent's last message");
                 assert_eq!(ended.output_tail, tail, "{case}");
                 assert_eq!(tx.queued_rooms(), std::slice::from_ref(&room), "{case}: the room goes with the step");
                 crate::tmpdir::clear_room(&room);
@@ -3312,7 +3321,7 @@ mod tests {
         let cases = vec![
             (
                 "not started",
-                RoomLeft { ended: AgentEnded::NotStarted("No such file".into()), exit_written: None, output_tail: String::new() },
+                RoomLeft { ended: AgentEnded::NotStarted("No such file".into()), ..left(0, None, "") },
                 "could not be started: No such file",
             ),
             ("exited with 1, its file not read", left(1, Some("完了"), "out\nerr\n"), "exit code 1"),
@@ -3326,7 +3335,7 @@ mod tests {
             with_tx(|tx| {
                 let (_, opening, room) = in_its_room(tx, "failed");
 
-                let next = crate::ops::automation_report::room_left(tx, opening.run_step.id, &came).expect("recorded");
+                let next = crate::ops::automation_report::room_left(tx, opening.run_step.id, &came, &[]).expect("recorded");
 
                 assert!(matches!(next, crate::ops::automation_report::Next::Halted(_)), "{case}: {next:?}");
                 let ended = read::automation_run_step(tx.conn(), opening.run_step.id).expect("read").expect("row");
@@ -3337,6 +3346,150 @@ mod tests {
                 crate::tmpdir::clear_room(&room);
             });
         }
+    }
+
+    /// The clean-room step of [`a_clean_room_step`], its done way out handing on a file put back at
+    /// `docs/out/summary.md` and a value it requires, and a file it may go without; opened, and its files
+    /// put down in its room.
+    fn in_its_room_with_outputs(tx: &WriteTx<'_>, tag: &str) -> (Opening, std::path::PathBuf) {
+        use crate::model::{AutomationOwner, AutomationPortOwner, DONE_EXIT};
+        let (p, run) = a_clean_room_step_with(tx, |tx, p| {
+            let done = Some(DONE_EXIT);
+            crate::ops::test_support::mk_out(tx, &p.second_action, done, "summary", AutomationPortKind::File, true);
+            crate::ops::test_support::mk_out(tx, &p.second_action, done, "score", AutomationPortKind::Value, true);
+            crate::ops::test_support::mk_out(tx, &p.second_action, done, "notes", AutomationPortKind::File, false);
+            let step = crate::ops::test_support::only_step(tx, &p.second_action);
+            let exit = read::automation_exit_by_name(tx.conn(), AutomationOwner::Step, step.id, done)
+                .expect("read")
+                .expect("the done way out");
+            let summary = read::automation_port_by_name(
+                tx.conn(),
+                AutomationPortOwner::Exit,
+                exit.id,
+                AutomationPortDirection::Out,
+                "summary",
+            )
+            .expect("read")
+            .expect("summary");
+            automation::port_update(tx, summary.id, None, None, None, Some(Some("docs/out/summary.md")), None)
+                .expect("put back");
+        });
+        let opening = ready(open(tx, run.id, def_of(tx, &run, &p.second).key(), None).expect("open"));
+        let (dir, blobs) = a_room_on_disk(tag, true);
+        assert!(placed(tx, &opening, &dir, &blobs).is_none(), "the step goes on");
+        (opening, dir)
+    }
+
+    /// What the agent of `opening` wrote, `files` being each output's file in the room by the output's
+    /// name; read out of the room and kept as the store does.
+    fn the_agent_wrote(
+        opening: &Opening,
+        dir: &std::path::Path,
+        files: &[(&str, &str, Option<&str>)],
+        tail: &str,
+    ) -> (crate::ops::automation_report::RoomLeft, Vec<Option<crate::blob::BlobRef>>) {
+        let room = std::path::Path::new(&opening.run_step.room);
+        let exits: Vec<RunDefExit> = serde_json::from_str(&opening.run_def.exits).expect("exits");
+        let mut outs = Vec::new();
+        for (name, in_room, held) in files {
+            let (exit, port) = exits
+                .iter()
+                .find_map(|e| e.outs.iter().find(|p| p.name == *name).map(|p| (e, p)))
+                .expect("declared");
+            outs.push(RoomOut { exit_id: exit.id, port_id: port.id, room: in_room.to_string() });
+            if let Some(held) = held {
+                std::fs::write(room.join(in_room), held).expect("written");
+            }
+        }
+        let read = crate::ops::automation_room::outs_written(room, &outs).expect("read");
+        let blobs = crate::blob::BlobStore::at(dir.join("blobs"));
+        let kept = read
+            .iter()
+            .map(|o| o.written.as_deref().map(|bytes| blobs.ingest_bytes(bytes).expect("ingest")))
+            .collect();
+        let mut came = left(0, None, tail);
+        came.exit_file = "x9y8z7.txt".to_string();
+        came.outs = read;
+        came.folder = Some(dir.join("work"));
+        (came, kept)
+    }
+
+    /// **A clean-room step hands on what its agent wrote to the files of its outputs**: a value as its
+    /// text, the spaces around it dropped; a file attached under the name of where it is put back, and
+    /// copied there; a file put back nowhere attached as `<output>.<extension>`. The report is the
+    /// agent's last message, and it and the end of what it printed name each file by the name the step
+    /// declared it under, the room's path before it or not.
+    #[test]
+    fn a_clean_room_step_hands_on_what_its_agent_wrote() {
+        with_tx(|tx| {
+            let (opening, dir) = in_its_room_with_outputs(tx, "outputs");
+            let room = opening.run_step.room.clone();
+            let down = read::automation_run_step(tx.conn(), opening.run_step.id).expect("read").expect("row");
+            let note = down.placed_files().into_iter().find(|f| f.name == "note").expect("the input");
+            let n = &note.placed_as;
+            let tail = format!(
+                "{{\"type\":\"tool_use\",\"file_path\":\"{room}/s1a2b3.md\"}}\n\
+                 {{\"type\":\"result\",\"is_error\":false,\"result\":\"Read {n}, wrote s1a2b3.md and v4c5d6.txt, and 完了 to x9y8z7.txt.\"}}\n"
+            );
+            let (came, kept) = the_agent_wrote(
+                &opening,
+                &dir,
+                &[("summary", "s1a2b3.md", Some("# まとめ")), ("score", "v4c5d6.txt", Some(" 42\n")), ("notes", "n7e8f9.txt", Some("メモ"))],
+                &tail,
+            );
+
+            crate::ops::automation_report::room_left(tx, opening.run_step.id, &came, &kept).expect("recorded");
+
+            let ended = read::automation_run_step(tx.conn(), opening.run_step.id).expect("read").expect("row");
+            assert_eq!(ended.exit_id, crate::ops::test_support::way_out(tx, ended.id, crate::model::DONE_EXIT));
+            assert_eq!(ended.report, "Read note, wrote summary and score, and 完了 to the way-out file.");
+            assert!(ended.output_tail.contains("\"file_path\":\"summary\""), "{}", ended.output_tail);
+            assert!(!ended.output_tail.contains("s1a2b3") && !ended.output_tail.contains(n.as_str()), "{}", ended.output_tail);
+            let values = read::automation_run_values_of(tx.conn(), ended.id).expect("values");
+            let out = |name: &str| {
+                let exits: Vec<RunDefExit> = serde_json::from_str(&opening.run_def.exits).expect("exits");
+                let id = exits.iter().flat_map(|e| &e.outs).find(|p| p.name == name).expect("port").id;
+                values.iter().find(|v| v.direction == AutomationPortDirection::Out && v.port_id == id).cloned()
+            };
+            assert_eq!(out("score").and_then(|v| v.value).as_deref(), Some("42"));
+            let attached = |name: &str| {
+                let id = out(name).and_then(|v| v.attachment_id).expect("attached");
+                read::attachment(tx.conn(), id).expect("read").expect("row").filename
+            };
+            assert_eq!(attached("summary").as_deref(), Some("summary.md"), "the name of where it is put back");
+            assert_eq!(attached("notes").as_deref(), Some("notes.txt"), "the output's name and its extension");
+            let put = std::fs::read_to_string(dir.join("work/docs/out/summary.md")).expect("put back");
+            assert_eq!(put, "# まとめ");
+            crate::tmpdir::clear_room(std::path::Path::new(&room));
+            std::fs::remove_dir_all(&dir).ok();
+        });
+    }
+
+    /// **An output the way out requires that the agent did not write leaves by the error way out**:
+    /// nothing is handed on, and nothing is put back.
+    #[test]
+    fn a_clean_room_step_missing_a_required_output_hands_on_nothing() {
+        with_tx(|tx| {
+            let (opening, dir) = in_its_room_with_outputs(tx, "missing-out");
+            let (came, kept) = the_agent_wrote(
+                &opening,
+                &dir,
+                &[("summary", "s1a2b3.md", Some("# まとめ")), ("score", "v4c5d6.txt", None)],
+                "",
+            );
+
+            let next = crate::ops::automation_report::room_left(tx, opening.run_step.id, &came, &kept).expect("recorded");
+
+            assert!(matches!(next, crate::ops::automation_report::Next::Halted(_)), "{next:?}");
+            let ended = read::automation_run_step(tx.conn(), opening.run_step.id).expect("read").expect("row");
+            assert_eq!(ended.exit_id, crate::ops::test_support::way_out(tx, ended.id, ERROR_EXIT));
+            assert!(ended.report.contains("\"score\""), "{}", ended.report);
+            let values = read::automation_run_values_of(tx.conn(), ended.id).expect("values");
+            assert!(values.iter().all(|v| v.direction != AutomationPortDirection::Out), "nothing is handed on");
+            assert!(!dir.join("work/docs/out/summary.md").exists(), "nothing is put back");
+            crate::tmpdir::clear_room(std::path::Path::new(&opening.run_step.room));
+            std::fs::remove_dir_all(&dir).ok();
+        });
     }
 
     /// **A way out is named exactly**: only the spaces and line breaks around it are dropped, a name other

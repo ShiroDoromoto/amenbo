@@ -175,6 +175,17 @@ pub struct Missing {
     pub why: String,
 }
 
+/// **What the agent wrote in the file it names its way out in**, once it has ended: `None` where it
+/// wrote none, and the bytes read as UTF-8, anything else in them replaced, where it did. Which way out
+/// that names is [`super::automation_report::exit_named`]'s to say.
+pub fn exit_written(room: &Path, file: &str) -> std::io::Result<Option<String>> {
+    match std::fs::read(room.join(file)) {
+        Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// The extension a value is put down with: it is text, and a `.md` is read as text by every agent.
 const TEXT_EXT: &str = ".md";
 

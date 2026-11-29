@@ -4,7 +4,8 @@
 //! **The end of a step is something it says, never something watched for.** A process that exits has
 //! told us only that it is gone — not whether the work was done, which way out was taken, or what came
 //! of it. So a step ends by reporting ([`done`]), and a process that dies without one is a crash, which
-//! is a different fact and handled where a run is stopped ([`super::automation_run`]).
+//! is a different fact and handled where a run is stopped ([`super::automation_run`]). A clean-room
+//! step's agent says it in a file of its room, read once it has ended ([`room_left`]).
 //!
 //! **Three doors, in the order a step walks them.** [`take`] reserves the task the run is about and
 //! declares it in one act, since a task reserved but not declared is one nobody can trace back to the
@@ -916,6 +917,132 @@ fn left_by<'a>(
         false => report,
     };
     Ok(Left { exit: taken, outs: listed, report })
+}
+
+// ───────────────────────── a clean room's agent ─────────────────────────
+
+/// **What a clean-room step's agent came to**, as the app saw it once it was gone: how it ended, what
+/// it wrote in the file it names its way out in, and the end of what it printed.
+///
+/// An agent stopped because its run ended is not one of these: the step was closed with its run
+/// ([`super::automation_stop::ended`]), and there is no way out left to decide.
+#[derive(Debug)]
+pub struct RoomLeft {
+    pub ended: AgentEnded,
+    /// What the way-out file held, or `None` where the agent wrote none
+    /// ([`crate::ops::automation_room::exit_written`]).
+    pub exit_written: Option<String>,
+    /// The end of what it printed to stdout and stderr, in the order it was written, without its escape
+    /// sequences.
+    pub output_tail: String,
+}
+
+/// How a clean-room step's agent ended.
+#[derive(Debug)]
+pub enum AgentEnded {
+    /// It was never started. Why, in the OS's words.
+    NotStarted(String),
+    /// It exited, with this status.
+    Exited(std::process::ExitStatus),
+}
+
+/// **What a clean-room step's agent came to, checked against the step and written down** — the end of
+/// what it printed kept on the execution, and the way out it names ending the step as [`done`] ends any
+/// other agent's (`AMB-D-1227`).
+///
+/// **A failed agent leaves by the error way out before its way-out file is read**, the report saying
+/// why: it could not be started, it exited other than with 0, or the `result` line it printed last says
+/// `"is_error": true` — which is how an agent that is not logged in ends, too. Whatever it wrote in the
+/// file is not trusted then: the work it stands for did not finish (`AMB-D-1016`).
+///
+/// Otherwise the way out is the one the file names ([`exit_named`]).
+pub fn room_left(tx: &WriteTx<'_>, run_step_id: i64, left: &RoomLeft) -> Result<Next> {
+    let run_step = live_execution(tx, run_step_id)?;
+    let def = def_of(tx, &run_step)?;
+    let exits = exits_of(&def)?;
+    let mut tailed = run_step.clone();
+    tailed.output_tail = left.output_tail.clone();
+    tailed.updated_at = Timestamp::now();
+    crate::ops::emit_update(tx, record::automation_run_step(&run_step), record::automation_run_step(&tailed))?;
+
+    let decided = match agent_failed(left) {
+        Some(why) => Err(why),
+        None => exit_named(&exits, left.exit_written.as_deref()),
+    };
+    let (exit_id, report) = match decided {
+        Ok(taken) => (taken.id, format!("The clean-room step left through {}.", named(&taken.name))),
+        Err(why) => {
+            let error = exits
+                .iter()
+                .find(|e| e.name == ERROR_EXIT)
+                .ok_or_else(|| Error::invalid("the step carries no error way out"))?;
+            (error.id, why)
+        }
+    };
+    done(tx, run_step_id, Some(exit_id), &report)
+}
+
+/// **Why the agent failed**, or `None` where it exited with 0 and its last `result` line, if it printed
+/// one, is not an error.
+fn agent_failed(left: &RoomLeft) -> Option<String> {
+    match &left.ended {
+        AgentEnded::NotStarted(why) => return Some(format!("the agent could not be started: {why}")),
+        AgentEnded::Exited(status) if !status.success() => {
+            return Some(match status.code() {
+                Some(code) => format!("the agent ended with exit code {code}"),
+                None => format!("the agent ended without an exit code ({status})"),
+            })
+        }
+        AgentEnded::Exited(_) => {}
+    }
+    let result = last_result(&left.output_tail)?;
+    if result.get("is_error").and_then(serde_json::Value::as_bool) != Some(true) {
+        return None;
+    }
+    Some(match result.get("result").and_then(serde_json::Value::as_str).map(str::trim) {
+        Some(said) if !said.is_empty() => format!("the agent ended with an error: {said}"),
+        _ => "the agent ended with an error".to_string(),
+    })
+}
+
+/// The last `{"type":"result",…}` line the agent printed, where the end of what it printed still holds
+/// one whole.
+fn last_result(tail: &str) -> Option<serde_json::Value> {
+    tail.lines().rev().find_map(|line| {
+        let value: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+        (value.get("type").and_then(serde_json::Value::as_str) == Some("result")).then_some(value)
+    })
+}
+
+/// **The way out a clean-room step's way-out file names**, or why it names none — the sentence the error
+/// way out is reported with.
+///
+/// - **No file is the done way out** ([`DONE_EXIT`]): an agent that finished without choosing has
+///   nothing to say but that it finished.
+/// - **Only the spaces and line breaks around it are dropped**, and what is left has to be a way out's
+///   name exactly — no quotes, no other case. What is left being empty is an error.
+/// - **The error way out is never named this way**: the agent is not told of it (`AMB-D-1229`), so a
+///   `*` in the file is a word like any other.
+///
+/// Where the file names no way out, the report carries what it held as it was written.
+pub fn exit_named<'a>(exits: &'a [RunDefExit], written: Option<&str>) -> std::result::Result<&'a RunDefExit, String> {
+    let offered = || exits.iter().filter(|e| e.name != ERROR_EXIT);
+    let Some(written) = written else {
+        return offered()
+            .find(|e| e.name == DONE_EXIT)
+            .ok_or_else(|| "the agent wrote no way out, and the step declares no done way out".to_string());
+    };
+    let name = written.trim();
+    if name.is_empty() {
+        return Err("the agent left its way-out file empty".to_string());
+    }
+    offered().find(|e| e.name == name).ok_or_else(|| {
+        let declared: Vec<String> = offered().map(|e| named(&e.name)).collect();
+        format!(
+            "the agent wrote a way out the step does not declare — the ones it does: {}. What it wrote:\n{written}",
+            declared.join(", ")
+        )
+    })
 }
 
 #[cfg(test)]

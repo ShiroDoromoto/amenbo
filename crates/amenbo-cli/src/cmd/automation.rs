@@ -925,7 +925,7 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
             let resource = json!({ "id": v.id, "action_id": v.action_id, "version": v.version });
             write_envelope(flags, "automation.action-discard", "automation_action_version", resource, None, !unsaved, line);
         }
-        AutomationCmd::StepAdd { action, name, prompt, program, args, timeout_minutes, interactive, work_dir, report_to_task, no_history, no_task_notes, no_task_decisions, no_task_comments, expected_minutes } => {
+        AutomationCmd::StepAdd { action, name, prompt, program, args, timeout_minutes, interactive, clean_room, work_dir, report_to_task, no_history, no_task_notes, no_task_decisions, no_task_comments, expected_minutes } => {
             // A script step runs its program, not a prompt, so it may be written without one.
             let prompt = body_arg_opt(prompt)?.unwrap_or_default();
             let new = NewStep {
@@ -943,12 +943,12 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
                 show_comments: !no_task_comments,
                 expected_minutes,
                 script: program.map(|program| NewScript { program, args, timeout_minutes }),
-                clean_room: false,
+                clean_room,
             };
             let s = store.automation_step_add(action, new).map_err(CliError::from)?;
             write_draft(flags, "automation.step-add", "automation_step", serde_json::to_value(&s).unwrap(), None, format!("✓ Added step: {} ({})", s.name, s.id), Some(Draft::Action(s.action_id)));
         }
-        AutomationCmd::StepUpdate { id, name, prompt, interactive, work_dir, clear_work_dir, report_to_task, history, task_notes, task_decisions, task_comments, program, args, timeout_minutes, clear_script, expected_minutes, clear_expected_minutes } => {
+        AutomationCmd::StepUpdate { id, name, prompt, interactive, clean_room, work_dir, clear_work_dir, report_to_task, history, task_notes, task_decisions, task_comments, program, args, timeout_minutes, clear_script, expected_minutes, clear_expected_minutes } => {
             let prompt = body_arg_opt(prompt)?;
             let work_dir = match clear_work_dir {
                 true => Some(None),
@@ -964,7 +964,7 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
                 false => expected_minutes.map(Some),
             };
             let s = store
-                .automation_step_update(id, name.as_deref(), prompt.as_deref(), interactive, work_dir, report_to_task, history, task_notes, task_decisions, task_comments, script, expected_minutes, None)
+                .automation_step_update(id, name.as_deref(), prompt.as_deref(), interactive, work_dir, report_to_task, history, task_notes, task_decisions, task_comments, script, expected_minutes, clean_room)
                 .map_err(CliError::from)?;
             write_draft(flags, "automation.step-update", "automation_step", serde_json::to_value(&s).unwrap(), None, format!("✓ Updated step: {} ({})", s.name, s.id), Some(Draft::Action(s.action_id)));
         }
@@ -2316,6 +2316,9 @@ fn render_step(flags: &Flags, view: &ActionView, step: &StepView) {
     let mut marks = Vec::new();
     if row.interactive {
         marks.push("interactive".to_string());
+    }
+    if row.clean_room {
+        marks.push("clean room".to_string());
     }
     if row.report_to_task {
         marks.push("reports to the task".to_string());

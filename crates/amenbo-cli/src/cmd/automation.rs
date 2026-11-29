@@ -1016,9 +1016,19 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
                 .map_err(CliError::from)?;
             write_draft(flags, "automation.port-add", "automation_port", serde_json::to_value(&p).unwrap(), None, format!("✓ Added {} port: {} ({})", direction.as_str(), p.name, p.id), Draft::of_port_owner(store, p.owner_kind, p.owner_id));
         }
-        AutomationCmd::PortUpdate { id, name, kind, required } => {
+        AutomationCmd::PortUpdate { id, name, kind, required, place_at, clear_place_at, ext, clear_ext } => {
             let kind = kind.as_deref().map(parse_port_kind).transpose()?;
-            let p = store.automation_port_update(id, name.as_deref(), kind, required).map_err(CliError::from)?;
+            let place_at = match clear_place_at {
+                true => Some(None),
+                false => place_at.as_deref().map(Some),
+            };
+            let ext = match clear_ext {
+                true => Some(None),
+                false => ext.as_deref().map(Some),
+            };
+            let p = store
+                .automation_port_update(id, name.as_deref(), kind, required, place_at, ext)
+                .map_err(CliError::from)?;
             write_draft(flags, "automation.port-update", "automation_port", serde_json::to_value(&p).unwrap(), None, format!("✓ Updated port: {} ({})", p.name, p.id), Draft::of_port_owner(store, p.owner_kind, p.owner_id));
         }
         AutomationCmd::PortRm { id } => {
@@ -2411,7 +2421,9 @@ fn write_body(flags: &Flags, what: &str, body: &str) {
 /// the id `port-update` and `port-rm` take.
 fn one_port(port: &amenbo_core::model::AutomationPort) -> String {
     let required = if port.required { "required" } else { "optional" };
-    format!("{}  {}  {required}  [{}]", port.name, port.kind.as_str(), port.id)
+    let place_at = port.place_at.as_deref().map(|p| format!("  → {p}")).unwrap_or_default();
+    let ext = port.ext.as_deref().map(|e| format!("  {e}")).unwrap_or_default();
+    format!("{}  {}  {required}{place_at}{ext}  [{}]", port.name, port.kind.as_str(), port.id)
 }
 
 /// One setting on one line, with the answer written while building where there is one.

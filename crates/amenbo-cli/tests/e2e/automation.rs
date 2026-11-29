@@ -2757,3 +2757,66 @@ fn a_step_is_put_in_a_clean_room_and_taken_out_of_it() {
     assert_eq!(moved["automation_step"]["clean_room"].as_bool(), Some(true), "{moved}");
     assert!(moved["automation_step"]["script"].is_null(), "{moved}");
 }
+
+/// **A file output says where its file is put back and what it is named with** through
+/// `port-update --place-at` / `--ext`, and `--clear-place-at` / `--clear-ext` take them off. Core does the
+/// checking: an input or a value output is refused them, as are an absolute path, a `..` and an extension
+/// without its dot. action-show writes them on the port's line.
+#[test]
+fn a_file_output_says_where_its_file_goes() {
+    let cli = Cli::new();
+    let p = cli.a_project();
+    let (action, step) = an_action(&cli, &p, "one", "do it");
+    let exit = id_of(
+        &cli.json(&["automation", "exit-add", "--step", &step, "--name", "found", "--json"]),
+        "automation_exit",
+    );
+    let out = id_of(
+        &cli.json(&["automation", "port-add", "--exit", &exit, "--name", "plan", "--kind", "file", "--json"]),
+        "automation_port",
+    );
+
+    let placed = cli.json(&["automation", "port-update", &out, "--place-at", "docs/plan.md", "--ext", ".json", "--json"]);
+    assert_eq!(placed["automation_port"]["place_at"].as_str(), Some("docs/plan.md"), "{placed}");
+    assert_eq!(placed["automation_port"]["ext"].as_str(), Some(".json"), "{placed}");
+
+    let (shown, _) = cli.run(&["automation", "action-show", &action]);
+    assert!(shown.contains("→ docs/plan.md") && shown.contains(".json"), "{shown}");
+
+    let cleared = cli.json(&["automation", "port-update", &out, "--clear-place-at", "--clear-ext", "--json"]);
+    assert!(cleared["automation_port"]["place_at"].is_null(), "{cleared}");
+    assert!(cleared["automation_port"]["ext"].is_null(), "{cleared}");
+
+    let refused: [&[&str]; 4] =
+        [&["--place-at", "/etc/plan.md"], &["--place-at", "../plan.md"], &["--place-at", "docs/"], &["--ext", "json"]];
+    for bad in refused {
+        let mut args = vec!["automation", "port-update", out.as_str()];
+        args.extend_from_slice(bad);
+        args.push("--json");
+        let (err, code) = cli.run_err(&args);
+        assert_ne!(code, 0, "{bad:?} is refused: {err}");
+    }
+
+    let (err, code) = cli.run_err(&["automation", "port-update", &out, "--ext", ".json", "--clear-ext", "--json"]);
+    assert_eq!(code, 2, "the two say opposite things: {err}");
+
+    let value = id_of(
+        &cli.json(&["automation", "port-add", "--exit", &exit, "--name", "note", "--kind", "value", "--json"]),
+        "automation_port",
+    );
+    let input = id_of(
+        &cli.json(&["automation", "port-add", "--step", &step, "--name", "in", "--kind", "file", "--json"]),
+        "automation_port",
+    );
+    for port in [&value, &input] {
+        let (err, code) = cli.run_err(&["automation", "port-update", port, "--place-at", "plan.md", "--json"]);
+        assert_ne!(code, 0, "{err}");
+        assert!(err.contains("not a file output"), "{err}");
+    }
+
+    cli.json(&["automation", "port-update", &out, "--ext", ".json", "--json"]);
+    let (err, code) = cli.run_err(&["automation", "port-update", &out, "--kind", "value", "--json"]);
+    assert_ne!(code, 0, "{err}");
+    let moved = cli.json(&["automation", "port-update", &out, "--kind", "value", "--clear-ext", "--json"]);
+    assert_eq!(moved["automation_port"]["kind"].as_str(), Some("value"), "{moved}");
+}

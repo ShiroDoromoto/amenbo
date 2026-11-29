@@ -1307,7 +1307,7 @@ pub fn automation_input_edit(
     let kind = kind.as_deref().map(port_kind).transpose()?;
     with_store_mut(|store| {
         let id = input_row(store, owner, owner_id, &name)?;
-        store.automation_port_update(id, rename.as_deref(), kind, required)?;
+        store.automation_port_update(id, rename.as_deref(), kind, required, None, None)?;
         Ok(())
     })?;
     Ok(WriteAck::new(&["automations", "automationActions"]))

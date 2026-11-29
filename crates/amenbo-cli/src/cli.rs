@@ -2259,8 +2259,9 @@ pub enum AutomationCmd {
         #[arg(long)]
         required: bool,
     },
-    /// Change a port's name, what it carries, or whether it is required (only the given fields change).
-    /// Renaming parts every wire that named the old name
+    /// Change a port's name, what it carries, whether it is required, or where a file output's file is
+    /// put back and the extension it is named with (only the given fields change). Renaming parts every
+    /// wire that named the old name
     PortUpdate {
         /// port id
         id: i64,
@@ -2272,6 +2273,18 @@ pub enum AutomationCmd {
         /// whether the step is refused without it (`--required true|false`)
         #[arg(long)]
         required: Option<bool>,
+        /// where a file output's file is put back, relative to the step's working folder (a file output only)
+        #[arg(long, value_name = "PATH", conflicts_with = "clear_place_at")]
+        place_at: Option<String>,
+        /// stop putting the file back: it is left where the step wrote it
+        #[arg(long)]
+        clear_place_at: bool,
+        /// the extension a file output's file is named with, its dot included, as `.json` (a file output only)
+        #[arg(long, value_name = ".EXT", conflicts_with = "clear_ext")]
+        ext: Option<String>,
+        /// stop naming the file with an extension of its own
+        #[arg(long)]
+        clear_ext: bool,
     },
     /// Delete a port and the wires inside its action keyed to it — confirms unless -y. An automation's
     /// wires on it stay

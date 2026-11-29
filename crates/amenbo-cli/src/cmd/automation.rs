@@ -167,6 +167,11 @@ impl Draft {
         Draft::of_step(store, f.step_id)
     }
 
+    fn of_step_mcp(store: &Store, id: i64) -> Option<Draft> {
+        let m = read::automation_step_mcp(store.read_model().conn(), id).ok().flatten()?;
+        Draft::of_step(store, m.step_id)
+    }
+
     fn of_cfg_owner(store: &Store, owner_kind: AutomationCfgOwner, owner_id: i64) -> Option<Draft> {
         match owner_kind {
             AutomationCfgOwner::Action => Some(Draft::Action(owner_id)),
@@ -1061,6 +1066,26 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
             let draft = Draft::of_step_file(store, id);
             store.automation_step_file_delete(id).map_err(CliError::from)?;
             write_draft(flags, "automation.step-file-rm", "automation_step_file", json!({ "id": id, "deleted": true }), None, format!("✓ Deleted file to read: {id}"), draft);
+        }
+        AutomationCmd::StepMcpAdd { step, name, command, args, tools } => {
+            let m = store.automation_step_mcp_add(step, &name, &command, &args, &tools).map_err(CliError::from)?;
+            write_draft(flags, "automation.step-mcp-add", "automation_step_mcp", serde_json::to_value(&m).unwrap(), None, format!("✓ Added MCP server: {} ({})", m.name, m.id), Draft::of_step(store, m.step_id));
+        }
+        AutomationCmd::StepMcpUpdate { id, name, command, args, clear_args, tools, clear_tools } => {
+            let args = (clear_args || !args.is_empty()).then_some(args);
+            let tools = (clear_tools || !tools.is_empty()).then_some(tools);
+            let m = store
+                .automation_step_mcp_update(id, name.as_deref(), command.as_deref(), args.as_deref(), tools.as_deref())
+                .map_err(CliError::from)?;
+            write_draft(flags, "automation.step-mcp-update", "automation_step_mcp", serde_json::to_value(&m).unwrap(), None, format!("✓ Updated MCP server: {} ({})", m.name, m.id), Draft::of_step(store, m.step_id));
+        }
+        AutomationCmd::StepMcpRm { id } => {
+            if !confirm(flags, "delete MCP server")? {
+                return Ok(0);
+            }
+            let draft = Draft::of_step_mcp(store, id);
+            store.automation_step_mcp_delete(id).map_err(CliError::from)?;
+            write_draft(flags, "automation.step-mcp-rm", "automation_step_mcp", json!({ "id": id, "deleted": true }), None, format!("✓ Deleted MCP server: {id}"), draft);
         }
         AutomationCmd::CfgAdd { action, name, kind, required, options } => {
             let kind = parse_cfg_kind(&kind)?;
@@ -2391,6 +2416,9 @@ fn render_step(flags: &Flags, view: &ActionView, step: &StepView) {
     for file in &step.files {
         human(flags, format!("    reads  {}", one_step_file(file)));
     }
+    for server in &step.mcp {
+        human(flags, format!("    MCP    {}", one_step_mcp(server)));
+    }
     for exit in &step.exits {
         human(flags, format!("    way out {}  [{}]", one_exit(&exit.exit.name), exit.exit.id));
         for port in &exit.outputs {
@@ -2458,6 +2486,17 @@ fn one_port(port: &amenbo_core::model::AutomationPort) -> String {
 fn one_step_file(file: &amenbo_core::model::AutomationStepFile) -> String {
     let required = if file.optional { "optional" } else { "required" };
     format!("{}  {}  {required}  [{}]", file.name, file.path, file.id)
+}
+
+/// An MCP server a clean room step is handed on one line: what its tools are named under, the program
+/// and its arguments, the tools the agent may use, and the id `step-mcp-update` and `step-mcp-rm` take.
+fn one_step_mcp(server: &amenbo_core::model::AutomationStepMcp) -> String {
+    let program = std::iter::once(&server.command).chain(&server.args).cloned().collect::<Vec<_>>().join(" ");
+    let tools = match server.tools.is_empty() {
+        true => "every tool".to_string(),
+        false => server.tools.join(", "),
+    };
+    format!("{}  {program}  {tools}  [{}]", server.name, server.id)
 }
 
 /// One setting on one line, with the answer written while building where there is one.

@@ -6,7 +6,8 @@
 # takes the CLI out of the .pkg, clones the store into a throwaway folder and runs `doctor`, `status`
 # and `project list` there. The real store is never written to. Its output is written to
 # `open-existing-store.log` in the place. The clone is kept until the store's format version is read
-# from it with the same CLI (`version --json`), and removed after. The step names its ways out and
+# from it with the same CLI (`version --json`), and removed after; a clone that will not go is named in
+# the report and does not change the verdict. The step names its ways out and
 # ports in Japanese, so the names below are the ones written in the code:
 #
 #   done   the clone opened and read back; the report names its format version. When this machine
@@ -38,20 +39,26 @@ KEEP=1 scripts/open-existing-store.sh "$pkg" > "$log" 2>&1 || code=$?
 # The folder the clone and the CLI were kept in, as open-existing-store.sh names it.
 kept=$(sed -n 's/^  (KEEP=1: left \(.*\) in place)$/\1/p' "$log" | tail -n 1)
 format=""
+# What the clean-up could not remove, said in the report rather than failed on.
+left=""
 if [ -n "$kept" ] && [ -d "$kept" ]; then
     if [ "$code" = 0 ] && [ -x "$kept/amenbo" ] && [ -d "$kept/home" ]; then
-        format=$(AMENBO_HOME="$kept/home" AMENBO_UPDATE_CHECK=0 "$kept/amenbo" version --json --actor human |
-            jq -r '.format_version // empty') || format=""
+        format=$(AMENBO_HOME="$kept/home" AMENBO_UPDATE_CHECK=0 AMENBO_VIEWER_SEND=0 \
+            "$kept/amenbo" version --json --actor human | jq -r '.format_version // empty') || format=""
     fi
-    rm -rf "$kept"
+    rm -rf "$kept" 2>/dev/null || left="$kept"
 fi
+# open-existing-store.sh's own clean-up says the same of a folder it could not remove.
+[ -n "$left" ] || left=$(sed -n 's/^  (could not remove \(.*\); it is left behind)$/\1/p' "$log" | tail -n 1)
+leftover=""
+[ -z "$left" ] || leftover="（後片付けで $left を消せず、残っています）"
 
 if [ "$code" = 0 ]; then
     if grep -q 'nothing to do' "$log"; then
         leave 完了 '{}' "このマシンにはストアが無いので、開くものがありませんでした：$(grep 'nothing to do' "$log")"
     fi
     [ -n "$format" ] || die "複製は開けましたが、フォーマットのバージョンを読めませんでした：$log"
-    leave 完了 '{}' "$(basename "$pkg") に入っている CLI で、ストアの複製を開いて読み戻せました。ストアのフォーマットは v$format です"
+    leave 完了 '{}' "$(basename "$pkg") に入っている CLI で、ストアの複製を開いて読み戻せました。ストアのフォーマットは v$format です$leftover"
 fi
 
 {
@@ -65,4 +72,4 @@ fi
     tail -n 40 "$log"
     echo '```'
 } > "$out_dir/$RED_FILE"
-leave_red "$RED_FILE" "$(basename "$pkg") に入っている CLI で、ストアの複製を開けませんでした：$(grep '✗' "$log" | tail -n 1)"
+leave_red "$RED_FILE" "$(basename "$pkg") に入っている CLI で、ストアの複製を開けませんでした：$(grep '✗' "$log" | tail -n 1)$leftover"

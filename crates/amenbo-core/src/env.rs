@@ -200,6 +200,21 @@ pub fn update_check_disabled() -> bool {
         .unwrap_or(false)
 }
 
+/// `AMENBO_VIEWER_SEND` — the environment kill switch for the Viewer carrier (`AMB-D-884`). `0` / `off` /
+/// `false` / `no` mean **no carrier process is started**, whatever the store's Viewer settings say
+/// ([`crate::viewer::send::SelfCarrier`]); any other value, or none, leaves carrying as it is.
+///
+/// It exists for a store that is a copy. A clone of somebody's app-data brings their Viewer's settings
+/// and their queue with it, so a carrier set off there sends to *their* Viewer, and keeps writing
+/// `logs/viewer-send.log` into a folder that is about to be removed. The migration rehearsal
+/// (`scripts/open-existing-store.sh`) runs the shipped CLI on its clone with it. Nothing is lost by it:
+/// the writes still commit, and what moved stays queued in the store.
+pub fn viewer_send_disabled() -> bool {
+    var("AMENBO_VIEWER_SEND")
+        .map(|v| matches!(v.trim(), "0" | "off" | "false" | "no"))
+        .unwrap_or(false)
+}
+
 /// `AMENBO_UPDATE_JSON_URL` — override the manifest URL we query, pointing tests and development at
 /// something other than the production endpoint.
 ///

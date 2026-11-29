@@ -214,6 +214,10 @@ pub enum Unmet {
     /// A step asking for an agent this machine cannot start. A pane opened on it would come up on
     /// `command not found`.
     AgentMissing { step: String, agent: String, placement: i64 },
+    /// A step run in a clean room (`AMB-D-1227`) whose agent Amenbo does not know how to start in one —
+    /// its row in [`crate::harness::LAUNCHES`] has no [`crate::harness::Launch::clean_room`] line. The
+    /// step would have nothing to start once the run reached it.
+    CleanRoomUnsupported { step: String, agent: String, placement: i64 },
     /// A step naming a model its agent does not offer here. The pane would come up, and the agent would
     /// turn the model down inside it — which is a refusal the reader only meets once the run is away.
     ///
@@ -379,6 +383,9 @@ impl Unmet {
             Unmet::AgentMissing { step, agent, .. } => {
                 format!("'{step}' asks for '{agent}', which this machine cannot start")
             }
+            Unmet::CleanRoomUnsupported { step, agent, .. } => {
+                format!("'{step}' is run in a clean room, which '{agent}' cannot be run in")
+            }
             Unmet::ModelMissing { step, agent, model, .. } => {
                 format!("'{step}' asks for the model '{model}', which '{agent}' here does not offer")
             }
@@ -451,6 +458,7 @@ impl Unmet {
             Unmet::FolderUnchosen { .. } => ErrorCode::NotReadyAutomationFolderUnchosen,
             Unmet::AgentUnchosen { .. } => ErrorCode::NotReadyAutomationAgentUnchosen,
             Unmet::AgentMissing { .. } => ErrorCode::NotReadyAutomationAgentMissing,
+            Unmet::CleanRoomUnsupported { .. } => ErrorCode::NotReadyAutomationCleanRoomUnsupported,
             Unmet::ModelMissing { .. } => ErrorCode::NotReadyAutomationModelMissing,
             Unmet::ScriptMissing { .. } => ErrorCode::NotReadyAutomationScriptMissing,
             Unmet::ScriptNotExecutable { .. } => ErrorCode::NotReadyAutomationScriptNotExecutable,
@@ -505,7 +513,9 @@ impl Unmet {
                 msg.with("step", step).with("cfg", cfg).with("count", count)
             }
             Unmet::AgentUnchosen { step, .. } => msg.with("step", step),
-            Unmet::AgentMissing { step, agent, .. } => msg.with("step", step).with("agent", agent),
+            Unmet::AgentMissing { step, agent, .. } | Unmet::CleanRoomUnsupported { step, agent, .. } => {
+                msg.with("step", step).with("agent", agent)
+            }
             Unmet::ModelMissing { step, model, .. } => msg.with("step", step).with("model", model),
             Unmet::ScriptMissing { step, program, .. } | Unmet::ScriptNotExecutable { step, program, .. } => {
                 msg.with("step", step).with("program", program)
@@ -552,6 +562,7 @@ impl Unmet {
             | Unmet::FolderUnchosen { placement, .. }
             | Unmet::AgentUnchosen { placement, .. }
             | Unmet::AgentMissing { placement, .. }
+            | Unmet::CleanRoomUnsupported { placement, .. }
             | Unmet::ModelMissing { placement, .. }
             | Unmet::ScriptMissing { placement, .. }
             | Unmet::ScriptNotExecutable { placement, .. }
@@ -1494,6 +1505,16 @@ fn check_picture(
                         placement: placement.id,
                     });
                 }
+            }
+            // A clean room is started on a line of its own, and only the providers whose row spells one
+            // can be (`AMB-D-1226`). Asked whatever this machine has, since it is the catalog's answer
+            // and not the machine's.
+            if step.clean_room && crate::harness::find_launch(&chosen.agent).and_then(|l| l.clean_room.as_ref()).is_none() {
+                found.push(Unmet::CleanRoomUnsupported {
+                    step: step.name.clone(),
+                    agent: chosen.agent.clone(),
+                    placement: placement.id,
+                });
             }
             // Asked of the chosen model, and only where the agent offered a list (`ModelsHere`). A
             // choice naming no model is on whatever the provider's own settings have, which is not a
@@ -7218,6 +7239,38 @@ mod tests {
                         if step == "直す" && cfg == "どれ" && *p == placement.id
                 ),
                 "{unmet:?}",
+            );
+        });
+    }
+
+    /// **A step run in a clean room is refused on an agent Amenbo cannot start in one**
+    /// (`AMB-D-1226`), whatever this machine has — Claude Code alone is, to begin with — and passes on
+    /// the one that can.
+    #[test]
+    fn a_clean_room_step_is_refused_on_an_agent_with_no_clean_room_line() {
+        with_tx(|tx| {
+            let (automation, action, placement) = launchable(tx);
+            let step = crate::ops::test_support::only_step(tx, &action);
+            automation::step_update(tx, step.id, None, None, None, None, None, None, None, None, None, None, None, Some(true))
+                .expect("run it in a clean room");
+            let refused = |agent: &str| {
+                vec![Unmet::CleanRoomUnsupported { step: "直す".into(), agent: agent.into(), placement: placement.id }]
+            };
+            for agent in ["codex-cli", "github-copilot", "gemini-cli", "opencode", "cursor", "claude"] {
+                automation::placement_step_set(tx, placement.id, step.id, agent, None).expect("choose");
+                let unmet = check(tx.conn(), automation.id, None, nothing_asked(), None).expect("check");
+                assert_eq!(unmet, refused(agent), "{agent}");
+                assert_eq!(unmet[0].code(), ErrorCode::NotReadyAutomationCleanRoomUnsupported);
+            }
+            automation::placement_step_set(tx, placement.id, step.id, "claude-code", None).expect("choose");
+            assert_eq!(check(tx.conn(), automation.id, None, nothing_asked(), None).expect("check"), vec![]);
+            automation::step_update(tx, step.id, None, None, None, None, None, None, None, None, None, None, None, Some(false))
+                .expect("out of the clean room");
+            automation::placement_step_set(tx, placement.id, step.id, "codex-cli", None).expect("choose");
+            assert_eq!(
+                check(tx.conn(), automation.id, None, nothing_asked(), None).expect("check"),
+                vec![],
+                "a step not run in a clean room is started as it always was",
             );
         });
     }

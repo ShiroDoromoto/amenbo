@@ -178,6 +178,7 @@ export const CORE_SENTENCE_ERROR_CODES = [
   "not_ready_automation_folder_unchosen",
   "not_ready_automation_agent_unchosen",
   "not_ready_automation_agent_missing",
+  "not_ready_automation_clean_room_unsupported",
   "not_ready_automation_model_missing",
   "not_ready_automation_script_missing",
   "not_ready_automation_script_not_executable",

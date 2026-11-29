@@ -2063,6 +2063,7 @@ export const pl: Translation = {
     not_ready_automation_folder_unchosen: "{step}: ustawienie „{cfg}” jest puste, a ten projekt ma {count} powiązane foldery — wpisz, który",
     not_ready_automation_agent_unchosen: "{step}: nie wybrano agenta — wybierz go w polu „Agent” w Ustawieniach projektu",
     not_ready_automation_agent_missing: "{step}: ta maszyna nie może uruchomić „{agent}”",
+    not_ready_automation_clean_room_unsupported: "{step}: „{agent}” nie może działać w czystym pokoju",
     not_ready_automation_model_missing: "{step}: tutejszy agent nie oferuje modelu „{model}”",
     not_ready_automation_script_missing: "{step}: pod „{program}” nie ma pliku",
     not_ready_automation_script_not_executable: "{step}: „{program}” nie ma uprawnień do wykonania — nadaj plikowi uprawnienie wykonywania",

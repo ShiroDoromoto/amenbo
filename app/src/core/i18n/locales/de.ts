@@ -2044,6 +2044,7 @@ export const de: Translation = {
     not_ready_automation_folder_unchosen: "{step}: Die Einstellung „{cfg}“ ist leer, und dieses Projekt hat {count} verknüpfte Ordner – trage einen davon ein",
     not_ready_automation_agent_unchosen: "{step}: Kein Agent gewählt – in den Projekteinstellungen unter „Agent“ wählen",
     not_ready_automation_agent_missing: "{step}: Dieser Rechner kann „{agent}“ nicht starten",
+    not_ready_automation_clean_room_unsupported: "{step}: „{agent}“ kann nicht im Reinraum laufen",
     not_ready_automation_model_missing: "{step}: Der Agent hier bietet das Modell „{model}“ nicht an",
     not_ready_automation_script_missing: "{step}: Unter „{program}“ liegt keine Datei",
     not_ready_automation_script_not_executable: "{step}: „{program}“ darf nicht ausgeführt werden – gib der Datei die Ausführungsberechtigung",

@@ -3266,6 +3266,106 @@ mod tests {
         }
     }
 
+    /// What a clean-room step's agent came to, exited with `code`.
+    fn left(code: i32, exit_written: Option<&str>, output_tail: &str) -> crate::ops::automation_report::RoomLeft {
+        crate::ops::automation_report::RoomLeft {
+            ended: crate::ops::automation_report::AgentEnded::Exited(exit_code(code)),
+            exit_written: exit_written.map(str::to_string),
+            output_tail: output_tail.to_string(),
+        }
+    }
+
+    /// **A clean-room step leaves by the way out its agent wrote in its way-out file**, the spaces and
+    /// line breaks around it dropped, and by the done way out where it wrote none — the end of what it
+    /// printed kept, and its room let go.
+    #[test]
+    fn a_clean_room_step_leaves_by_the_way_out_its_agent_wrote() {
+        let cases = [("no file", None), ("the name alone", Some("完了")), ("spaces and line breaks around it", Some(" \t完了\r\n\n"))];
+        for (case, written) in cases {
+            with_tx(|tx| {
+                let (_, opening, room) = in_its_room(tx, "left");
+                let tail = "{\"type\":\"result\",\"is_error\":false,\"result\":\"直しました\"}\n";
+
+                crate::ops::automation_report::room_left(tx, opening.run_step.id, &left(0, written, tail))
+                    .expect("recorded");
+
+                let ended = read::automation_run_step(tx.conn(), opening.run_step.id).expect("read").expect("row");
+                assert_eq!(ended.status, AutomationRunStepStatus::Done, "{case}");
+                assert_eq!(ended.exit_id, crate::ops::test_support::way_out(tx, ended.id, crate::model::DONE_EXIT), "{case}");
+                assert_eq!(ended.report, format!("The clean-room step left through \"{}\".", crate::model::DONE_EXIT));
+                assert_eq!(ended.output_tail, tail, "{case}");
+                assert_eq!(tx.queued_rooms(), std::slice::from_ref(&room), "{case}: the room goes with the step");
+                crate::tmpdir::clear_room(&room);
+            });
+        }
+    }
+
+    /// **A clean-room step whose agent failed, or wrote no way out the step declares, leaves by the error
+    /// way out** — not started, exited other than with 0, a `result` line that says it is an error (as
+    /// one not logged in ends), a way-out file left empty, or one naming something else, the error way
+    /// out included. The report says why and carries what the file held; the end of what it printed is
+    /// kept.
+    #[test]
+    fn a_clean_room_step_whose_agent_failed_or_named_no_way_out_leaves_by_the_error_way_out() {
+        use crate::ops::automation_report::{AgentEnded, RoomLeft};
+        let login = "{\"type\":\"system\"}\n{\"type\":\"result\",\"is_error\":true,\"result\":\"Invalid API key · Please run /login\"}\n";
+        let cases = vec![
+            (
+                "not started",
+                RoomLeft { ended: AgentEnded::NotStarted("No such file".into()), exit_written: None, output_tail: String::new() },
+                "could not be started: No such file",
+            ),
+            ("exited with 1, its file not read", left(1, Some("完了"), "out\nerr\n"), "exit code 1"),
+            ("not logged in", left(0, Some("完了"), login), "ended with an error: Invalid API key · Please run /login"),
+            ("empty", left(0, Some(" \n\n"), ""), "left its way-out file empty"),
+            ("quoted", left(0, Some("「完了」\n"), ""), "What it wrote:\n「完了」\n"),
+            ("another word", left(0, Some("直した"), ""), "What it wrote:\n直した"),
+            ("the error way out", left(0, Some(ERROR_EXIT), ""), "What it wrote:\n*"),
+        ];
+        for (case, came, why) in cases {
+            with_tx(|tx| {
+                let (_, opening, room) = in_its_room(tx, "failed");
+
+                let next = crate::ops::automation_report::room_left(tx, opening.run_step.id, &came).expect("recorded");
+
+                assert!(matches!(next, crate::ops::automation_report::Next::Halted(_)), "{case}: {next:?}");
+                let ended = read::automation_run_step(tx.conn(), opening.run_step.id).expect("read").expect("row");
+                assert_eq!(ended.exit_id, crate::ops::test_support::way_out(tx, ended.id, ERROR_EXIT), "{case}");
+                assert!(ended.report.contains(why), "{case}: {}", ended.report);
+                assert_eq!(ended.output_tail, came.output_tail, "{case}");
+                assert_eq!(tx.queued_rooms(), std::slice::from_ref(&room), "{case}: the room goes with the step");
+                crate::tmpdir::clear_room(&room);
+            });
+        }
+    }
+
+    /// **A way out is named exactly**: only the spaces and line breaks around it are dropped, a name other
+    /// than the done one is taken as well, and the error way out never is.
+    #[test]
+    fn a_way_out_is_named_by_its_exact_name_and_never_the_error_one() {
+        use crate::ops::automation_report::exit_named;
+        let exits = vec![way_out(1, "完了", vec![]), way_out(2, "差し戻す", vec![]), way_out(3, ERROR_EXIT, vec![])];
+        let id = |written: Option<&str>| exit_named(&exits, written).map(|e| e.id);
+        assert_eq!(id(None), Ok(1));
+        assert_eq!(id(Some("\n差し戻す \n")), Ok(2));
+        assert!(id(Some("差し 戻す")).is_err());
+        assert_eq!(id(Some("　差し戻す")), Ok(2), "a full-width space is a space too");
+        assert!(id(Some("*")).unwrap_err().contains("\"完了\", \"差し戻す\""));
+        let without_done = vec![way_out(2, "差し戻す", vec![]), way_out(3, ERROR_EXIT, vec![])];
+        assert!(exit_named(&without_done, None).is_err());
+    }
+
+    /// The way-out file is read from the room: what it holds, or nothing where the agent wrote none.
+    #[test]
+    fn a_way_out_file_is_read_from_the_room() {
+        let room = amenbo_scratch::scratch("exit-written");
+        std::fs::create_dir_all(&room).expect("room");
+        assert_eq!(crate::ops::automation_room::exit_written(&room, "x.txt").expect("read"), None);
+        std::fs::write(room.join("x.txt"), "完了\n").expect("write");
+        assert_eq!(crate::ops::automation_room::exit_written(&room, "x.txt").expect("read").as_deref(), Some("完了\n"));
+        std::fs::remove_dir_all(&room).ok();
+    }
+
     fn port(id: i64, name: &str, kind: AutomationPortKind, required: bool) -> RunDefPort {
         RunDefPort { id, name: name.to_string(), kind, required, place_at: None, ext: None }
     }

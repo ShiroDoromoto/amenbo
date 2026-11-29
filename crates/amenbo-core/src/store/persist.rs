@@ -2070,6 +2070,19 @@ impl Store {
         )
     }
 
+    /// **A clean-room step's agent has ended**: write down what it came to, and answer with what the
+    /// run does next, as [`Self::automation_done`] does ([`crate::ops::automation_report::room_left`]).
+    pub fn automation_room_left(
+        &mut self,
+        run_step_id: i64,
+        left: &crate::ops::automation_report::RoomLeft,
+    ) -> Result<crate::ops::automation_report::Next> {
+        self.write_one(
+            &[WriteTarget::AttachTo(crate::model::AttachmentTarget::AutomationRunStep, run_step_id)],
+            |tx| crate::ops::automation_report::room_left(tx, run_step_id, left),
+        )
+    }
+
     /// **End a held step whose time has come** — the built-in that waits (`AMB-D-983`) — by its done
     /// way out, and answer with what the run does next, as [`Self::automation_done`] does
     /// ([`crate::ops::automation_builtin::time_up`]).

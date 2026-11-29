@@ -1162,27 +1162,43 @@ pub trait Carrier {
 /// one; what differs between faces is only how each names its own entry point, which is what `argv`
 /// carries. The store's base directory follows it, because a carrier must carry the store its parent wrote
 /// to and not whichever one its own working directory would resolve to.
+///
+/// **A process told not to carry starts none** ([`crate::env::viewer_send_disabled`]). Both ways a carrier
+/// is set off — a write, and a startup that finds rows left behind — come through here, so this is the one
+/// place the switch has to be asked. Setting off nothing is not an error: what moved stays queued.
 pub struct SelfCarrier {
     argv: Vec<String>,
     base_dir: std::path::PathBuf,
+    switched_off: bool,
 }
 
 impl SelfCarrier {
     pub fn new(argv: &[&str], base_dir: std::path::PathBuf) -> Self {
-        Self { argv: argv.iter().map(|a| (*a).to_string()).collect(), base_dir }
+        Self::switched(argv, base_dir, crate::env::viewer_send_disabled())
+    }
+
+    fn switched(argv: &[&str], base_dir: std::path::PathBuf, switched_off: bool) -> Self {
+        Self { argv: argv.iter().map(|a| (*a).to_string()).collect(), base_dir, switched_off }
+    }
+
+    /// The process [`Carrier::set_off`] would start, or `None` when this process was told not to carry.
+    fn command(&self) -> std::io::Result<Option<std::process::Command>> {
+        if self.switched_off {
+            return Ok(None);
+        }
+        let mut command = std::process::Command::new(std::env::current_exe()?);
+        command.args(&self.argv).arg(&self.base_dir);
+        Ok(Some(command))
     }
 }
 
 impl Carrier for SelfCarrier {
     fn set_off(&self) -> std::io::Result<()> {
         use std::process::Stdio;
-        let child = std::process::Command::new(std::env::current_exe()?)
-            .args(&self.argv)
-            .arg(&self.base_dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
+        let Some(mut command) = self.command()? else {
+            return Ok(());
+        };
+        let child = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
         crate::sys::reap(child);
         Ok(())
     }
@@ -1232,6 +1248,29 @@ mod tests {
     use super::*;
     use amenbo_static_host::{Reply, StaticHost};
     use base64::Engine as _;
+
+    /// A carrier told not to carry — the migration rehearsal's clone — names no process to start, and
+    /// setting it off starts nothing: no `logs/viewer-send.log` appears under the store it was handed.
+    #[test]
+    fn a_carrier_switched_off_starts_nothing() {
+        let dir = amenbo_scratch::scratch("viewer-send-switched-off");
+        std::fs::create_dir_all(&dir).unwrap();
+        let carrier = SelfCarrier::switched(&["viewer-carrier"], dir.clone(), true);
+        assert!(carrier.command().unwrap().is_none());
+        carrier.set_off().unwrap();
+        assert!(!dir.join("logs").join("viewer-send.log").exists());
+    }
+
+    /// One that is not re-runs this executable as a carrier, handed the store's base directory last.
+    #[test]
+    fn a_carrier_switched_on_re_runs_this_executable_on_the_store() {
+        let dir = amenbo_scratch::scratch("viewer-send-switched-on");
+        let carrier = SelfCarrier::switched(&["viewer-carrier"], dir.clone(), false);
+        let command = carrier.command().unwrap().expect("a carrier that is on names a process");
+        assert_eq!(command.get_program(), std::env::current_exe().unwrap().as_os_str());
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args, [std::ffi::OsStr::new("viewer-carrier"), dir.as_os_str()]);
+    }
 
     /// A store on a scratch base, so what a turn reads and writes lands somewhere.
     fn store_at(tag: &str) -> Store {

@@ -34,11 +34,13 @@ if [ ! -d "$PROD_HOME" ]; then
 fi
 
 WORK="$(mktemp -d)"
+# A folder that will not go is said, never failed on: the verdict is already decided by the time this
+# runs, and under `set -e` a failing `rm` here would turn a ✓ into a non-zero exit.
 cleanup() {
     if [ "${KEEP:-0}" = "1" ]; then
         echo "  (KEEP=1: left $WORK in place)"
-    else
-        rm -rf "$WORK"
+    elif ! rm -rf "$WORK" 2>/dev/null; then
+        echo "  (could not remove $WORK; it is left behind)"
     fi
 }
 trap cleanup EXIT
@@ -61,6 +63,10 @@ rsync -a --exclude 'logs/' --exclude 'backups/' --exclude '*.amenbo-backup' "$PR
 # AMENBO_UPDATE_CHECK=0: this must not reach the network, and its cache is not AMENBO_HOME-scoped, so
 # a check here would write into the real one.
 #
+# AMENBO_VIEWER_SEND=0: the clone brings the real Viewer's settings and queue with it, so a carrier set
+# off here would send to the real Viewer, and keep writing logs/viewer-send.log into the clone while it
+# is being removed.
+#
 # --actor human, stated on every call rather than left to the caller: this asks whether *the build* can
 # open the store people already have, which is the release operator's question, not an agent's. An AI's
 # reach is its folder's binding, so running the readback as `ai` makes the verdict turn on where the
@@ -69,7 +75,7 @@ rsync -a --exclude 'logs/' --exclude 'backups/' --exclude '*.amenbo-backup' "$PR
 # must judge the store, not the caller's CWD. (Nothing of the store's content is seen either way: the
 # readback's output goes to /dev/null.)
 run() {
-    AMENBO_HOME="$CLONE" AMENBO_UPDATE_CHECK=0 "$CLI" "$@" --actor human
+    AMENBO_HOME="$CLONE" AMENBO_UPDATE_CHECK=0 AMENBO_VIEWER_SEND=0 "$CLI" "$@" --actor human
 }
 
 # Every CLI command takes the **write-path** open (`Store::open()`), so these three already exercise

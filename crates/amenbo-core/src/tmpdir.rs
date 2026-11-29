@@ -1,5 +1,5 @@
-//! Where throwaway files go: the unique suffix that names one, and the startup repair that makes sure
-//! the directory they go *in* is still there.
+//! Where throwaway files go: the unique suffix that names one, the random name a file in a clean room is
+//! put down under, and the startup repair that makes sure the directory they go *in* is still there.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -51,9 +51,52 @@ pub(crate) fn suffix() -> String {
     format!("{:x}-{:x}-{:x}", std::process::id(), nanos, seq)
 }
 
+/// How many characters of a random name come before its extension.
+const RANDOM_NAME_LEN: usize = 6;
+
+/// The characters a random name is spelled with: what every file system takes, in one case.
+const RANDOM_NAME_CHARS: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+
+/// **A random name for a file put down in a clean room** (`AMB-D-1225`): six characters drawn from the
+/// operating system's randomness, then `ext` as it is — `k7f2q9.md`. `ext` is the extension with its
+/// dot, or empty for none.
+///
+/// The name says nothing of what the file is or where it came from: only the extension is kept, so the
+/// agent still knows how to read it. It is not unique on its own — a room keeps the names it has given
+/// and draws again on a clash.
+pub fn random_name(ext: &str) -> String {
+    let mut name = String::with_capacity(RANDOM_NAME_LEN + ext.len());
+    while name.len() < RANDOM_NAME_LEN {
+        let mut raw = [0u8; 16];
+        getrandom::fill(&mut raw).expect("failed to draw OS randomness");
+        // A byte past the last whole run of 36 is drawn again, so every character is as likely.
+        for byte in raw.into_iter().filter(|b| usize::from(*b) < 252) {
+            if name.len() == RANDOM_NAME_LEN {
+                break;
+            }
+            name.push(char::from(RANDOM_NAME_CHARS[usize::from(byte) % RANDOM_NAME_CHARS.len()]));
+        }
+    }
+    name.push_str(ext);
+    name
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A random name is six lower-case letters or digits, then the extension as it was handed.
+    #[test]
+    fn a_random_name_keeps_only_the_extension() {
+        for ext in [".md", ".json", ""] {
+            let name = random_name(ext);
+            let (stem, rest) = name.split_at(RANDOM_NAME_LEN);
+            assert_eq!(rest, ext);
+            assert!(stem.bytes().all(|b| RANDOM_NAME_CHARS.contains(&b)), "{name}");
+        }
+        let drawn: std::collections::HashSet<String> = (0..64).map(|_| random_name(".md")).collect();
+        assert!(drawn.len() > 60, "drawn at random: {drawn:?}");
+    }
 
     /// Back-to-back calls in one process always differ, even inside the same millisecond.
     #[test]

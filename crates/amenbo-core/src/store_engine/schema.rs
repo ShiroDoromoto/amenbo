@@ -1845,6 +1845,12 @@ datasets! {
     //
     // `exit_code` is what the program in that agent's step exited with, kept beside its screen where
     // the program ended by itself and the code was heard. NULL on every other step.
+    //
+    // `placed` is what a clean-room step was handed in its room (`AMB-D-1226`): a JSON list, one entry
+    // per file put down there, each the name the step declared it under, the random name it was put
+    // down as, and where it came from — the input's port, or the file to read's path, the attachment
+    // that keeps what it held, and whether it was put down empty for want of one. '' on every other
+    // step, and on one whose files were not put down.
     automation_run_step {
         run_id: fk("automation_run", "RESTRICT"),
         run_task_id: fk_opt("automation_run_task", "RESTRICT"),
@@ -1860,6 +1866,7 @@ datasets! {
         automation_version: col(INT_OPT),
         placement_id: col(KEY_REF_OPT),
         step_id: col(KEY_REF_OPT),
+        placed: col(REQ),
     }
 
     // **One value that went in or came out of a step execution**, under the port it went through —

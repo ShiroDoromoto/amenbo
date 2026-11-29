@@ -229,6 +229,9 @@ fn action_in(tx: &WriteTx<'_>, project_id: i64, file: &ActionFile) -> Result<Wri
                 clean_room: step.clean_room,
             },
         )?;
+        for read in &step.files {
+            automation::step_file_add(tx, written.id, &read.name, &read.path, read.optional)?;
+        }
         inputs(tx, AutomationPortOwner::Step, written.id, &step.inputs)?;
         exits(tx, AutomationOwner::Step, written.id, &step.exits)?;
         steps.push(written.id);
@@ -380,6 +383,9 @@ mod tests {
         automation::port_add(tx, AutomationPortOwner::Action, action.id, into, "前から", value, false).expect("input");
         automation::cfg_add(tx, action.id, "深さ", AutomationCfgKind::Number, false, None).expect("setting");
         automation::action_set_one_at_a_time(tx, action.id, true).expect("one run at a time");
+        let reads = action.entry_step_id.expect("an entry step");
+        automation::step_file_add(tx, reads, "仕様", "docs/spec.md", false).expect("a file to read");
+        automation::step_file_add(tx, reads, "メモ", "notes.txt", true).expect("an optional file to read");
         automation::action_version_add(tx, action.id).expect("save the action");
 
         let first = automation::placement_add(tx, automation.id, action.id).expect("place it");
@@ -455,6 +461,12 @@ mod tests {
         with_tx(|tx| {
             let from = mk_project(tx, "amenbo");
             let file = written_out(tx, from);
+            let reads: Vec<(&str, &str, bool)> = file.actions[0].steps[0]
+                .files
+                .iter()
+                .map(|f| (f.name.as_str(), f.path.as_str(), f.optional))
+                .collect();
+            assert_eq!(reads, [("仕様", "docs/spec.md", false), ("メモ", "notes.txt", true)], "the files to read go out");
             let text = serde_json::to_string(&file).expect("serialize");
 
             let into = mk_project(tx, "別のPJ");

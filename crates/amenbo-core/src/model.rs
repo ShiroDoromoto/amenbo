@@ -1315,8 +1315,8 @@ pub enum AttachmentTarget {
     /// Attached to a durable comment on a decision record ([`DecisionComment`]).
     DecisionComment,
     /// Attached to one execution of one step of an automation run (`automation_run_step`) — the file a
-    /// step produced, filed where it was produced. The run side has no model shape yet; this variant is
-    /// what lets the column's fifth value be read back.
+    /// step produced, filed where it was produced, and what a file a clean-room step was handed to read
+    /// held when it was put down in its room ([`PlacedFile::attachment_id`]).
     AutomationRunStep,
     /// Attached to a run as a whole (`automation_run`) — a file the trigger that started it handed on
     /// ([`TriggerTask`]), read from its path when the run started.
@@ -3522,6 +3522,11 @@ pub struct AutomationRunStep {
     /// Which step of the action at that spot it ran. Kept after the step is deleted.
     #[serde(default)]
     pub step_id: Option<i64>,
+    /// **What a clean-room step was handed in its room** (`AMB-D-1226`), as JSON: a list of
+    /// [`PlacedFile`], read by [`AutomationRunStep::placed_files`]. Empty on every other step, and on
+    /// one whose files were not put down.
+    #[serde(default)]
+    pub placed: String,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -3532,6 +3537,42 @@ impl AutomationRunStep {
     pub fn def_key(&self) -> RunDefKey {
         RunDefKey { automation_version: self.automation_version, placement_id: self.placement_id, step_id: self.step_id }
     }
+
+    /// **The files put down in this step's room** ([`AutomationRunStep::placed`]), in the order they
+    /// were put down — none where its JSON is empty or does not read.
+    pub fn placed_files(&self) -> Vec<PlacedFile> {
+        serde_json::from_str(&self.placed).unwrap_or_default()
+    }
+}
+
+/// **One file put down in a clean-room step's room**, as [`AutomationRunStep::placed`] holds it: the
+/// name the step declared it under, the random name it was put down as, and where it came from.
+///
+/// The random name is the only name the agent sees of it (`AMB-D-1225`), so this is what turns one
+/// back into the other — a name the agent wrote in its report, or the name the step's text reads it by.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlacedFile {
+    /// The input's port name, or the file to read's name ([`RunDefFile::name`]).
+    pub name: String,
+    /// The name it was put down under, directly inside the room, its extension kept.
+    pub placed_as: String,
+    /// The input it was handed through ([`RunDefPort::id`]); `None` for a file to read. What it held is
+    /// the input's own record ([`AutomationRunValue`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port_id: Option<i64>,
+    /// The file to read it was read from ([`RunDefFile::id`]); `None` for an input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_id: Option<i64>,
+    /// Where a file to read was read from, relative to the step's working folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The attachment on this execution that keeps what a file to read held
+    /// ([`AttachmentTarget::AutomationRunStep`]). `None` for an input, and for a file put down empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment_id: Option<i64>,
+    /// Whether it was put down empty, because a file to read marked optional was not there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub emptied: bool,
 }
 
 /// **One value that went in or came out of a step execution**, under the port's *name* — the port row

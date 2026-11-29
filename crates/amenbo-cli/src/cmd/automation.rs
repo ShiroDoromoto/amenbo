@@ -162,6 +162,11 @@ impl Draft {
         Draft::of_port_owner(store, p.owner_kind, p.owner_id)
     }
 
+    fn of_step_file(store: &Store, id: i64) -> Option<Draft> {
+        let f = read::automation_step_file(store.read_model().conn(), id).ok().flatten()?;
+        Draft::of_step(store, f.step_id)
+    }
+
     fn of_cfg_owner(store: &Store, owner_kind: AutomationCfgOwner, owner_id: i64) -> Option<Draft> {
         match owner_kind {
             AutomationCfgOwner::Action => Some(Draft::Action(owner_id)),
@@ -1039,6 +1044,24 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
             store.automation_port_delete(id).map_err(CliError::from)?;
             write_draft(flags, "automation.port-rm", "automation_port", json!({ "id": id, "deleted": true }), None, format!("✓ Deleted port: {id}"), draft);
         }
+        AutomationCmd::StepFileAdd { step, name, path, optional } => {
+            let f = store.automation_step_file_add(step, &name, &path, optional).map_err(CliError::from)?;
+            write_draft(flags, "automation.step-file-add", "automation_step_file", serde_json::to_value(&f).unwrap(), None, format!("✓ Added file to read: {} ({})", f.name, f.id), Draft::of_step(store, f.step_id));
+        }
+        AutomationCmd::StepFileUpdate { id, name, path, optional } => {
+            let f = store
+                .automation_step_file_update(id, name.as_deref(), path.as_deref(), optional)
+                .map_err(CliError::from)?;
+            write_draft(flags, "automation.step-file-update", "automation_step_file", serde_json::to_value(&f).unwrap(), None, format!("✓ Updated file to read: {} ({})", f.name, f.id), Draft::of_step(store, f.step_id));
+        }
+        AutomationCmd::StepFileRm { id } => {
+            if !confirm(flags, "delete file to read")? {
+                return Ok(0);
+            }
+            let draft = Draft::of_step_file(store, id);
+            store.automation_step_file_delete(id).map_err(CliError::from)?;
+            write_draft(flags, "automation.step-file-rm", "automation_step_file", json!({ "id": id, "deleted": true }), None, format!("✓ Deleted file to read: {id}"), draft);
+        }
         AutomationCmd::CfgAdd { action, name, kind, required, options } => {
             let kind = parse_cfg_kind(&kind)?;
             let c = store
@@ -1292,6 +1315,7 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
                             "name": named_step(defs, &s.step),
                             "automation_version": s.step.automation_version,
                             "values": serde_json::to_value(&s.values).unwrap(),
+                            "placed": serde_json::to_value(s.step.placed_files()).unwrap(),
                         })
                     })
                     .collect();
@@ -2317,8 +2341,8 @@ fn placed_version(version: Option<i64>, latest: Option<i64>) -> String {
     }
 }
 
-/// One step inside an action: the prompt it runs on, what it takes, and what happens after each way
-/// out.
+/// One step inside an action: the prompt it runs on, what it takes, the files it reads, and what
+/// happens after each way out.
 fn render_step(flags: &Flags, view: &ActionView, step: &StepView) {
     let boxes: Vec<i64> = view.steps.iter().map(|s| s.step.id).collect();
     let back = lines_back(view.action.entry_step_id.as_slice(), &boxes, &view.edges);
@@ -2363,6 +2387,9 @@ fn render_step(flags: &Flags, view: &ActionView, step: &StepView) {
     }
     for port in &step.inputs {
         human(flags, format!("    takes  {}", one_port(port)));
+    }
+    for file in &step.files {
+        human(flags, format!("    reads  {}", one_step_file(file)));
     }
     for exit in &step.exits {
         human(flags, format!("    way out {}  [{}]", one_exit(&exit.exit.name), exit.exit.id));
@@ -2424,6 +2451,13 @@ fn one_port(port: &amenbo_core::model::AutomationPort) -> String {
     let place_at = port.place_at.as_deref().map(|p| format!("  → {p}")).unwrap_or_default();
     let ext = port.ext.as_deref().map(|e| format!("  {e}")).unwrap_or_default();
     format!("{}  {}  {required}{place_at}{ext}  [{}]", port.name, port.kind.as_str(), port.id)
+}
+
+/// A file a step is handed to read on one line: what the prompt reads it by, where it is, whether the
+/// step goes on without it, and the id `step-file-update` and `step-file-rm` take.
+fn one_step_file(file: &amenbo_core::model::AutomationStepFile) -> String {
+    let required = if file.optional { "optional" } else { "required" };
+    format!("{}  {}  {required}  [{}]", file.name, file.path, file.id)
 }
 
 /// One setting on one line, with the answer written while building where there is one.
@@ -2581,6 +2615,9 @@ fn render_move(flags: &Flags, defs: &[AutomationRunDef], switched: &[(i64, Optio
     for v in &one.values {
         human(flags, format!("      {}", one_run_value(def, v)));
     }
+    for p in m.placed_files() {
+        human(flags, format!("      {}", one_placed(&p)));
+    }
     for line in m.report.lines().filter(|l| !l.trim().is_empty()) {
         human(flags, format!("      | {line}"));
     }
@@ -2698,6 +2735,23 @@ fn one_run_value(def: Option<&AutomationRunDef>, v: &AutomationRunValue) -> Stri
     format!("{way} {name} = {what}{from}")
 }
 
+/// **One file a clean-room step was handed in its room**: the name it was declared under, the name it
+/// was put down as, and where it came from — an input, or a file to read with the path it was read from
+/// and the attachment that keeps what it held, or that it was put down empty.
+fn one_placed(p: &amenbo_core::model::PlacedFile) -> String {
+    let from = match (&p.path, p.port_id) {
+        (Some(path), _) => format!("  from {path}"),
+        (None, Some(_)) => "  from the input".to_string(),
+        (None, None) => String::new(),
+    };
+    let kept = match (p.attachment_id, p.emptied) {
+        (_, true) => "  (put down empty: it was not there)".to_string(),
+        (Some(id), false) => format!("  AMB-ATT-{id}"),
+        (None, false) => String::new(),
+    };
+    format!("placed {} as {}{from}{kept}", p.name, p.placed_as)
+}
+
 /// How long something stood, as the two instants it stood between. An end that has not come reads as
 /// still standing rather than as a blank: a run under way and a run that ended are different facts, and
 /// an empty column says neither.
@@ -2711,7 +2765,37 @@ fn span(from: Option<Timestamp>, to: Option<Timestamp>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::tail_lines;
+    use super::{one_placed, tail_lines};
+
+    /// A file put down in a clean room reads as the name it was declared under and the name it was put
+    /// down as, then where it came from: the input, or the path it was read from with the attachment
+    /// keeping it — or that it was put down empty.
+    #[test]
+    fn a_placed_file_says_both_names_and_where_it_came_from() {
+        use amenbo_core::model::PlacedFile;
+        let input = PlacedFile {
+            name: "plan".into(),
+            placed_as: "k3x9qa.md".into(),
+            port_id: Some(4),
+            file_id: None,
+            path: None,
+            attachment_id: None,
+            emptied: false,
+        };
+        assert_eq!(one_placed(&input), "placed plan as k3x9qa.md  from the input");
+        let read = PlacedFile {
+            name: "spec".into(),
+            placed_as: "a1b2c3.md".into(),
+            port_id: None,
+            file_id: Some(7),
+            path: Some("docs/spec.md".into()),
+            attachment_id: Some(12),
+            emptied: false,
+        };
+        assert_eq!(one_placed(&read), "placed spec as a1b2c3.md  from docs/spec.md  AMB-ATT-12");
+        let empty = PlacedFile { attachment_id: None, emptied: true, ..read };
+        assert_eq!(one_placed(&empty), "placed spec as a1b2c3.md  from docs/spec.md  (put down empty: it was not there)");
+    }
 
     #[test]
     fn a_tail_is_written_under_a_heading_and_nothing_is_written_for_none() {

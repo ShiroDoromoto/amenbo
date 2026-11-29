@@ -2564,6 +2564,40 @@ impl Store {
         })
     }
 
+    /// Hand a step a file to read, at the bottom of its list (one operation = one transaction).
+    pub fn automation_step_file_add(
+        &mut self,
+        step_id: i64,
+        name: &str,
+        path: &str,
+        optional: bool,
+    ) -> Result<crate::model::AutomationStepFile> {
+        self.write_one(&[WriteTarget::AutomationPart(AutomationPart::Step, step_id)], |tx| {
+            crate::ops::automation::step_file_add(tx, step_id, name, path, optional)
+        })
+    }
+
+    /// Change a file a step reads: its name, where it is, or whether it is optional (one operation =
+    /// one transaction).
+    pub fn automation_step_file_update(
+        &mut self,
+        id: i64,
+        name: Option<&str>,
+        path: Option<&str>,
+        optional: Option<bool>,
+    ) -> Result<crate::model::AutomationStepFile> {
+        self.write_one(&[WriteTarget::AutomationPart(AutomationPart::StepFile, id)], |tx| {
+            crate::ops::automation::step_file_update(tx, id, name, path, optional)
+        })
+    }
+
+    /// Stop handing a step a file to read (one operation = one transaction).
+    pub fn automation_step_file_delete(&mut self, id: i64) -> Result<()> {
+        self.write_one(&[WriteTarget::AutomationPart(AutomationPart::StepFile, id)], |tx| {
+            crate::ops::automation::step_file_delete(tx, id)
+        })
+    }
+
     /// Declare a setting on a library action (one operation = one transaction).
     pub fn automation_cfg_add(
         &mut self,

@@ -749,6 +749,7 @@ pub fn automation_step_edit(
             task_comments,
             script,
             None,
+            None,
         )?;
         Ok(())
     })?;
@@ -794,6 +795,7 @@ pub fn automation_step_add(
         show_comments: true,
         expected_minutes: None,
         script: new_script(program, args, timeout_minutes),
+        clean_room: false,
     };
     with_store_mut(|store| {
         let first = read::automation_action_step_ids(store.read_model().conn(), action_id)?.is_empty();
@@ -918,6 +920,7 @@ pub fn automation_action_step_insert(
         show_comments: true,
         expected_minutes: None,
         script: new_script(program, args, timeout_minutes),
+        clean_room: false,
     };
     with_store_mut(|store| {
         store.automation_step_insert(edge_id, new, &exits, &ports)?;

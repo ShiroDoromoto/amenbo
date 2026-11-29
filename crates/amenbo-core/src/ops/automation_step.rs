@@ -1711,6 +1711,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
             )
             .expect("point the step at it");
             let run = a_run(tx, &p.automation);
@@ -1847,7 +1848,7 @@ mod tests {
         with_tx(|tx| {
             let p = picture(tx, false, true);
             let watched = p.second_action.entry_step_id.expect("an entry step");
-            automation::step_update(tx, watched, None, None, Some(true), None, None, None, None, None, None, None, None)
+            automation::step_update(tx, watched, None, None, Some(true), None, None, None, None, None, None, None, None, None)
                 .expect("make the step interactive");
             let run = a_run(tx, &p.automation);
 
@@ -2256,7 +2257,7 @@ mod tests {
     fn a_step_told_to_go_without_the_story_is_not_given_it() {
         with_tx(|tx| {
             let p = picture(tx, true, true);
-            automation::step_update(tx, p.second.id, None, None, None, None, None, Some(false), None, None, None, None, None)
+            automation::step_update(tx, p.second.id, None, None, None, None, None, Some(false), None, None, None, None, None, None)
             .expect("history off");
             let run = a_run(tx, &p.automation);
             let first = ready(open(tx, run.id, def_of(tx, &run, &p.first).key(), None).expect("open"));
@@ -2355,6 +2356,7 @@ mod tests {
                 Some(false),
                 None,
                 None,
+                None,
             )
             .expect("task off");
             let (task, _, _, _) = a_task_with_its_context(tx, &p);
@@ -2388,6 +2390,7 @@ mod tests {
                 None,
                 Some(false),
                 Some(false),
+                None,
                 None,
                 None,
             )
@@ -2629,7 +2632,7 @@ mod tests {
         let step = crate::ops::test_support::only_step(tx, &p.second_action);
         let program = std::env::current_exe().expect("the test binary").to_string_lossy().into_owned();
         let script = automation::NewScript { program, args: Vec::new(), timeout_minutes: None };
-        automation::step_update(tx, step.id, None, None, None, None, None, None, None, None, None, Some(Some(script)), None)
+        automation::step_update(tx, step.id, None, None, None, None, None, None, None, None, None, Some(Some(script)), None, None)
             .expect("make it a script");
         mk_exit(tx, &p.second_action, "red");
         mk_out(tx, &p.second_action, Some("red"), "count", AutomationPortKind::Value, true);
@@ -2758,7 +2761,7 @@ mod tests {
             let step = crate::ops::test_support::only_step(tx, &p.first_action);
             let program = std::env::current_exe().expect("the test binary").to_string_lossy().into_owned();
             let script = automation::NewScript { program, args: Vec::new(), timeout_minutes: None };
-            automation::step_update(tx, step.id, None, None, None, None, None, None, None, None, None, Some(Some(script)), None)
+            automation::step_update(tx, step.id, None, None, None, None, None, None, None, None, None, Some(Some(script)), None, None)
                 .expect("make it a script");
             let run = a_run(tx, &p.automation);
             let file = handed_by_a_trigger(tx, &run);

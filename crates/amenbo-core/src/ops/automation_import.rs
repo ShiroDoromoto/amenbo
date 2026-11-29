@@ -226,6 +226,7 @@ fn action_in(tx: &WriteTx<'_>, project_id: i64, file: &ActionFile) -> Result<Wri
                     args: s.args,
                     timeout_minutes: Some(s.timeout_minutes),
                 }),
+                clean_room: step.clean_room,
             },
         )?;
         inputs(tx, AutomationPortOwner::Step, written.id, &step.inputs)?;

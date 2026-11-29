@@ -1172,8 +1172,12 @@ mod tests {
             refused(automation::action_update(tx, written.id, Some("mine"), None).map(drop), "rename the action");
             refused(automation::action_delete(tx, written.id), "delete the action");
             refused(
-                automation::step_update(tx, step.id, None, Some("do more"), None, None, None, None, None, None, None, None, None).map(drop),
+                automation::step_update(tx, step.id, None, Some("do more"), None, None, None, None, None, None, None, None, None, None).map(drop),
                 "rewrite the step",
+            );
+            refused(
+                automation::step_update(tx, step.id, None, None, None, None, None, None, None, None, None, None, None, Some(true)).map(drop),
+                "put the step in a clean room",
             );
             refused(
                 automation::exit_add(tx, AutomationOwner::Step, step.id, Some("another")).map(drop),

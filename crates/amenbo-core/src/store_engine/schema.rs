@@ -1217,6 +1217,9 @@ datasets! {
         // (`model::DEFAULT_EXPECTED_MINUTES`). It stops nothing: it is what the step is measured
         // against before it is taken to have stalled.
         expected_minutes: col(INT_OPT),
+        // Whether the step is run in a clean room (`AMB-D-1227`): an agent step shut in a folder of its
+        // own with only what it is handed. Never on a built-in or a script step.
+        clean_room: bool_col,
         order_key: col(ORDER_KEY),
     }
 

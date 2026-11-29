@@ -2375,6 +2375,7 @@ impl Store {
         show_comments: Option<bool>,
         script: Option<Option<crate::ops::automation::NewScript>>,
         expected_minutes: Option<Option<i64>>,
+        clean_room: Option<bool>,
     ) -> Result<crate::model::AutomationStep> {
         self.write_one(&[WriteTarget::AutomationPart(AutomationPart::Step, id)], |tx| {
             crate::ops::automation::step_update(
@@ -2391,6 +2392,7 @@ impl Store {
                 show_comments,
                 script,
                 expected_minutes,
+                clean_room,
             )
         })
     }

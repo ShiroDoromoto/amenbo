@@ -764,6 +764,7 @@ pub fn automation_action_step(s: &AutomationStep) -> Record {
                 ("show_decisions", bv(s.show_decisions)),
                 ("show_comments", bv(s.show_comments)),
                 ("expected_minutes", s.expected_minutes.map(iv).unwrap_or(Value::Null)),
+                ("clean_room", bv(s.clean_room)),
                 ("order_key", tv(&s.order_key)),
             ],
             &s.created_at,

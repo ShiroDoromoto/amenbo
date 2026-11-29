@@ -2400,6 +2400,15 @@ pub struct AutomationStep {
     /// step that says nothing has to write none, or every action saved before would read as unsaved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_minutes: Option<i64>,
+    /// **Is this step run in a clean room** (`AMB-D-1227`) — an agent step shut in a folder of its own,
+    /// working only from the prompt and the files it is handed, so nothing else it might read steers it.
+    /// Only a step an agent carries out can be one: never a built-in or a script.
+    ///
+    /// **Left out of the JSON when off**, for the reason [`AutomationStep::expected_minutes`] is: a
+    /// saved version is compared with the live steps as JSON, and one saved before steps said this has no
+    /// such key.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clean_room: bool,
     pub order_key: String,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
@@ -3134,6 +3143,10 @@ pub struct AutomationRunDef {
     /// which [`AutomationRunDef::expected_minutes_or_default`] reads as the default.
     #[serde(default)]
     pub expected_minutes: Option<i64>,
+    /// Whether the step is run in a clean room ([`AutomationStep::clean_room`]). Off on a row a build
+    /// before this was kept wrote.
+    #[serde(default)]
+    pub clean_room: bool,
     /// The ways out, with the outputs declared on each — JSON ([`RunDefExit`]).
     pub exits: String,
     /// The inputs the step takes, each with the outputs wired into it — JSON ([`RunDefIn`]).

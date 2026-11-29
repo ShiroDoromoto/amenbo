@@ -2046,6 +2046,30 @@ impl Store {
         )
     }
 
+    /// **A clean-room step's files have been put down in its room**: write down what came of it, and
+    /// answer with what the run does next where the step left by the error way out for a file it reads
+    /// that was not there — `None` where it goes on to start its agent
+    /// ([`crate::ops::automation_report::room_placed`]).
+    ///
+    /// What each file to read held is put in the blob store first, outside the transaction, as an
+    /// attachment's bytes always are.
+    pub fn automation_room_placed(
+        &mut self,
+        run_step_id: i64,
+        placing: &crate::ops::automation_room::Placing,
+    ) -> Result<Option<crate::ops::automation_report::Next>> {
+        let blobs = self.blobs();
+        let kept = placing
+            .placed
+            .iter()
+            .map(|one| one.read.as_deref().map(|bytes| blobs.ingest_bytes(bytes)).transpose())
+            .collect::<Result<Vec<_>>>()?;
+        self.write_one(
+            &[WriteTarget::AttachTo(crate::model::AttachmentTarget::AutomationRunStep, run_step_id)],
+            |tx| crate::ops::automation_report::room_placed(tx, run_step_id, placing, &kept),
+        )
+    }
+
     /// **End a held step whose time has come** — the built-in that waits (`AMB-D-983`) — by its done
     /// way out, and answer with what the run does next, as [`Self::automation_done`] does
     /// ([`crate::ops::automation_builtin::time_up`]).

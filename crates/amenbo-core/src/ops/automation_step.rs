@@ -58,6 +58,14 @@ pub struct Opening {
     /// `work_dir_ref` holds is a name and not a path ([`working_folder`]): the answer is given once,
     /// on the setting or the input it names, and every step that reads it reads the same one.
     pub folder: Option<String>,
+    /// **What a clean-room step is handed in its room** (`AMB-D-1226`): each input that stands ready
+    /// and each file the step is handed to read, with the random name it is put down as. `None` on a
+    /// step not run in a clean room.
+    ///
+    /// Nothing is put down here: the room is made outside this transaction, the files are put down in
+    /// it ([`super::automation_room::Room::place`]), and what came of that is written down
+    /// ([`super::automation_report::room_placed`]).
+    pub room: Option<super::automation_room::Room>,
 }
 
 /// The ways opening a step can end.
@@ -404,7 +412,13 @@ fn open_as(
         write_in(tx, &run_step, found, now)?;
     }
     if rehearsing && (def.builtin.is_some() || def.script.is_some()) {
-        return Ok(Opened::Ready(Box::new(Opening { run_step, run_def: def, text: String::new(), folder: None })));
+        return Ok(Opened::Ready(Box::new(Opening {
+            run_step,
+            run_def: def,
+            text: String::new(),
+            folder: None,
+            room: None,
+        })));
     }
     if let Some(script) = def.script.clone() {
         let ins = script_ins(tx, &handed)?;
@@ -433,7 +447,43 @@ fn open_as(
         Some(named) => Some(named),
         None => task_folder(conn, run.project_id, stretch.as_ref())?,
     };
-    Ok(Opened::Ready(Box::new(Opening { run_step, run_def: def, text, folder })))
+    let room = match def.clean_room {
+        true => Some(room_for(tx, &def, &handed)?),
+        false => None,
+    };
+    Ok(Opened::Ready(Box::new(Opening { run_step, run_def: def, text, folder, room })))
+}
+
+/// **What a clean-room step is handed in its room**: each input that stands ready, then each file the
+/// step is handed to read, read off the saved version the run points at (`AMB-D-1219`). A value and a
+/// link attached in place of a file go in as text, and a file as its bytes. A file that is gone is left
+/// out, as an input with nothing in it is, and so is a task: what a task holds is not the room's to
+/// hand.
+fn room_for(tx: &WriteTx<'_>, def: &AutomationRunDef, handed: &[Handed]) -> Result<super::automation_room::Room> {
+    use super::automation_room::{Room, RoomIn};
+    let mut ins = Vec::new();
+    for one in handed {
+        let held = match one.port.kind {
+            AutomationPortKind::Value => RoomIn::Text(one.from.value.clone().unwrap_or_default()),
+            AutomationPortKind::File => {
+                let held = match one.from.attachment_id {
+                    Some(id) => read::attachment(tx.conn(), id)?,
+                    None => None,
+                };
+                match held {
+                    Some(held) => match (held.blob_hash, held.url) {
+                        (Some(blob_hash), _) => RoomIn::Blob { blob_hash, filename: held.filename.unwrap_or_default() },
+                        (None, Some(url)) => RoomIn::Text(url),
+                        (None, None) => continue,
+                    },
+                    None => continue,
+                }
+            }
+            AutomationPortKind::TaskTake | AutomationPortKind::TaskMake => continue,
+        };
+        ins.push((one.port.id, one.port.name.clone(), held));
+    }
+    Ok(Room::new(ins, &def.read_files()))
 }
 
 /// **Where this step's terminal is opened.** `work_dir_ref` names a setting or an input rather than
@@ -820,6 +870,7 @@ fn new_execution(
         automation_version: def.automation_version,
         placement_id: def.placement_id,
         step_id: def.step_id,
+        placed: String::new(),
         created_at: now,
         updated_at: now,
     };
@@ -3009,6 +3060,124 @@ mod tests {
                 assert!(put_down(tx, &ended).is_empty(), "{case}");
             });
         }
+    }
+
+    // ───────────────────────── a clean room ─────────────────────────
+
+    /// **The picture with its second spot run in a clean room** (`AMB-D-1226`), handed the note on a
+    /// wire and two files to read — one it requires and one it may go without — and the run brought up
+    /// to that spot.
+    fn a_clean_room_step(tx: &WriteTx<'_>) -> (Picture, AutomationRun) {
+        let p = picture(tx, true, true);
+        let step = crate::ops::test_support::only_step(tx, &p.second_action);
+        automation::step_update(tx, step.id, None, None, None, None, None, None, None, None, None, None, None, Some(true))
+            .expect("run it in a clean room");
+        automation::step_file_add(tx, step.id, "仕様", "docs/spec.md", false).expect("a file to read");
+        automation::step_file_add(tx, step.id, "メモ", "memo.md", true).expect("one it may go without");
+        let task = crate::ops::test_support::mk_task_in(tx, "部屋で見る", Some(p.automation.project_id));
+        let run = a_run(tx, &p.automation);
+        let first = ready(open(tx, run.id, def_of(tx, &run, &p.first).key(), None).expect("open"));
+        assert!(first.room.is_none(), "a step not run in a clean room has no room");
+        crate::ops::automation_report::take(tx, first.run_step.id, task).expect("take");
+        reported(tx, &first.run_step, "found", "Found one thing.", "the note");
+        (p, run)
+    }
+
+    /// The working folder with `docs/spec.md` in it, the room beside it, and a blob store.
+    fn a_room_on_disk(tag: &str, spec: bool) -> (std::path::PathBuf, crate::blob::BlobStore) {
+        let dir = amenbo_scratch::scratch(&format!("clean-room-{tag}"));
+        std::fs::create_dir_all(dir.join("room")).expect("room");
+        std::fs::create_dir_all(dir.join("work").join("docs")).expect("work");
+        if spec {
+            std::fs::write(dir.join("work").join("docs").join("spec.md"), "仕様です").expect("spec");
+        }
+        let blobs = crate::blob::BlobStore::at(dir.join("blobs"));
+        (dir, blobs)
+    }
+
+    /// Put the room's files down, and write down what came of it, as the store does.
+    fn placed(
+        tx: &WriteTx<'_>,
+        opening: &Opening,
+        dir: &std::path::Path,
+        blobs: &crate::blob::BlobStore,
+    ) -> Option<crate::ops::automation_report::Next> {
+        let room = opening.room.as_ref().expect("a clean-room step has a room");
+        let placing = room.place(&dir.join("room"), Some(dir.join("work").as_path()), blobs).expect("put down");
+        let kept: Vec<_> = placing
+            .placed
+            .iter()
+            .map(|one| one.read.as_deref().map(|bytes| blobs.ingest_bytes(bytes).expect("ingest")))
+            .collect();
+        crate::ops::automation_report::room_placed(tx, opening.run_step.id, &placing, &kept).expect("recorded")
+    }
+
+    /// **A clean-room step is handed its input and its files to read under random names, and what was
+    /// put down is kept on its execution**: the name each was declared under and the one it was put
+    /// down as, the input's port, the file to read's path and what it held, and that the one it may go
+    /// without was put down empty.
+    #[test]
+    fn a_clean_room_step_keeps_what_was_put_down_in_its_room() {
+        with_tx(|tx| {
+            let (p, run) = a_clean_room_step(tx);
+            let opening = ready(open(tx, run.id, def_of(tx, &run, &p.second).key(), None).expect("open"));
+            let room = opening.room.clone().expect("a room");
+            let names: Vec<&str> = room.files.iter().map(|f| f.name.as_str()).collect();
+            assert_eq!(names, ["note", "仕様", "メモ"], "the input first, then the files to read");
+            assert!(room.files.iter().all(|f| f.placed_as.ends_with(".md") && f.placed_as.len() == 9));
+            let (dir, blobs) = a_room_on_disk("kept", true);
+
+            assert!(placed(tx, &opening, &dir, &blobs).is_none(), "the step goes on to start its agent");
+
+            let after = read::automation_run_step(tx.conn(), opening.run_step.id).expect("read").expect("row");
+            assert_eq!(after.status, AutomationRunStepStatus::Running);
+            let kept = after.placed_files();
+            let as_named: Vec<(&str, &str)> = kept.iter().map(|f| (f.name.as_str(), f.placed_as.as_str())).collect();
+            let as_put: Vec<(&str, &str)> = room.files.iter().map(|f| (f.name.as_str(), f.placed_as.as_str())).collect();
+            assert_eq!(as_named, as_put, "each name, and the random name it was put down as");
+            let note = def_of(tx, &run, &p.second).port_name(kept[0].port_id.expect("the input's port"));
+            assert_eq!(note.as_deref(), Some("note"));
+            assert_eq!(
+                (kept[0].path.as_deref(), kept[0].attachment_id, kept[0].emptied),
+                (None, None, false),
+                "an input's own record keeps what it held"
+            );
+            assert_eq!((kept[1].path.as_deref(), kept[1].emptied), (Some("docs/spec.md"), false));
+            let spec = read::attachment(tx.conn(), kept[1].attachment_id.expect("what it held is kept"))
+                .expect("read")
+                .expect("the attachment");
+            assert_eq!((spec.target_type, spec.target_id), (AttachmentTarget::AutomationRunStep, after.id));
+            assert_eq!(spec.filename.as_deref(), Some("spec.md"));
+            assert_eq!(blobs.read(&spec.blob_hash.expect("a blob")).expect("bytes"), "仕様です".as_bytes());
+            assert_eq!(
+                (kept[2].path.as_deref(), kept[2].attachment_id, kept[2].emptied),
+                (Some("memo.md"), None, true),
+                "the one it may go without was put down empty"
+            );
+            std::fs::remove_dir_all(&dir).ok();
+        });
+    }
+
+    /// **A file the step reads that is not there sends the step out by the error way out**, no agent
+    /// started on it, and the report names the file and where it was looked for.
+    #[test]
+    fn a_clean_room_step_without_a_file_it_reads_leaves_by_the_error_way_out() {
+        with_tx(|tx| {
+            let (p, run) = a_clean_room_step(tx);
+            let opening = ready(open(tx, run.id, def_of(tx, &run, &p.second).key(), None).expect("open"));
+            let (dir, blobs) = a_room_on_disk("missing", false);
+
+            let next = placed(tx, &opening, &dir, &blobs).expect("the step has ended");
+
+            assert!(matches!(next, crate::ops::automation_report::Next::Halted(_)), "{next:?}");
+            let ended = read::automation_run_step(tx.conn(), opening.run_step.id).expect("read").expect("row");
+            assert_eq!(ended.exit_id, crate::ops::test_support::way_out(tx, ended.id, ERROR_EXIT));
+            assert!(ended.report.contains("\"仕様\" (docs/spec.md"), "{}", ended.report);
+            assert!(!ended.report.contains("メモ"), "the one it may go without is not missed: {}", ended.report);
+            assert!(ended.placed_files().is_empty(), "nothing was put down");
+            assert_eq!(std::fs::read_dir(dir.join("room")).expect("room").count(), 0);
+            std::fs::remove_dir_all(&dir).ok();
+        });
     }
 
     fn port(id: i64, name: &str, kind: AutomationPortKind, required: bool) -> RunDefPort {

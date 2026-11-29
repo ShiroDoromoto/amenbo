@@ -47,6 +47,7 @@ pub mod automation_export;
 pub mod automation_import;
 pub mod automation_rehearse;
 pub mod automation_report;
+pub mod automation_room;
 pub mod automation_run;
 pub mod automation_script;
 pub mod automation_step;

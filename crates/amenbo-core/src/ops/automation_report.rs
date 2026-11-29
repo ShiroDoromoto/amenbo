@@ -628,6 +628,92 @@ fn named(exit: &str) -> String {
     }
 }
 
+// ───────────────────────── a clean room's files ─────────────────────────
+
+/// **What came of putting a clean-room step's files down in its room, written down** (`AMB-D-1226`)
+/// ([`crate::ops::automation_room::Room::place`]).
+///
+/// **Where a file the step reads was not there, the step leaves by the error way out**, and no agent is
+/// started on it: the report names each file that was not, by its name and where it was looked for, and
+/// the answer is what the run does next, as [`done`]'s is. A file marked optional is never missed.
+///
+/// **Otherwise each file put down is kept on the execution** ([`AutomationRunStep::placed`]): the name
+/// the step declared it under and the random name it was put down as, and for a file to read, where it
+/// was read from and what it held, attached to this execution — or that it was put down empty. What an
+/// input held is its own record's already. The answer is `None`: the step goes on to start its agent.
+///
+/// `kept` is what each file to read held, in the order of [`Placing::placed`], already in the blob store
+/// — put there before the transaction, as an attachment's bytes always are
+/// ([`crate::ops::attachment`]). `None` where nothing is kept.
+///
+/// [`Placing::placed`]: crate::ops::automation_room::Placing::placed
+pub fn room_placed(
+    tx: &WriteTx<'_>,
+    run_step_id: i64,
+    placing: &crate::ops::automation_room::Placing,
+    kept: &[Option<crate::blob::BlobRef>],
+) -> Result<Option<Next>> {
+    use crate::ops::automation_room::RoomSource;
+    let run_step = live_execution(tx, run_step_id)?;
+    if !placing.missing.is_empty() {
+        let def = def_of(tx, &run_step)?;
+        let error = exits_of(&def)?
+            .into_iter()
+            .find(|e| e.name == ERROR_EXIT)
+            .ok_or_else(|| Error::invalid("the step carries no error way out"))?;
+        let missed: Vec<String> = placing
+            .missing
+            .iter()
+            .map(|m| format!("\"{}\" ({}: {})", m.name, m.path, m.why))
+            .collect();
+        let report = format!("a file the step reads is not there, so no agent was started: {}", missed.join(", "));
+        return done(tx, run_step_id, Some(error.id), &report).map(Some);
+    }
+    let mut placed = Vec::with_capacity(placing.placed.len());
+    for (n, one) in placing.placed.iter().enumerate() {
+        let file = &one.file;
+        let mut entry = crate::model::PlacedFile {
+            name: file.name.clone(),
+            placed_as: file.placed_as.clone(),
+            port_id: None,
+            file_id: None,
+            path: None,
+            attachment_id: None,
+            emptied: one.emptied(),
+        };
+        match &file.from {
+            RoomSource::Text { port_id, .. } | RoomSource::Blob { port_id, .. } => entry.port_id = Some(*port_id),
+            RoomSource::Read { file_id, path, .. } => {
+                entry.file_id = Some(*file_id);
+                entry.path = Some(path.clone());
+                if let Some(blob) = kept.get(n).and_then(Option::as_ref) {
+                    let name = std::path::Path::new(path)
+                        .file_name()
+                        .map(|own| own.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| file.placed_as.clone());
+                    let held = crate::ops::attachment::add_blob(
+                        tx,
+                        AttachmentTarget::AutomationRunStep,
+                        run_step.id,
+                        &blob.hash,
+                        &name,
+                        crate::blob::mime_from_filename(&name),
+                        i64::try_from(blob.size_bytes).unwrap_or(i64::MAX),
+                        ActorKind::Ai,
+                    )?;
+                    entry.attachment_id = Some(held.id);
+                }
+            }
+        }
+        placed.push(entry);
+    }
+    let mut after = run_step.clone();
+    after.placed = serde_json::to_string(&placed).map_err(Error::from)?;
+    after.updated_at = Timestamp::now();
+    crate::ops::emit_update(tx, record::automation_run_step(&run_step), record::automation_run_step(&after))?;
+    Ok(None)
+}
+
 // ───────────────────────── a script's run ─────────────────────────
 
 /// The version of `output.json` this reads.

@@ -221,8 +221,22 @@ pub struct StepFile {
     /// this has none, which reads as off.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clean_room: bool,
+    /// The files the step is handed to read, in the order it lists them. Left out when there are none,
+    /// and a file written before steps were handed files has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<ReadFile>,
     pub inputs: Vec<PortFile>,
     pub exits: Vec<ExitFile>,
+}
+
+/// One file a step is handed to read: its name, and where it is, relative to the step's working folder.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReadFile {
+    pub name: String,
+    pub path: String,
+    /// Whether the step goes on without it. Left out when it is required.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
 }
 
 /// **Write out the newest saved version of one automation**, with the actions it places.
@@ -381,6 +395,11 @@ fn action_file(name: &str, note: &str, global: bool, def: &ActionDef) -> Result<
             show_comments: s.show_comments,
             expected_minutes: s.expected_minutes,
             clean_room: s.clean_room,
+            files: def
+                .files_of(s.id)
+                .into_iter()
+                .map(|f| ReadFile { name: f.name, path: f.path, optional: f.optional })
+                .collect(),
             inputs: ports(&def.ports_of(AutomationPortOwner::Step, s.id, into)),
             exits: exits_of(AutomationOwner::Step, s.id),
         })

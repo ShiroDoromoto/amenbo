@@ -1077,6 +1077,7 @@ pub fn automation_run_step(s: &AutomationRunStep) -> Record {
                 ("automation_version", s.automation_version.map(iv).unwrap_or(Value::Null)),
                 ("placement_id", kv_opt(&s.placement_id)),
                 ("step_id", kv_opt(&s.step_id)),
+                ("placed", tv(&s.placed)),
             ],
             &s.created_at,
             &s.updated_at,

@@ -1726,7 +1726,26 @@ pub const STEPS: &[Step] = &[
         // points at (`AMB-D-1219`), so the run's old copies are not given them. No task is touched.
         apply: Apply::Custom(hand_a_step_files_to_read),
     },
+    Step {
+        to: 157,
+        name: "add automation_run_step.placed, the files a clean-room step was handed in its room",
+        // **'' on every step already there.** No step was run in a clean room before, so none had a
+        // file put down. No task is touched.
+        apply: Apply::Custom(let_a_step_keep_what_was_placed),
+    },
 ];
+
+/// v157: `automation_run_step.placed`, the files a clean-room step was handed in its room. Every
+/// execution already there holds `''`.
+///
+/// **Only where it is not there yet.** A store whose table was created in the live shape already has it.
+fn let_a_step_keep_what_was_placed(ctx: &Ctx<'_>) -> Result<()> {
+    let tx = ctx.tx;
+    if !column_names(tx, "automation_run_step")?.iter().any(|c| c == "placed") {
+        tx.execute_batch("ALTER TABLE automation_run_step ADD COLUMN placed TEXT NOT NULL DEFAULT '';")?;
+    }
+    Ok(())
+}
 
 /// v156: `automation_step_file`, the files a step is handed to read, `automation_action_version.files`,
 /// the same rows as each saved version holds them, and `automation_port.place_at` and `ext`, where the
@@ -17471,6 +17490,36 @@ mod tests {
             "SELECT COUNT(*) FROM pragma_table_info('automation_run_def') WHERE name IN ('files', 'place_at', 'ext')",
         );
         assert_eq!(on_copies, 0, "nothing reads a run's old copies");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// v157: a step written before it had nothing put down, and a step can keep what it had.
+    #[test]
+    fn a_step_written_before_v157_had_nothing_placed() {
+        let dir = scratch("run-step-placed");
+        let engine = store_at(&dir, 156);
+        engine
+            .conn()
+            .execute_batch(
+                "INSERT INTO project (id, name) VALUES (1, 'A');
+                 INSERT INTO automation (id, project_id, name) VALUES (1, 1, 'work');
+                 INSERT INTO automation_run (id, automation_id, project_id, status) VALUES (1, 1, 1, 'running');
+                 INSERT INTO automation_run_step (id, run_id, seq, status) VALUES (1, 1, 1, 'running');",
+            )
+            .unwrap();
+
+        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+
+        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        let placed = |engine: &StoreEngine| -> String {
+            engine.conn().query_row("SELECT placed FROM automation_run_step WHERE id = 1", [], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(placed(&engine), "", "a step from before had nothing put down");
+        engine
+            .conn()
+            .execute("UPDATE automation_run_step SET placed = '[{\"name\":\"仕様\",\"placed_as\":\"k7f2q9.md\"}]' WHERE id = 1", [])
+            .unwrap();
+        assert!(placed(&engine).contains("k7f2q9.md"));
         std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -73,7 +73,7 @@ use crate::model::{
     AutomationPort, AutomationPortDirection,
     AutomationPortKind, AutomationPortOwner, AutomationRun, AutomationRunDef, AutomationRunStatus,
     AutomationRunStep, AutomationRunStepStatus, AutomationStep, AutomationStoppedReason, AutomationEdge,
-    Priority, RoleStart, RunDefCfg, RunDefExit, RunDefIn, RunDefKey, RunDefFile, RunDefLine, RunDefPort, RunDefSource, StepScript,
+    Priority, RoleStart, RunDefCfg, RunDefExit, RunDefIn, RunDefKey, RunDefFile, RunDefLine, RunDefMcp, RunDefPort, RunDefSource, StepScript,
     ACTION_BOUNDARY,
     DEFAULT_EXPECTED_MINUTES, ERROR_EXIT, MAX_TRIGGER_DATA_BYTES, TakeOrder,
 };
@@ -5175,7 +5175,7 @@ fn refused_over(head: String, code: ErrorCode, field: &'static str, name: &str, 
 /// and what it is handed, and the action's declarations are reached through the lines drawn across its
 /// edge ([`onward`], [`wired_into`]). Each input carries the outputs wired into it, resolved here, so a
 /// run hands a value along the wires of the version it points at (`AMB-D-961`). The files it is handed to
-/// read and where a file output's file is put back are the version's too, so writing on in the action
+/// read, the MCP servers it is handed and where a file output's file is put back are the version's too, so writing on in the action
 /// changes neither for a run already pointing at it. The settings are the placement's — the action's
 /// declarations with this spot's answers written in. The agent and the model are `carried` — the step's
 /// own choice at the placement, else its role's default, else Amenbo's ([`carrier`]).
@@ -5224,6 +5224,11 @@ fn step_def(
         .into_iter()
         .map(|f| RunDefFile { id: f.id, name: f.name, path: f.path, optional: f.optional })
         .collect();
+    let mcp: Vec<RunDefMcp> = def
+        .mcp_of(step.id)
+        .into_iter()
+        .map(|m| RunDefMcp { id: m.id, name: m.name, command: m.command, args: m.args, tools: m.tools })
+        .collect();
     // The version of the built-in the placed action was written from (`AMB-D-1000`) — the one whose ways
     // out were just read, and so the one its code is to behave as.
     let builtin_version = match &step.builtin {
@@ -5263,6 +5268,7 @@ fn step_def(
         expected_minutes: Some(step.expected_minutes.unwrap_or(DEFAULT_EXPECTED_MINUTES)),
         clean_room: step.clean_room,
         files: serde_json::to_string(&files).map_err(Error::from)?,
+        mcp: serde_json::to_string(&mcp).map_err(Error::from)?,
         exits: serde_json::to_string(&exits).map_err(Error::from)?,
         ins: serde_json::to_string(&ins).map_err(Error::from)?,
         cfg: serde_json::to_string(&cfg).map_err(Error::from)?,
@@ -7975,6 +7981,53 @@ mod tests {
 
             expect(tx, Some(Some(40)));
             assert_eq!(expected_of(tx, second.id), Some(25), "the version is what the run reads from");
+        });
+    }
+
+    /// **A run reads the MCP servers a clean-room step is handed off the version the placement stands on**
+    /// (`AMB-D-1219`), so writing on in the action changes them for no run already going. A step handed
+    /// none reads as none, and its agent is then handed no MCP server.
+    #[test]
+    fn a_run_reads_the_mcp_servers_a_step_is_handed_off_the_version() {
+        with_tx(|tx| {
+            let (automation, action, placement) = launchable(tx);
+            let step = only_step(tx, &action);
+            automation::step_update(tx, step.id, None, None, None, None, None, None, None, None, None, None, None, Some(true))
+                .expect("into a clean room");
+            // Claude Code is the one provider a clean room is started on (`AMB-D-1226`).
+            automation::placement_step_set(tx, placement.id, step.id, "claude-code", None).expect("its agent");
+            let claude_code = vec!["claude-code".to_string()];
+            let stand_on_it = |tx: &WriteTx<'_>| {
+                let saved = automation::action_save(tx, action.id).expect("save the action");
+                automation::placement_version_set(tx, placement.id, saved.version).expect("stand on it");
+            };
+            let def_of = |tx: &WriteTx<'_>, run: i64| {
+                current_defs(tx.conn(), run)
+                    .expect("defs")
+                    .into_iter()
+                    .find(|d| d.placement_id == Some(placement.id))
+                    .expect("the placement's step")
+            };
+            let stop = |tx: &WriteTx<'_>, run: i64| {
+                crate::ops::automation_stop::stop(tx, run, crate::ops::automation_stop::Ending::Canceled)
+                    .expect("stop")
+            };
+
+            stand_on_it(tx);
+            let first = launch(tx, automation.id, &here(&claude_code)).expect("launch");
+            assert!(def_of(tx, first.id).read_mcp().is_empty(), "a step handed none");
+            stop(tx, first.id);
+
+            let args = vec!["--stdio".to_string()];
+            let tools = vec!["check".to_string()];
+            let lint = automation::step_mcp_add(tx, step.id, "lint", "lint-mcp", &args, &tools).expect("hand it a server");
+            stand_on_it(tx);
+            let second = launch(tx, automation.id, &here(&claude_code)).expect("launch");
+            let handed = vec![RunDefMcp { id: lint.id, name: "lint".into(), command: "lint-mcp".into(), args, tools }];
+            assert_eq!(def_of(tx, second.id).read_mcp(), handed);
+
+            automation::step_mcp_update(tx, lint.id, None, Some("other-mcp"), None, Some(&[][..])).expect("rewrite it");
+            assert_eq!(def_of(tx, second.id).read_mcp(), handed, "the version is what the run reads from");
         });
     }
 

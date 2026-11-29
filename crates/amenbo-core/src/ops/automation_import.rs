@@ -232,6 +232,9 @@ fn action_in(tx: &WriteTx<'_>, project_id: i64, file: &ActionFile) -> Result<Wri
         for read in &step.files {
             automation::step_file_add(tx, written.id, &read.name, &read.path, read.optional)?;
         }
+        for server in &step.mcp {
+            automation::step_mcp_add(tx, written.id, &server.name, &server.command, &server.args, &server.tools)?;
+        }
         inputs(tx, AutomationPortOwner::Step, written.id, &step.inputs)?;
         exits(tx, AutomationOwner::Step, written.id, &step.exits)?;
         steps.push(written.id);
@@ -386,6 +389,10 @@ mod tests {
         let reads = action.entry_step_id.expect("an entry step");
         automation::step_file_add(tx, reads, "仕様", "docs/spec.md", false).expect("a file to read");
         automation::step_file_add(tx, reads, "メモ", "notes.txt", true).expect("an optional file to read");
+        automation::step_update(tx, reads, None, None, None, None, None, None, None, None, None, None, None, Some(true))
+            .expect("into a clean room");
+        automation::step_mcp_add(tx, reads, "lint", "lint-mcp", &["--stdio".to_string()], &["check".to_string()])
+            .expect("an MCP server");
         automation::action_version_add(tx, action.id).expect("save the action");
 
         let first = automation::placement_add(tx, automation.id, action.id).expect("place it");
@@ -467,6 +474,16 @@ mod tests {
                 .map(|f| (f.name.as_str(), f.path.as_str(), f.optional))
                 .collect();
             assert_eq!(reads, [("仕様", "docs/spec.md", false), ("メモ", "notes.txt", true)], "the files to read go out");
+            let servers: Vec<(&str, &str, Vec<String>, Vec<String>)> = file.actions[0].steps[0]
+                .mcp
+                .iter()
+                .map(|m| (m.name.as_str(), m.command.as_str(), m.args.clone(), m.tools.clone()))
+                .collect();
+            assert_eq!(
+                servers,
+                [("lint", "lint-mcp", vec!["--stdio".to_string()], vec!["check".to_string()])],
+                "the MCP servers go out"
+            );
             let text = serde_json::to_string(&file).expect("serialize");
 
             let into = mk_project(tx, "別のPJ");

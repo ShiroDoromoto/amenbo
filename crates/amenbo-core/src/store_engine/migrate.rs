@@ -1733,7 +1733,65 @@ pub const STEPS: &[Step] = &[
         // file put down. No task is touched.
         apply: Apply::Custom(let_a_step_keep_what_was_placed),
     },
+    Step {
+        to: 158,
+        name: "add automation_run_step.room, where a clean-room step's room is",
+        // **'' on every step already there.** No step was run in a clean room before, so none had a
+        // room made for it. No task is touched.
+        apply: Apply::Custom(let_a_step_keep_its_room),
+    },
+    Step {
+        to: 159,
+        name: "add automation_step_mcp, the MCP servers a clean-room step is handed, and automation_action_version.mcp",
+        // **Seeded with nothing.** No step was handed an MCP server before, so every step has none, and
+        // every version already saved holds `[]`. A run reads these off the saved version it points at
+        // (`AMB-D-1219`), so the run's old copies are not given them. No task is touched.
+        apply: Apply::Custom(hand_a_step_mcp_servers),
+    },
 ];
+
+/// v159: `automation_step_mcp`, the MCP servers a clean-room step is handed, and
+/// `automation_action_version.mcp`, the same rows as each saved version holds them. No step has a
+/// server, and every version already saved holds `[]`.
+///
+/// **Appended only where missing**, v68's guard and for v53's reason. `automation_run_def` is not given
+/// it: nothing writes or reads that table's rows any more (`AMB-D-1219`).
+fn hand_a_step_mcp_servers(ctx: &Ctx<'_>) -> Result<()> {
+    let tx = ctx.tx;
+    tx.execute_batch(AUTOMATION_STEP_MCP_TABLE)?;
+    if !column_names(tx, "automation_action_version")?.iter().any(|c| c == "mcp") {
+        tx.execute_batch("ALTER TABLE automation_action_version ADD COLUMN mcp TEXT NOT NULL DEFAULT '';")?;
+    }
+    tx.execute_batch("UPDATE automation_action_version SET mcp = '[]' WHERE mcp = '';")?;
+    Ok(())
+}
+
+/// The table v159 lays down — frozen text, like every step's.
+const AUTOMATION_STEP_MCP_TABLE: &str = r"
+CREATE TABLE IF NOT EXISTS automation_step_mcp (
+    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+    step_id BIGINT NOT NULL DEFAULT 0,
+    name TEXT NOT NULL DEFAULT '',
+    command TEXT NOT NULL DEFAULT '',
+    args TEXT NOT NULL DEFAULT '',
+    tools TEXT NOT NULL DEFAULT '',
+    order_key TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT '' CHECK(created_at = '' OR created_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z'),
+    updated_at TEXT NOT NULL DEFAULT '' CHECK(updated_at = '' OR updated_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z')
+);
+";
+
+/// v158: `automation_run_step.room`, where a clean-room step's room is. Every execution already there
+/// holds `''`.
+///
+/// **Only where it is not there yet.** A store whose table was created in the live shape already has it.
+fn let_a_step_keep_its_room(ctx: &Ctx<'_>) -> Result<()> {
+    let tx = ctx.tx;
+    if !column_names(tx, "automation_run_step")?.iter().any(|c| c == "room") {
+        tx.execute_batch("ALTER TABLE automation_run_step ADD COLUMN room TEXT NOT NULL DEFAULT '';")?;
+    }
+    Ok(())
+}
 
 /// v157: `automation_run_step.placed`, the files a clean-room step was handed in its room. Every
 /// execution already there holds `''`.
@@ -17520,6 +17578,74 @@ mod tests {
             .execute("UPDATE automation_run_step SET placed = '[{\"name\":\"仕様\",\"placed_as\":\"k7f2q9.md\"}]' WHERE id = 1", [])
             .unwrap();
         assert!(placed(&engine).contains("k7f2q9.md"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// v158: a step written before it had no room, and a step can keep where its room is.
+    #[test]
+    fn a_step_written_before_v158_had_no_room() {
+        let dir = scratch("run-step-room");
+        let engine = store_at(&dir, 157);
+        engine
+            .conn()
+            .execute_batch(
+                "INSERT INTO project (id, name) VALUES (1, 'A');
+                 INSERT INTO automation (id, project_id, name) VALUES (1, 1, 'work');
+                 INSERT INTO automation_run (id, automation_id, project_id, status) VALUES (1, 1, 1, 'running');
+                 INSERT INTO automation_run_step (id, run_id, seq, status) VALUES (1, 1, 1, 'running');",
+            )
+            .unwrap();
+
+        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+
+        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        let room = |engine: &StoreEngine| -> String {
+            engine.conn().query_row("SELECT room FROM automation_run_step WHERE id = 1", [], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(room(&engine), "", "a step from before had no room");
+        engine
+            .conn()
+            .execute("UPDATE automation_run_step SET room = '/tmp/amenbo-room-0123456789abcdef' WHERE id = 1", [])
+            .unwrap();
+        assert!(room(&engine).ends_with("amenbo-room-0123456789abcdef"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// v159: a step written before it is handed no MCP server, a version saved before it holds `[]`, and
+    /// a run's old copies are not given any of it.
+    #[test]
+    fn a_step_written_before_v159_is_handed_no_mcp_server() {
+        let dir = scratch("step-mcp");
+        let engine = store_at(&dir, 158);
+        engine
+            .conn()
+            .execute_batch(
+                "INSERT INTO project (id, name) VALUES (1, 'A');
+                 INSERT INTO automation_action (id, project_id, name) VALUES (1, 1, 'work');
+                 INSERT INTO automation_action_step (id, action_id, name, clean_room) VALUES (1, 1, 'check', 1);
+                 INSERT INTO automation_action_version
+                     (id, action_id, version, steps, exits, ports, cfgs, edges, wires, files)
+                     VALUES (1, 1, 1, '[]', '[]', '[]', '[]', '[]', '[]', '[]');",
+            )
+            .unwrap();
+
+        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+
+        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        let count = |sql: &str| -> i64 { engine.conn().query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(count("SELECT COUNT(*) FROM automation_step_mcp"), 0, "no step was handed a server");
+        let mcp: String =
+            engine.conn().query_row("SELECT mcp FROM automation_action_version WHERE id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(mcp, "[]", "a version saved before holds none");
+        engine
+            .conn()
+            .execute_batch(
+                "INSERT INTO automation_step_mcp (id, step_id, name, command, args, tools)
+                     VALUES (1, 1, 'lint', 'lint-mcp', '[]', '[\"check\"]');",
+            )
+            .unwrap();
+        let on_copies = count("SELECT COUNT(*) FROM pragma_table_info('automation_run_def') WHERE name = 'mcp'");
+        assert_eq!(on_copies, 0, "nothing reads a run's old copies");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

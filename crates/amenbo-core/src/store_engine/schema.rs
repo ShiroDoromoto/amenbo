@@ -1457,6 +1457,23 @@ datasets! {
         order_key: col(ORDER_KEY),
     }
 
+    // **An MCP server a clean-room step is handed**, one server to a row: the name the agent's tools are
+    // named under, unique within the step, the program it is started as over stdio and that program's
+    // arguments, and the tools the agent is let use. `args` and `tools` are JSON arrays of strings, `[]`
+    // where there are none; no tools written lets the agent use every tool the server has. Only a step
+    // with `clean_room` declares one.
+    //
+    // `step_id` is a plain key, as `automation_step_file.step_id` is: deleting a step sweeps these by
+    // hand, and a saved version keeps each row under its own id (`automation_action_version.mcp`).
+    automation_step_mcp {
+        step_id: col(KEY_REF),
+        name: col(REQ),
+        command: col(REQ),
+        args: col(REQ),
+        tools: col(REQ),
+        order_key: col(ORDER_KEY),
+    }
+
     // **What happens after a way out is taken.** The edge carries no condition of its own: the exit
     // *is* the condition.
     //
@@ -1545,6 +1562,9 @@ datasets! {
         // The files each step is handed to read (`automation_step_file`), held as the columns above hold
         // their rows. A version saved before steps were handed files holds `[]`.
         files: col(REQ),
+        // The MCP servers each clean-room step is handed (`automation_step_mcp`), held the same way. A
+        // version saved before steps were handed servers holds `[]`.
+        mcp: col(REQ),
     } => "UNIQUE (action_id, version)"
 
     // **One saved version of an automation** — its picture at the moment it was saved, copied whole and
@@ -1851,6 +1871,9 @@ datasets! {
     // down as, and where it came from — the input's port, or the file to read's path, the attachment
     // that keeps what it held, and whether it was put down empty for want of one. '' on every other
     // step, and on one whose files were not put down.
+    //
+    // `room` is where a clean-room step's room is (`AMB-D-1226`): the folder chosen for it as it was
+    // opened, outside every git repository, and removed once the step is closed. '' on every other step.
     automation_run_step {
         run_id: fk("automation_run", "RESTRICT"),
         run_task_id: fk_opt("automation_run_task", "RESTRICT"),
@@ -1867,6 +1890,7 @@ datasets! {
         placement_id: col(KEY_REF_OPT),
         step_id: col(KEY_REF_OPT),
         placed: col(REQ),
+        room: col(REQ),
     }
 
     // **One value that went in or came out of a step execution**, under the port it went through —

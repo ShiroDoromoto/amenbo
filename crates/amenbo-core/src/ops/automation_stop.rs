@@ -277,6 +277,11 @@ pub fn left_open(tx: &WriteTx<'_>, stretch: Option<&AutomationRunTask>) -> Resul
 ///
 /// A crash is the step falling over, so it is `failed`; every other ending cut the step off from
 /// outside, so it is `stopped`. It keeps no way out: it never left through one.
+///
+/// **A clean-room step's room goes with it** (`AMB-D-1226`), once the operation commits
+/// ([`WriteTx::let_room_go`]): stopped, canceled, failed or fallen over with the app, nothing it was
+/// handed is left on disk. The program in it is ended by whoever started it, and the room is not left
+/// for it to clear.
 fn close_step(tx: &WriteTx<'_>, run_id: i64, ending: Ending, now: Timestamp) -> Result<()> {
     let Some(before) = read::automation_run_steps_of(tx.conn(), run_id)?.pop() else {
         return Ok(());
@@ -295,7 +300,9 @@ fn close_step(tx: &WriteTx<'_>, run_id: i64, ending: Ending, now: Timestamp) -> 
         tx,
         record::automation_run_step(&before),
         record::automation_run_step(&closed),
-    )
+    )?;
+    tx.let_room_go(&closed.room);
+    Ok(())
 }
 
 /// Close the stretch the run was in — at the run's end, and at the end of a round

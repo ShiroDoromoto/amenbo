@@ -63,9 +63,11 @@ pub struct Opening {
     /// and each file the step is handed to read, with the random name it is put down as. `None` on a
     /// step not run in a clean room.
     ///
-    /// Nothing is put down here: the room is made outside this transaction, the files are put down in
-    /// it ([`super::automation_room::Room::place`]), and what came of that is written down
-    /// ([`super::automation_report::room_placed`]).
+    /// Nothing is put down here: the room is made outside this transaction at the path chosen for it
+    /// and kept on the execution ([`AutomationRunStep::room`], [`crate::tmpdir::make_room`]), the files
+    /// are put down in it ([`super::automation_room::Room::place`]), and what came of that is written
+    /// down ([`super::automation_report::room_placed`]). The room is removed once the step is closed,
+    /// whichever way it ends.
     pub room: Option<super::automation_room::Room>,
     /// **The names [`Opening::text`] gives the files of a clean-room step's room** — what it reads, the
     /// file it names its way out in, and the file each output is written to — so what it wrote is read
@@ -882,6 +884,10 @@ fn new_execution(
         placement_id: def.placement_id,
         step_id: def.step_id,
         placed: String::new(),
+        room: match def.clean_room {
+            true => crate::tmpdir::room_path()?.to_string_lossy().into_owned(),
+            false => String::new(),
+        },
         created_at: now,
         updated_at: now,
     };
@@ -3166,10 +3172,9 @@ mod tests {
         });
     }
 
-    /// The working folder with `docs/spec.md` in it, the room beside it, and a blob store.
+    /// The working folder with `docs/spec.md` in it, and a blob store.
     fn a_room_on_disk(tag: &str, spec: bool) -> (std::path::PathBuf, crate::blob::BlobStore) {
         let dir = amenbo_scratch::scratch(&format!("clean-room-{tag}"));
-        std::fs::create_dir_all(dir.join("room")).expect("room");
         std::fs::create_dir_all(dir.join("work").join("docs")).expect("work");
         if spec {
             std::fs::write(dir.join("work").join("docs").join("spec.md"), "仕様です").expect("spec");
@@ -3178,7 +3183,8 @@ mod tests {
         (dir, blobs)
     }
 
-    /// Put the room's files down, and write down what came of it, as the store does.
+    /// Make the step's room where it was chosen, put its files down in it, and write down what came of
+    /// it, as the store does.
     fn placed(
         tx: &WriteTx<'_>,
         opening: &Opening,
@@ -3186,7 +3192,9 @@ mod tests {
         blobs: &crate::blob::BlobStore,
     ) -> Option<crate::ops::automation_report::Next> {
         let room = opening.room.as_ref().expect("a clean-room step has a room");
-        let placing = room.place(&dir.join("room"), Some(dir.join("work").as_path()), blobs).expect("put down");
+        let at = std::path::Path::new(&opening.run_step.room);
+        crate::tmpdir::make_room(at).expect("the room is made");
+        let placing = room.place(at, Some(dir.join("work").as_path()), blobs).expect("put down");
         let kept: Vec<_> = placing
             .placed
             .iter()
@@ -3237,6 +3245,7 @@ mod tests {
                 (Some("memo.md"), None, true),
                 "the one it may go without was put down empty"
             );
+            crate::tmpdir::clear_room(std::path::Path::new(&after.room));
             std::fs::remove_dir_all(&dir).ok();
         });
     }
@@ -3258,9 +3267,86 @@ mod tests {
             assert!(ended.report.contains("\"仕様\" (docs/spec.md"), "{}", ended.report);
             assert!(!ended.report.contains("メモ"), "the one it may go without is not missed: {}", ended.report);
             assert!(ended.placed_files().is_empty(), "nothing was put down");
-            assert_eq!(std::fs::read_dir(dir.join("room")).expect("room").count(), 0);
+            let room = std::path::PathBuf::from(&ended.room);
+            assert_eq!(std::fs::read_dir(&room).expect("room").count(), 0);
+            assert_eq!(tx.queued_rooms(), std::slice::from_ref(&room), "the room goes with the step");
+            crate::tmpdir::clear_room(&room);
             std::fs::remove_dir_all(&dir).ok();
         });
+    }
+
+    /// **A clean-room step is given a room of its own** as it is opened: a random name under the
+    /// temporary folder, outside git and beside a script's folder, kept on its execution. A step not run
+    /// in one is given none.
+    #[test]
+    fn a_clean_room_step_is_given_a_room_of_its_own() {
+        with_tx(|tx| {
+            let (p, run) = a_clean_room_step(tx);
+            let first = read::automation_run_steps_of(tx.conn(), run.id).expect("steps").remove(0);
+            assert_eq!(first.room, "", "a step not run in a clean room has no room");
+            let opening = ready(open(tx, run.id, def_of(tx, &run, &p.second).key(), None).expect("open"));
+
+            let room = std::path::Path::new(&opening.run_step.room);
+            let name = room.file_name().and_then(|n| n.to_str()).expect("a name");
+            assert!(name.starts_with(crate::tmpdir::ROOM_PREFIX), "{name}");
+            assert!(!room.exists(), "only its place is chosen while the store is written");
+            let kept = read::automation_run_step(tx.conn(), opening.run_step.id).expect("read").expect("row");
+            assert_eq!(kept.room, opening.run_step.room, "kept on the execution");
+            let up = std::fs::canonicalize(room.parent().expect("a parent")).expect("the temporary folder");
+            assert!(!up.ancestors().any(|a| a.join(".git").exists()), "outside git: {}", up.display());
+            assert!(tx.queued_rooms().is_empty(), "nothing goes while the step is under way");
+        });
+    }
+
+    /// A clean-room step opened and its files put down in its room, which is answered with it.
+    fn in_its_room(tx: &WriteTx<'_>, tag: &str) -> (AutomationRun, Opening, std::path::PathBuf) {
+        let (p, run) = a_clean_room_step(tx);
+        let opening = ready(open(tx, run.id, def_of(tx, &run, &p.second).key(), None).expect("open"));
+        let (dir, blobs) = a_room_on_disk(tag, true);
+        assert!(placed(tx, &opening, &dir, &blobs).is_none(), "the step goes on");
+        std::fs::remove_dir_all(&dir).ok();
+        let room = std::path::PathBuf::from(&opening.run_step.room);
+        assert_eq!(std::fs::read_dir(&room).expect("room").count(), 3, "its files are down");
+        (run, opening, room)
+    }
+
+    /// **The room goes however the step ends** (`AMB-D-1226`): by its way out, stopped or canceled
+    /// with its run, failed with its run, fallen over on its own, or caught by the sweep after the app
+    /// went down. Each lets it go to be removed once the operation commits.
+    #[test]
+    fn a_clean_room_step_lets_its_room_go_however_it_ends() {
+        use crate::ops::automation_stop::{self as stop, Ending};
+        type Close = fn(&WriteTx<'_>, &AutomationRun, &Opening);
+        let cases: [(&str, Close); 5] = [
+            ("left by its way out", |tx: &WriteTx<'_>, _: &AutomationRun, o: &Opening| {
+                crate::ops::automation_report::done(tx, o.run_step.id, None, "Fixed it.").expect("done");
+            }),
+            ("force-canceled", |tx: &WriteTx<'_>, run: &AutomationRun, _: &Opening| {
+                stop::stop(tx, run.id, Ending::Canceled).expect("stop");
+            }),
+            ("failed with nowhere left to go", |tx: &WriteTx<'_>, run: &AutomationRun, _: &Opening| {
+                stop::stop(tx, run.id, Ending::Failed(crate::model::AutomationStoppedReason::NoWayOn)).expect("fail");
+            }),
+            ("its program ended on its own", |tx: &WriteTx<'_>, _: &AutomationRun, o: &Opening| {
+                stop::step_ended(tx, o.run_step.id).expect("ended").expect("the run failed");
+            }),
+            ("caught by the sweep", |tx: &WriteTx<'_>, _: &AutomationRun, _: &Opening| {
+                assert_eq!(stop::sweep(tx).expect("sweep").len(), 1);
+            }),
+        ];
+        for (case, close) in cases {
+            with_tx(|tx| {
+                let (run, opening, room) = in_its_room(tx, "ends");
+                assert!(tx.queued_rooms().is_empty(), "{case}: nothing goes while it is under way");
+
+                close(tx, &run, &opening);
+
+                let after = read::automation_run_step(tx.conn(), opening.run_step.id).expect("read").expect("row");
+                assert_ne!(after.status, AutomationRunStepStatus::Running, "{case}");
+                assert_eq!(tx.queued_rooms(), std::slice::from_ref(&room), "{case}: the room goes with the step");
+                crate::tmpdir::clear_room(&room);
+            });
+        }
     }
 
     fn port(id: i64, name: &str, kind: AutomationPortKind, required: bool) -> RunDefPort {

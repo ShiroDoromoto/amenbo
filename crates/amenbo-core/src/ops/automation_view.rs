@@ -27,7 +27,7 @@ use crate::model::{
     Automation, AutomationAction, AutomationCfg, AutomationCfgOwner, AutomationEdge, AutomationExit,
     AutomationOwner, AutomationPictureOwner, AutomationPlacement, AutomationPlacementStep,
     AutomationPort,
-    AutomationPortDirection, AutomationPortOwner, AutomationRole, AutomationStep, AutomationStepFile, AutomationWire,
+    AutomationPortDirection, AutomationPortOwner, AutomationRole, AutomationStep, AutomationStepFile, AutomationStepMcp, AutomationWire,
 };
 use crate::ops::automation::{saved_roles, ActionDef};
 use crate::store_engine::read;
@@ -212,14 +212,15 @@ pub struct PlacedAt {
     pub version: Option<i64>,
 }
 
-/// **One step inside an action**: the prompt it runs on, the ways out it ends on, what it takes in, and
-/// the files it is handed to read.
+/// **One step inside an action**: the prompt it runs on, the ways out it ends on, what it takes in, the
+/// files it is handed to read, and the MCP servers a clean-room step is handed.
 #[derive(Clone, Debug, Serialize)]
 pub struct StepView {
     pub step: AutomationStep,
     pub exits: Vec<ExitView>,
     pub inputs: Vec<AutomationPort>,
     pub files: Vec<AutomationStepFile>,
+    pub mcp: Vec<AutomationStepMcp>,
 }
 
 impl AutomationView {
@@ -547,6 +548,7 @@ pub fn action_saved_detail(conn: &Connection, id: i64) -> Result<Option<ActionVi
         exits: rows(&version.exits)?,
         ports: rows(&version.ports)?,
         files: rows(&version.files)?,
+        mcp: rows(&version.mcp)?,
     };
     let steps = rows::<AutomationStep>(&version.steps)?
         .into_iter()
@@ -554,6 +556,7 @@ pub fn action_saved_detail(conn: &Connection, id: i64) -> Result<Option<ActionVi
             exits: saved.exits(AutomationOwner::Step, step.id),
             inputs: saved.ports(AutomationPortOwner::Step, step.id, AutomationPortDirection::In),
             files: saved.files(step.id),
+            mcp: saved.mcp(step.id),
             step,
         })
         .collect();
@@ -575,17 +578,22 @@ pub fn action_saved_detail(conn: &Connection, id: i64) -> Result<Option<ActionVi
     }))
 }
 
-/// The ways out, the ports and the files to read a saved version of an action holds, read back by
-/// their owner.
+/// The ways out, the ports, the files to read and the MCP servers a saved version of an action holds,
+/// read back by their owner.
 struct SavedRows {
     exits: Vec<AutomationExit>,
     ports: Vec<AutomationPort>,
     files: Vec<AutomationStepFile>,
+    mcp: Vec<AutomationStepMcp>,
 }
 
 impl SavedRows {
     fn files(&self, step_id: i64) -> Vec<AutomationStepFile> {
         self.files.iter().filter(|f| f.step_id == step_id).cloned().collect()
+    }
+
+    fn mcp(&self, step_id: i64) -> Vec<AutomationStepMcp> {
+        self.mcp.iter().filter(|m| m.step_id == step_id).cloned().collect()
     }
 
     fn exits(&self, owner_kind: AutomationOwner, owner_id: i64) -> Vec<ExitView> {
@@ -691,7 +699,8 @@ fn step_view(conn: &Connection, step: AutomationStep) -> Result<StepView> {
     let exits = exit_views(conn, AutomationOwner::Step, step.id)?;
     let inputs = ports_of(conn, AutomationPortOwner::Step, step.id, AutomationPortDirection::In)?;
     let files = read::automation_step_files_of(conn, step.id)?;
-    Ok(StepView { step, exits, inputs, files })
+    let mcp = read::automation_step_mcps_of(conn, step.id)?;
+    Ok(StepView { step, exits, inputs, files, mcp })
 }
 
 /// The ways out one owner declares, each with what leaving through it hands on.

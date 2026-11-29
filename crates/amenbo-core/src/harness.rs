@@ -307,6 +307,12 @@ pub struct Launch {
     /// a clean room on a provider whose row says `None` is refused before the run starts
     /// ([`crate::ops::automation_run::Unmet::CleanRoomUnsupported`]).
     pub clean_room: Option<CleanRoom>,
+    /// How this provider is handed the MCP servers a clean-room step declares, or `None` where Amenbo
+    /// has no way to hand it one ([`McpFlags`], [`mcp_args`]).
+    ///
+    /// A column for the reason the flags above are one (`AMB-D-791`): what differs between providers is
+    /// how the flags are spelled, and what a row cannot become is a branch in the code that starts it.
+    pub mcp: Option<McpFlags>,
     /// Whether this row has been watched starting the provider on a real machine (`AMB-T-3819`).
     ///
     /// Every row is written from the product's own documentation, and that is not the same as having
@@ -346,6 +352,68 @@ pub fn clean_room_line(launch: &Launch, model: Option<&str>) -> Option<Vec<Strin
         args.push(model.to_string());
     }
     Some(args)
+/// **How a provider is handed MCP servers** for a step run in a clean room (`AMB-D-1225`): the flag a
+/// file of servers goes behind, and the flag the tools the agent is let use go behind.
+///
+/// Each flag takes the one argument after it. On Claude Code both may take more than one, so whoever
+/// writes the rest of the line puts a flag after them, never a bare argument.
+pub struct McpFlags {
+    /// The flag the path of a `{"mcpServers": …}` file goes behind ([`mcp_config`]).
+    pub config: &'static str,
+    /// The flag the tools the agent is let use go behind, as one argument, comma-separated
+    /// ([`mcp_allowed_tools`]).
+    pub allowed_tools: &'static str,
+}
+
+/// **The file a provider reads its MCP servers from**, for the servers a clean-room step is handed —
+/// `{"mcpServers": {"<name>": {"type": "stdio", "command": …, "args": […]}}}`.
+///
+/// Only the servers declared on the step are written here, and nothing else: no server of the person's
+/// own settings and not Amenbo's own (`AMB-D-1225`). The file is for the provider and not for the agent:
+/// whoever writes it puts it outside the room the agent works in.
+pub fn mcp_config(servers: &[crate::model::RunDefMcp]) -> String {
+    let mut by_name = serde_json::Map::new();
+    for server in servers {
+        by_name.insert(
+            server.name.clone(),
+            serde_json::json!({ "type": "stdio", "command": server.command, "args": server.args }),
+        );
+    }
+    serde_json::json!({ "mcpServers": by_name }).to_string()
+}
+
+/// **The tools the agent is let use**, as the provider names them: `mcp__<server>__<tool>` for each tool
+/// a server lists, and `mcp__<server>` — every tool it has — for a server that lists none.
+pub fn mcp_allowed_tools(servers: &[crate::model::RunDefMcp]) -> Vec<String> {
+    let mut out = Vec::new();
+    for server in servers {
+        if server.tools.is_empty() {
+            out.push(format!("mcp__{}", server.name));
+        }
+        for tool in &server.tools {
+            out.push(format!("mcp__{}__{tool}", server.name));
+        }
+    }
+    out
+}
+
+/// **What `launch` is started with to hand it `servers`**, the file [`mcp_config`] wrote standing at
+/// `config`: the config flag and the file, then the allowed-tools flag and the tools, comma-separated.
+///
+/// **A step handed no server is started with neither flag**, and its agent is handed no MCP server at
+/// all: what keeps out every server it might otherwise read is the clean room's own line, not this. `None`
+/// is a provider with no [`Launch::mcp`] asked to take a server, which has no line to give.
+pub fn mcp_args(launch: &Launch, servers: &[crate::model::RunDefMcp], config: &Path) -> Option<Vec<String>> {
+    if servers.is_empty() {
+        return Some(Vec::new());
+    }
+    let flags = launch.mcp.as_ref()?;
+    Some(vec![
+        flags.config.to_string(),
+        config.to_string_lossy().into_owned(),
+        flags.allowed_tools.to_string(),
+        mcp_allowed_tools(servers).join(","),
+    ])
 }
 
 /// What a running pane is asked to change model with — the provider's own slash command, typed into
@@ -636,9 +704,10 @@ pub static LAUNCHES: &[Launch] = &[
         // `-p` runs once and exits, and takes its prompt on standard input when none is on the line.
         // Its stream-json output is refused under `-p` without `--verbose`. `--restricted` takes off the
         // tools that run commands and the user's, project's and local settings, and keeps the file tools
-        // inside the working folder; `--strict-mcp-config` with no `--mcp-config` starts no MCP server
-        // at all; `--tools` names the file tools the room is worked with. Nobody is there to answer a
-        // permission prompt, so none is asked (`AMB-T-17880`, `AMB-T-17892`).
+        // inside the working folder; `--strict-mcp-config` starts no MCP server but those named in a
+        // `--mcp-config` on the same line (`mcp_args`), and none at all without one; `--tools` names
+        // the file tools the room is worked with. Nobody is there to answer a permission prompt, so
+        // none is asked (`AMB-T-17880`, `AMB-T-17892`).
         clean_room: Some(CleanRoom {
             args: &[
                 "-p",
@@ -656,6 +725,8 @@ pub static LAUNCHES: &[Launch] = &[
                 "--no-session-persistence",
             ],
         }),
+        // `--strict-mcp-config` on a clean room's line keeps out every server not in this file.
+        mcp: Some(McpFlags { config: "--mcp-config", allowed_tools: "--allowedTools" }),
         confirmed: true,
     },
     Launch {
@@ -699,6 +770,7 @@ pub static LAUNCHES: &[Launch] = &[
         // is resuming with Y" (`AMB-T-4694`).
         model_on_the_way_back: true,
         clean_room: None,
+        mcp: None,
         confirmed: true,
     },
     Launch {
@@ -733,6 +805,7 @@ pub static LAUNCHES: &[Launch] = &[
         // asked can reach only `auto` (`AMB-T-4694`).
         model_on_the_way_back: false,
         clean_room: None,
+        mcp: None,
         confirmed: true,
     },
     Launch {
@@ -778,6 +851,7 @@ pub static LAUNCHES: &[Launch] = &[
         // `crate::frames::SavedPane::model`).
         model_on_the_way_back: true,
         clean_room: None,
+        mcp: None,
         confirmed: true,
     },
     Launch {
@@ -822,6 +896,7 @@ pub static LAUNCHES: &[Launch] = &[
         // written into that database — the same shape as Claude Code's (`AMB-T-4694`).
         model_on_the_way_back: false,
         clean_room: None,
+        mcp: None,
         confirmed: true,
     },
     Launch {
@@ -858,6 +933,7 @@ pub static LAUNCHES: &[Launch] = &[
         // for a resumed one. A name on this line overrides it (`AMB-T-4694`).
         model_on_the_way_back: false,
         clean_room: None,
+        mcp: None,
         confirmed: true,
     },
 ];
@@ -2346,5 +2422,101 @@ mod tests {
         for harness in offered(&notice) {
             assert!(find(harness.id).is_some(), "{} is offered and not listed", harness.id);
         }
+    }
+
+    fn server(id: i64, name: &str, command: &str, args: &[&str], tools: &[&str]) -> crate::model::RunDefMcp {
+        crate::model::RunDefMcp {
+            id,
+            name: name.into(),
+            command: command.into(),
+            args: args.iter().map(|a| (*a).to_string()).collect(),
+            tools: tools.iter().map(|t| (*t).to_string()).collect(),
+        }
+    }
+
+    /// **The servers a step declares are the only ones in the file, and the tools it lists are the only
+    /// ones let through** — a server that lists none lets every tool of its own through.
+    #[test]
+    fn the_mcp_file_and_the_tools_let_through_are_what_the_step_declares() {
+        let servers = [server(1, "lint", "lint-mcp", &["--stdio"], &["check", "fix"]), server(2, "words", "/opt/words", &[], &[])];
+        let config: serde_json::Value = serde_json::from_str(&mcp_config(&servers)).expect("JSON");
+        assert_eq!(
+            config,
+            serde_json::json!({ "mcpServers": {
+                "lint": { "type": "stdio", "command": "lint-mcp", "args": ["--stdio"] },
+                "words": { "type": "stdio", "command": "/opt/words", "args": [] },
+            } })
+        );
+        assert_eq!(mcp_allowed_tools(&servers), ["mcp__lint__check", "mcp__lint__fix", "mcp__words"]);
+        assert_eq!(mcp_config(&[]), r#"{"mcpServers":{}}"#);
+    }
+
+    /// **A step handed no server is started with neither flag**, on every row, and a row with no way to
+    /// hand one has no line to give a step that is.
+    #[test]
+    fn a_step_handed_no_mcp_server_is_started_with_neither_flag() {
+        let config = Path::new("/tmp/mcp.json");
+        for launch in LAUNCHES {
+            assert_eq!(mcp_args(launch, &[], config), Some(Vec::new()), "{}", launch.id);
+        }
+        let servers = [server(1, "lint", "lint-mcp", &[], &[])];
+        for launch in LAUNCHES.iter().filter(|l| l.mcp.is_none()) {
+            assert_eq!(mcp_args(launch, &servers, config), None, "{}", launch.id);
+        }
+        let claude = find_launch("claude-code").expect("claude-code");
+        assert_eq!(
+            mcp_args(claude, &servers, config).expect("Claude Code takes servers"),
+            ["--mcp-config", "/tmp/mcp.json", "--allowedTools", "mcp__lint"]
+        );
+    }
+
+    /// **What a stand-in for Claude Code is started with is the declaration** (`AMB-D-1169`): the program
+    /// records the arguments it was given and the file behind `--mcp-config`, and both are matched with
+    /// what the step declares. A step handed none passes it nothing, so it reads no file.
+    #[cfg(unix)]
+    #[test]
+    fn a_stand_in_for_claude_code_is_handed_the_declared_mcp_servers() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = amenbo_scratch::scratch("harness-mcp-stand-in");
+        let fake = dir.join("claude");
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\n\
+             out=\"$(dirname \"$0\")\"\n\
+             : > \"$out/args.txt\"\n\
+             for a in \"$@\"; do printf '%s\\n' \"$a\" >> \"$out/args.txt\"; done\n\
+             while [ $# -gt 0 ]; do\n\
+               if [ \"$1\" = --mcp-config ]; then cat \"$2\" > \"$out/config.json\"; fi\n\
+               shift\n\
+             done\n",
+        )
+        .expect("write the stand-in");
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("executable");
+        let claude = find_launch("claude-code").expect("claude-code");
+        let run = |args: &[String]| {
+            let status = std::process::Command::new(&fake).args(args).status().expect("start the stand-in");
+            assert!(status.success());
+            let recorded = std::fs::read_to_string(dir.join("args.txt")).expect("what it was given");
+            recorded.lines().map(str::to_string).collect::<Vec<_>>()
+        };
+
+        let servers = [server(1, "lint", "lint-mcp", &["--stdio", "a b"], &["check"]), server(2, "words", "words-mcp", &[], &[])];
+        let config = dir.join("outside-the-room").join("mcp.json");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::write(&config, mcp_config(&servers)).expect("write the file");
+        let args = mcp_args(claude, &servers, &config).expect("Claude Code takes servers");
+        assert_eq!(run(&args), args, "every argument reaches it whole");
+        let read: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("config.json")).expect("the file it read")).unwrap();
+        let names: Vec<&String> = read["mcpServers"].as_object().expect("servers").keys().collect();
+        assert_eq!(names, ["lint", "words"], "the declared servers, and no other");
+        assert_eq!(read["mcpServers"]["lint"]["args"], serde_json::json!(["--stdio", "a b"]));
+        assert_eq!(args[3], "mcp__lint__check,mcp__words");
+
+        std::fs::remove_file(dir.join("config.json")).unwrap();
+        let none = mcp_args(claude, &[], &config).expect("no servers");
+        assert!(run(&none).is_empty(), "neither flag");
+        assert!(!dir.join("config.json").exists(), "no file is read");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

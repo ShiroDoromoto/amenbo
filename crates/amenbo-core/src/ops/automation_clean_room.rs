@@ -2,10 +2,11 @@
 //! the line its provider's row spells ([`crate::harness::Launch::clean_room`]), with what it is told
 //! written to its standard input.
 //!
-//! It comes in three parts, so the app can put the step's files down in the room and tell the step's
-//! card it is under way between them:
+//! It comes in two parts, so the app can tell the step's card it is under way between them. The room is
+//! not made here: its path is chosen as the step is opened and kept on the execution
+//! ([`crate::model::AutomationRunStep::room`]), the caller makes it ([`crate::tmpdir::make_room`]) and
+//! puts the step's files down in it, and it is removed once the step is closed.
 //!
-//! - [`make_room`] — makes the room's folder. Every room is made here.
 //! - [`start`] — starts the agent in the room and hands it its prompt.
 //! - [`Started::wait`] — waits for it to end, and stops it with every process it started as soon as its
 //!   caller says so ([`super::automation_script::wait_until`]).
@@ -21,7 +22,7 @@
 
 use std::ffi::OsString;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
@@ -40,14 +41,6 @@ const DRAIN_AFTER_END: Duration = Duration::from_secs(5);
 pub fn line(launch: &Launch, model: Option<&str>) -> Option<(String, Vec<String>)> {
     let args = crate::harness::clean_room_line(launch, model)?;
     Some((launch.command.to_string(), args))
-}
-
-/// **Make the folder a clean-room step runs in** — a new one, under the OS's temporary folder, so
-/// nothing of the working folder is around it. Every room is made here.
-pub fn make_room() -> std::io::Result<PathBuf> {
-    let dir = std::env::temp_dir().join(format!("amenbo-room-{}", crate::tmpdir::random_name("")));
-    std::fs::create_dir(&dir)?;
-    Ok(dir)
 }
 
 /// **A clean-room step's agent, started and running.**
@@ -127,6 +120,14 @@ impl Started {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+
+    /// A room made where a step's would be ([`crate::tmpdir::room_path`]).
+    fn make_room() -> PathBuf {
+        let room = crate::tmpdir::room_path().expect("a place for a room");
+        crate::tmpdir::make_room(&room).expect("a room");
+        room
+    }
 
     /// **A stand-in for the provider's program** (`AMB-D-1169`): it writes down the arguments it was
     /// started with, the folder it was started in and everything it read on its standard input, prints
@@ -158,7 +159,7 @@ mod tests {
     fn the_agent_is_started_in_its_room_on_its_line_and_handed_its_prompt_on_standard_input() {
         let dir = amenbo_scratch::scratch("clean-room-start");
         let program = stand_in(&dir, 0);
-        let room = make_room().expect("a room");
+        let room = make_room();
         let claude = crate::harness::find_launch("claude-code").expect("the row");
         let (command, args) = line(claude, Some("opus")).expect("a line");
         assert_eq!(command, "claude");
@@ -186,7 +187,7 @@ mod tests {
             "{\"type\":\"system\",\"subtype\":\"init\"}\n{\"type\":\"result\",\"subtype\":\"success\"}\n",
             "everything it printed is handed on as it is read, for the pane to draw"
         );
-        std::fs::remove_dir_all(&room).ok();
+        crate::tmpdir::clear_room(&room);
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -196,12 +197,12 @@ mod tests {
     fn an_agent_that_fails_is_answered_with_its_exit_code() {
         let dir = amenbo_scratch::scratch("clean-room-fails");
         let program = stand_in(&dir, 3);
-        let room = make_room().expect("a room");
+        let room = make_room();
 
         let waited = start(program.to_str().expect("utf-8"), &[], &room, "", |_| {}).expect("started").wait(|| false);
 
         assert_eq!(waited.ended.as_ref().ok().and_then(ExitStatus::code), Some(3));
-        std::fs::remove_dir_all(&room).ok();
+        crate::tmpdir::clear_room(&room);
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -210,7 +211,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_agent_runs_until_its_caller_says_to_stop() {
-        let room = make_room().expect("a room");
+        let room = make_room();
         let started = start("/bin/sh", &["-c".to_string(), "sleep 600".to_string()], &room, "", |_| {}).expect("started");
         let since = Instant::now();
         let mut asked = 0;
@@ -222,24 +223,14 @@ mod tests {
 
         assert!(matches!(waited.ended, Err(Ended::Stopped)), "{:?}", waited.ended);
         assert!(since.elapsed() < Duration::from_secs(60), "stopped, not waited out");
-        std::fs::remove_dir_all(&room).ok();
+        crate::tmpdir::clear_room(&room);
     }
 
     /// A program that is not there is said so, and nothing is left running.
     #[test]
     fn a_program_that_is_not_there_is_not_started() {
-        let room = make_room().expect("a room");
+        let room = make_room();
         assert!(start("/nonexistent/amenbo-clean-room-agent", &[], &room, "", |_| {}).is_err());
-        std::fs::remove_dir_all(&room).ok();
-    }
-
-    /// Every room is a new folder of its own, with nothing in it.
-    #[test]
-    fn every_room_is_a_new_empty_folder() {
-        let (one, two) = (make_room().expect("one"), make_room().expect("two"));
-        assert_ne!(one, two);
-        assert_eq!(std::fs::read_dir(&one).expect("read").count(), 0);
-        std::fs::remove_dir_all(&one).ok();
-        std::fs::remove_dir_all(&two).ok();
+        crate::tmpdir::clear_room(&room);
     }
 }

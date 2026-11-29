@@ -3283,10 +3283,12 @@ fn start_clean_room(
     let Some((program, args)) = clean_room_line(&ready.run_def) else {
         return RoomStart::NotStarted(format!("'{}' cannot be run in a clean room", ready.run_def.agent));
     };
-    let dir = match clean_room::make_room() {
-        Ok(dir) => dir,
-        Err(e) => return RoomStart::NotStarted(format!("its room could not be made: {e}")),
-    };
+    // The room is made where the step was given it as it was opened, and goes when the step is closed
+    // (`amenbo_core::tmpdir::make_room`, `AMB-T-18001`).
+    let dir = std::path::PathBuf::from(&ready.run_step.room);
+    if let Err(e) = amenbo_core::tmpdir::make_room(&dir) {
+        return RoomStart::NotStarted(format!("its room could not be made: {e}"));
+    }
     let placing = match room.place(&dir, folder.map(std::path::Path::new), &store.blobs()) {
         Ok(placing) => placing,
         Err(e) => {

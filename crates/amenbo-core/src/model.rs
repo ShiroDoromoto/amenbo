@@ -1441,7 +1441,7 @@ impl Attachment {
 
 // ───────────────────────── automation: what is built ─────────────────────────
 //
-// Eleven records for the definition, mirroring the eleven definition tables the store_engine schema
+// Twelve records for the definition, mirroring the twelve definition tables the store_engine schema
 // declares. What ran is five more tables that no model shape covers yet — they are the launch side's,
 // and nothing here reads them.
 //
@@ -2607,6 +2607,33 @@ pub struct AutomationStepFile {
     pub updated_at: Timestamp,
 }
 
+/// **An MCP server a clean-room step is handed** — one inspection tool the agent may call, started over
+/// stdio as `command` with `args`. Only a step run in a clean room declares one: what is handed is
+/// passed to the agent with `--mcp-config`, and every other MCP server it might otherwise read is left
+/// out (`AMB-D-1225`). `name` is what the agent's tools are named under (`mcp__<name>__<tool>`), unique
+/// within the step.
+///
+/// `tools` are the tools of the server the agent is let use, by the server's own names for them. None
+/// written lets it use every tool the server has.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomationStepMcp {
+    pub id: i64,
+    pub step_id: i64,
+    pub name: String,
+    /// The program the server is started as, by its path or by a name the machine's `PATH` reaches.
+    pub command: String,
+    /// One argument per entry, handed to the program as it is. Left out of the JSON when none, as
+    /// [`AutomationStepFile::optional`] is when off.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    /// The tools the agent is let use. Left out of the JSON when none, which lets it use them all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<String>,
+    pub order_key: String,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
 /// **What happens after a way out is taken.** The edge carries no condition of its own: the exit *is*
 /// the condition.
 ///
@@ -2704,6 +2731,11 @@ pub struct AutomationActionVersion {
     /// steps were handed files holds `[]`, and a row written without the column `''`; both read as none.
     #[serde(default)]
     pub files: String,
+    /// The MCP servers each clean-room step is handed — JSON, [`AutomationStepMcp`]s. A version saved
+    /// before steps were handed servers holds `[]`, and a row written without the column `''`; both read
+    /// as none.
+    #[serde(default)]
+    pub mcp: String,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -3187,6 +3219,10 @@ pub struct AutomationRunDef {
     /// none and on a row a build before this was kept wrote.
     #[serde(default)]
     pub files: String,
+    /// The MCP servers the step is handed — JSON ([`RunDefMcp`]). Empty, or `[]`, on a step handed none
+    /// and on a row a build before this was kept wrote.
+    #[serde(default)]
+    pub mcp: String,
     /// The ways out, with the outputs declared on each — JSON ([`RunDefExit`]).
     pub exits: String,
     /// The inputs the step takes, each with the outputs wired into it — JSON ([`RunDefIn`]).
@@ -3220,6 +3256,13 @@ impl AutomationRunDef {
     /// lists them — none where its JSON is empty or does not read.
     pub fn read_files(&self) -> Vec<RunDefFile> {
         serde_json::from_str(&self.files).unwrap_or_default()
+    }
+
+    /// **The MCP servers the step is handed** ([`AutomationRunDef::mcp`]), in the order the step lists
+    /// them — none where its JSON is empty or does not read, and then the agent is handed no MCP server
+    /// at all.
+    pub fn read_mcp(&self) -> Vec<RunDefMcp> {
+        serde_json::from_str(&self.mcp).unwrap_or_default()
     }
 
     /// **Which step this is** ([`RunDefKey`]) — what a step execution opened from it names.
@@ -3319,6 +3362,20 @@ pub struct RunDefFile {
     pub path: String,
     #[serde(default)]
     pub optional: bool,
+}
+
+/// One MCP server the step is handed, as [`AutomationRunDef::mcp`] holds it ([`AutomationStepMcp`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunDefMcp {
+    /// The [`AutomationStepMcp`] row this was read from. Kept after the row itself is rewritten or gone.
+    pub id: i64,
+    pub name: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// The tools the agent is let use; none lets it use every tool the server has.
+    #[serde(default)]
+    pub tools: Vec<String>,
 }
 
 /// One input, as [`AutomationRunDef::ins`] holds it: the port, and every step output the wires joined
@@ -3527,6 +3584,11 @@ pub struct AutomationRunStep {
     /// one whose files were not put down.
     #[serde(default)]
     pub placed: String,
+    /// **Where a clean-room step's room is** (`AMB-D-1226`): the folder chosen for it as it was opened
+    /// ([`crate::tmpdir::room_path`]), made outside the store before its files are put down, and removed
+    /// once the step is closed — by its way out, or by its run ending under it. Empty on every other step.
+    #[serde(default)]
+    pub room: String,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

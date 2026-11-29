@@ -124,6 +124,8 @@ const DATASET_SCOPES: Readonly<Record<string, readonly string[]>> = {
   automation_port: ["automationActions", "automations"],
   // The files a step is handed to read belong to the step, so they move what the step does.
   automation_step_file: ["automationActions", "automations"],
+  // So do the MCP servers a clean-room step is handed.
+  automation_step_mcp: ["automationActions", "automations"],
   automation_edge: ["automationActions", "automations"],
   // A wire is made on either picture — between two spots of an automation, or between two steps
   // inside one action (`AMB-D-949`) — and what it feeds is marked on both, so it moves both surfaces.

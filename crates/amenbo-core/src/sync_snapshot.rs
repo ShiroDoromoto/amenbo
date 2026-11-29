@@ -269,8 +269,9 @@ fn project_predicate(dataset: &Dataset) -> Option<&'static str> {
         "automation_action_step" | "automation_action_version" => {
             "action_id IN (SELECT id FROM automation_action WHERE project_id = ?1)"
         }
-        // The files a step is handed to read travel with the step, through its action.
-        "automation_step_file" => concat!(
+        // The files a step is handed to read, and the MCP servers it is handed, travel with the step,
+        // through its action.
+        "automation_step_file" | "automation_step_mcp" => concat!(
             "step_id IN (SELECT id FROM automation_action_step",
             " WHERE action_id IN (SELECT id FROM automation_action WHERE project_id = ?1))",
         ),
@@ -1101,6 +1102,12 @@ mod tests {
             "INSERT INTO automation_step_file \
                  (step_id, name, path, optional, order_key, created_at, updated_at) \
              VALUES (?1, '計画', 'docs/plan.md', 0, 'a0', ?2, ?2)",
+            rusqlite::params![step, at],
+        );
+        put(
+            "INSERT INTO automation_step_mcp \
+                 (step_id, name, command, args, tools, order_key, created_at, updated_at) \
+             VALUES (?1, 'lint', 'lint-mcp', '[\"--stdio\"]', '[\"check\"]', 'a0', ?2, ?2)",
             rusqlite::params![step, at],
         );
         put(

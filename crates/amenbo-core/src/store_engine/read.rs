@@ -6612,7 +6612,7 @@ pub fn live_task_titles(conn: &Connection, project: Option<i64>) -> Result<Vec<(
 
 // ───────────────────────── automation: what is built ─────────────────────────
 //
-// Reads for the eleven definition tables. Every one of them is taken inside the building operation's
+// Reads for the twelve definition tables. Every one of them is taken inside the building operation's
 // transaction (crate::ops::automation): placing an order_key, minting an id and checking that a name is
 // free are all read-then-write, and two writers that read the same answer both act on it.
 //
@@ -7049,6 +7049,33 @@ pub fn automation_step_file_siblings(
 ) -> Result<Vec<(i64, String)>> {
     const F: col::automation_step_file::Cols = col::automation_step_file::ALL;
     order_siblings(conn, F.id, F.order_key, Some(Pred::eq(F.step_id, step_id)), exclude)
+}
+
+/// The `automation_step_mcp` record with this id.
+pub fn automation_step_mcp(conn: &Connection, id: i64) -> Result<Option<crate::model::AutomationStepMcp>> {
+    super::hydrate::row_by_id(conn, "automation_step_mcp", id, super::hydrate::automation_step_mcp_row)
+}
+
+/// The MCP servers one step is handed, in display order.
+pub fn automation_step_mcps_of(conn: &Connection, step_id: i64) -> Result<Vec<crate::model::AutomationStepMcp>> {
+    const M: col::automation_step_mcp::Cols = col::automation_step_mcp::ALL;
+    automation_rows(
+        conn,
+        M.table,
+        &Pred::eq(M.step_id, step_id),
+        &[Sort::by(M.order_key), Sort::by(M.id)],
+        super::hydrate::automation_step_mcp_row,
+    )
+}
+
+/// Live siblings among the MCP servers one step is handed.
+pub fn automation_step_mcp_siblings(
+    conn: &Connection,
+    step_id: i64,
+    exclude: Option<i64>,
+) -> Result<Vec<(i64, String)>> {
+    const M: col::automation_step_mcp::Cols = col::automation_step_mcp::ALL;
+    order_siblings(conn, M.id, M.order_key, Some(Pred::eq(M.step_id, step_id)), exclude)
 }
 
 /// The settings one owner carries, in display order.

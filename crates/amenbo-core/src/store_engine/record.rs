@@ -24,7 +24,7 @@ use crate::model::{
     AutomationEdge, AutomationExit, AutomationPlacement, AutomationPlacementStep, AutomationPort,
     AutomationLaunch, AutomationLaunchRole, AutomationRole, AutomationRun,
     AutomationRunPass, AutomationRunStep, AutomationRunTask, AutomationRunValue,
-    AutomationFailureValue, AutomationStep, AutomationStepFile, AutomationTrigger, AutomationTriggerValue, AutomationVersion,
+    AutomationFailureValue, AutomationStep, AutomationStepFile, AutomationStepMcp, AutomationTrigger, AutomationTriggerValue, AutomationVersion,
     TriggerTask, TriggerWhen,
     AutomationWire, Database, Decision, DecisionComment, DecisionDimensionValue,
     DecisionEdge, DecisionMadeIn, DecisionTaskLink,
@@ -851,6 +851,26 @@ pub fn automation_step_file(f: &AutomationStepFile) -> Record {
     )
 }
 
+pub fn automation_step_mcp(m: &AutomationStepMcp) -> Record {
+    let list = |l: &[String]| tv(&serde_json::to_string(l).expect("a list of strings always serializes"));
+    Record::new(
+        "automation_step_mcp",
+        m.id,
+        with_audit(
+            vec![
+                ("step_id", kv(m.step_id)),
+                ("name", tv(&m.name)),
+                ("command", tv(&m.command)),
+                ("args", list(m.args.as_slice())),
+                ("tools", list(m.tools.as_slice())),
+                ("order_key", tv(&m.order_key)),
+            ],
+            &m.created_at,
+            &m.updated_at,
+        ),
+    )
+}
+
 pub fn automation_edge(e: &AutomationEdge) -> Record {
     Record::new(
         "automation_edge",
@@ -989,6 +1009,7 @@ pub fn automation_action_version(v: &AutomationActionVersion) -> Record {
                 ("wires", tv(&v.wires)),
                 ("one_at_a_time", bv(v.one_at_a_time)),
                 ("files", tv(&v.files)),
+                ("mcp", tv(&v.mcp)),
             ],
             &v.created_at,
             &v.updated_at,

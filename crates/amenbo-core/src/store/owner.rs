@@ -123,6 +123,14 @@ pub(super) fn automation_step(conn: &Connection, id: i64) -> Result<Owner> {
     }
 }
 
+/// The project a file to read is in: its step's.
+pub(super) fn automation_step_file(conn: &Connection, id: i64) -> Result<Owner> {
+    match read::automation_step_file(conn, id).map_err(crate::error::engine_on(conn))? {
+        Some(f) => automation_step(conn, f.step_id),
+        None => Ok(Owner::Missing),
+    }
+}
+
 /// The project a placement is on — its automation's.
 pub(super) fn automation_placement(conn: &Connection, id: i64) -> Result<Owner> {
     match read::automation_placement(conn, id).map_err(crate::error::engine_on(conn))? {

@@ -2292,6 +2292,40 @@ pub enum AutomationCmd {
         /// port id
         id: i64,
     },
+    /// Hand a step a file to read, at the bottom of its list. The step's prompt reads it by its name
+    StepFileAdd {
+        /// the step that reads it
+        #[arg(long, value_name = "ID")]
+        step: i64,
+        /// what the step's prompt reads it by — unique within the step
+        #[arg(long)]
+        name: String,
+        /// where it is, one file relative to the step's working folder
+        #[arg(long)]
+        path: String,
+        /// let the step go on without it where it is not there
+        #[arg(long)]
+        optional: bool,
+    },
+    /// Change a file a step reads: its name, where it is, or whether it is optional (only the given
+    /// fields change)
+    StepFileUpdate {
+        /// file to read id
+        id: i64,
+        #[arg(long)]
+        name: Option<String>,
+        /// where it is, one file relative to the step's working folder
+        #[arg(long)]
+        path: Option<String>,
+        /// whether the step goes on without it where it is not there (`--optional true|false`)
+        #[arg(long)]
+        optional: Option<bool>,
+    },
+    /// Stop handing a step a file to read — confirms unless -y
+    StepFileRm {
+        /// file to read id
+        id: i64,
+    },
     /// Declare a setting on a library action. A placement of it is where the answer goes
     CfgAdd {
         /// the library action that declares it

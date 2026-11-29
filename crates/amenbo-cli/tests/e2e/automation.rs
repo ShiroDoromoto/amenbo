@@ -2820,3 +2820,84 @@ fn a_file_output_says_where_its_file_goes() {
     let moved = cli.json(&["automation", "port-update", &out, "--kind", "value", "--clear-ext", "--json"]);
     assert_eq!(moved["automation_port"]["kind"].as_str(), Some("value"), "{moved}");
 }
+
+/// **A step is handed files to read** through `step-file-add`, rewritten with `step-file-update` and let
+/// go with `step-file-rm`. Core does the checking: a name the step already reads a file by, an absolute
+/// path and a `..` are refused, and an id that names no file to read is not_found (`AMB-D-986`).
+/// action-show writes them on the step, in the draft and, once saved, under --saved.
+#[test]
+fn a_step_is_handed_files_to_read() {
+    let cli = Cli::new();
+    let p = cli.a_project();
+    let (action, step) = an_action(&cli, &p, "one", "do it");
+
+    let added = cli.json(&[
+        "automation", "step-file-add", "--step", &step, "--name", "spec", "--path", "docs/spec.md", "--json",
+    ]);
+    assert_eq!(added["automation_step_file"]["name"].as_str(), Some("spec"), "{added}");
+    assert_eq!(added["automation_step_file"]["path"].as_str(), Some("docs/spec.md"), "{added}");
+    assert_eq!(added["draft"]["id"].as_i64().map(|id| id.to_string()), Some(action.clone()), "{added}");
+    let spec = id_of(&added, "automation_step_file");
+    let notes = id_of(
+        &cli.json(&[
+            "automation", "step-file-add", "--step", &step, "--name", "notes", "--path", "notes.md", "--optional",
+            "--json",
+        ]),
+        "automation_step_file",
+    );
+
+    let (shown, _) = cli.run(&["automation", "action-show", &action]);
+    assert!(shown.contains(&format!("reads  spec  docs/spec.md  required  [{spec}]")), "{shown}");
+    assert!(shown.contains(&format!("reads  notes  notes.md  optional  [{notes}]")), "{shown}");
+    let view = cli.json(&["automation", "action-show", &action, "--json"]);
+    let names: Vec<&str> =
+        view["steps"][0]["files"].as_array().unwrap().iter().filter_map(|f| f["name"].as_str()).collect();
+    assert_eq!(names, ["spec", "notes"], "{view}");
+
+    let updated = cli.json(&[
+        "automation", "step-file-update", &spec, "--name", "plan", "--path", "docs/plan.md", "--optional", "true",
+        "--json",
+    ]);
+    assert_eq!(updated["automation_step_file"]["name"].as_str(), Some("plan"), "{updated}");
+    assert_eq!(updated["automation_step_file"]["path"].as_str(), Some("docs/plan.md"), "{updated}");
+    assert_eq!(updated["automation_step_file"]["optional"].as_bool(), Some(true), "{updated}");
+
+    let refused: [&[&str]; 4] = [
+        &["step-file-add", "--step", step.as_str(), "--name", "notes", "--path", "other.md"],
+        &["step-file-add", "--step", step.as_str(), "--name", "abs", "--path", "/etc/spec.md"],
+        &["step-file-add", "--step", step.as_str(), "--name", "up", "--path", "../spec.md"],
+        &["step-file-update", spec.as_str(), "--name", "notes"],
+    ];
+    for bad in refused {
+        let mut args = vec!["automation"];
+        args.extend_from_slice(bad);
+        args.push("--json");
+        let (err, code) = cli.run_err(&args);
+        assert_ne!(code, 0, "{bad:?} is refused: {err}");
+    }
+
+    for args in [
+        ["automation", "step-file-update", "99999", "--name", "x", "--json"].as_slice(),
+        ["automation", "step-file-rm", "99999", "--yes", "--json"].as_slice(),
+    ] {
+        let (err, code) = cli.run_err(args);
+        assert_ne!(code, 0, "{err}");
+        assert!(err.contains("not_found"), "{args:?}: {err}");
+    }
+
+    cli.json(&["automation", "edge-add", "--in-action", "--from", &format!("{step}:"), "--exit-to", "--json"]);
+    cli.json(&["automation", "action-save", &action, "--json"]);
+    let (saved, _) = cli.run(&["automation", "action-show", &action, "--saved"]);
+    assert!(saved.contains(&format!("reads  plan  docs/plan.md  optional  [{spec}]")), "{saved}");
+
+    let (err, code) = cli.run_err(&["automation", "step-file-rm", &notes, "--json"]);
+    assert_ne!(code, 0, "it confirms first: {err}");
+    let gone = cli.json(&["automation", "step-file-rm", &notes, "--yes", "--json"]);
+    assert_eq!(gone["automation_step_file"]["deleted"].as_bool(), Some(true), "{gone}");
+    let view = cli.json(&["automation", "action-show", &action, "--json"]);
+    let names: Vec<&str> =
+        view["steps"][0]["files"].as_array().unwrap().iter().filter_map(|f| f["name"].as_str()).collect();
+    assert_eq!(names, ["plan"], "{view}");
+    let saved = cli.json(&["automation", "action-show", &action, "--saved", "--json"]);
+    assert_eq!(saved["steps"][0]["files"].as_array().map(Vec::len), Some(2), "the saved version keeps both: {saved}");
+}

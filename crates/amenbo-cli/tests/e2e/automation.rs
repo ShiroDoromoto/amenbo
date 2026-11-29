@@ -2712,3 +2712,48 @@ fn a_step_says_how_long_it_is_expected_to_take() {
     ]);
     assert_ne!(code, 0, "the two say opposite things: {err}");
 }
+
+/// **A step is put in a clean room** with `step-add --clean-room` and switched with
+/// `step-update --clean-room true|false`, as `--interactive` is (`AMB-D-1227`). It can be interactive
+/// too. clap refuses it next to `--program`, and core refuses it on a script step unless the same
+/// update takes the script off.
+#[test]
+fn a_step_is_put_in_a_clean_room_and_taken_out_of_it() {
+    let cli = Cli::new();
+    let p = cli.a_project();
+    let action = id_of(&cli.json(&["automation", "action-add", "--project", &p, "--name", "A", "--json"]), "automation_action");
+    let added = cli.json(&[
+        "automation", "step-add", &action, "--name", "draft", "--prompt", "write it", "--clean-room", "--interactive",
+        "--work-dir", "folder", "--json",
+    ]);
+    assert_eq!(added["automation_step"]["clean_room"].as_bool(), Some(true), "{added}");
+    assert_eq!(added["automation_step"]["interactive"].as_bool(), Some(true), "{added}");
+    let step = id_of(&added, "automation_step");
+
+    let (shown, _) = cli.run(&["automation", "action-show", &action]);
+    assert!(shown.contains("clean room"), "{shown}");
+
+    let off = cli.json(&["automation", "step-update", &step, "--clean-room", "false", "--json"]);
+    assert_ne!(off["automation_step"]["clean_room"].as_bool(), Some(true), "{off}");
+    let on = cli.json(&["automation", "step-update", &step, "--clean-room", "true", "--json"]);
+    assert_eq!(on["automation_step"]["clean_room"].as_bool(), Some(true), "{on}");
+
+    let program = if cfg!(windows) { r"C:\Windows\System32\cmd.exe" } else { "/bin/echo" };
+    let (err, code) = cli.run_err(&[
+        "automation", "step-add", &action, "--name", "run", "--program", program, "--clean-room", "--json",
+    ]);
+    assert_ne!(code, 0, "a script is no clean room: {err}");
+    let (err, code) = cli.run_err(&["automation", "step-update", &step, "--clean-room", "true", "--program", program, "--json"]);
+    assert_ne!(code, 0, "a script is no clean room: {err}");
+
+    let script = id_of(
+        &cli.json(&["automation", "step-add", &action, "--name", "run", "--program", program, "--json"]),
+        "automation_step",
+    );
+    let (err, code) = cli.run_err(&["automation", "step-update", &script, "--clean-room", "true", "--json"]);
+    assert_ne!(code, 0, "{err}");
+    assert!(err.contains("is a script"), "{err}");
+    let moved = cli.json(&["automation", "step-update", &script, "--clean-room", "true", "--clear-script", "--json"]);
+    assert_eq!(moved["automation_step"]["clean_room"].as_bool(), Some(true), "{moved}");
+    assert!(moved["automation_step"]["script"].is_null(), "{moved}");
+}

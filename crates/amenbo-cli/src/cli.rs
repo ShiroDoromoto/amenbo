@@ -2116,6 +2116,10 @@ pub enum AutomationCmd {
         /// let this step wait for a person
         #[arg(long)]
         interactive: bool,
+        /// make this step a clean room: the agent works in a folder of its own, on only the prompt
+        /// and the files handed to it
+        #[arg(long, conflicts_with_all = ["program", "args", "timeout_minutes"])]
+        clean_room: bool,
         /// the name of the setting or the input the working folder is taken from — a name, not a path
         #[arg(long, value_name = "NAME")]
         work_dir: Option<String>,
@@ -2153,6 +2157,10 @@ pub enum AutomationCmd {
         /// whether this step may wait for a person (`--interactive true|false`)
         #[arg(long)]
         interactive: Option<bool>,
+        /// whether this step is a clean room, where the agent works in a folder of its own on only
+        /// the prompt and the files handed to it (`--clean-room true|false`)
+        #[arg(long, conflicts_with_all = ["program", "args", "timeout_minutes"])]
+        clean_room: Option<bool>,
         /// the name of the setting or the input the working folder is taken from
         #[arg(long, value_name = "NAME", conflicts_with = "clear_work_dir")]
         work_dir: Option<String>,

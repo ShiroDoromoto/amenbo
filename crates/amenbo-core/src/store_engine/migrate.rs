@@ -1733,7 +1733,26 @@ pub const STEPS: &[Step] = &[
         // file put down. No task is touched.
         apply: Apply::Custom(let_a_step_keep_what_was_placed),
     },
+    Step {
+        to: 158,
+        name: "add automation_run_step.room, where a clean-room step's room is",
+        // **'' on every step already there.** No step was run in a clean room before, so none had a
+        // room made for it. No task is touched.
+        apply: Apply::Custom(let_a_step_keep_its_room),
+    },
 ];
+
+/// v158: `automation_run_step.room`, where a clean-room step's room is. Every execution already there
+/// holds `''`.
+///
+/// **Only where it is not there yet.** A store whose table was created in the live shape already has it.
+fn let_a_step_keep_its_room(ctx: &Ctx<'_>) -> Result<()> {
+    let tx = ctx.tx;
+    if !column_names(tx, "automation_run_step")?.iter().any(|c| c == "room") {
+        tx.execute_batch("ALTER TABLE automation_run_step ADD COLUMN room TEXT NOT NULL DEFAULT '';")?;
+    }
+    Ok(())
+}
 
 /// v157: `automation_run_step.placed`, the files a clean-room step was handed in its room. Every
 /// execution already there holds `''`.
@@ -17520,6 +17539,36 @@ mod tests {
             .execute("UPDATE automation_run_step SET placed = '[{\"name\":\"仕様\",\"placed_as\":\"k7f2q9.md\"}]' WHERE id = 1", [])
             .unwrap();
         assert!(placed(&engine).contains("k7f2q9.md"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// v158: a step written before it had no room, and a step can keep where its room is.
+    #[test]
+    fn a_step_written_before_v158_had_no_room() {
+        let dir = scratch("run-step-room");
+        let engine = store_at(&dir, 157);
+        engine
+            .conn()
+            .execute_batch(
+                "INSERT INTO project (id, name) VALUES (1, 'A');
+                 INSERT INTO automation (id, project_id, name) VALUES (1, 1, 'work');
+                 INSERT INTO automation_run (id, automation_id, project_id, status) VALUES (1, 1, 1, 'running');
+                 INSERT INTO automation_run_step (id, run_id, seq, status) VALUES (1, 1, 1, 'running');",
+            )
+            .unwrap();
+
+        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+
+        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        let room = |engine: &StoreEngine| -> String {
+            engine.conn().query_row("SELECT room FROM automation_run_step WHERE id = 1", [], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(room(&engine), "", "a step from before had no room");
+        engine
+            .conn()
+            .execute("UPDATE automation_run_step SET room = '/tmp/amenbo-room-0123456789abcdef' WHERE id = 1", [])
+            .unwrap();
+        assert!(room(&engine).ends_with("amenbo-room-0123456789abcdef"));
         std::fs::remove_dir_all(&dir).ok();
     }
 }

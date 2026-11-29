@@ -12,9 +12,13 @@
 //! agent is handed reads the files by it, and a name the agent writes back is turned into the declared
 //! one by it.
 //!
-//! **The room itself is not this module's.** Making it and removing it are the caller's: [`Room::place`]
-//! is handed the folder, and puts the files directly inside it. What came of it is written down by
-//! [`super::automation_report::room_placed`].
+//! **The room itself is not this module's.** Its path is chosen as the step is opened and kept on the
+//! execution ([`crate::model::AutomationRunStep::room`]); the caller makes it
+//! ([`crate::tmpdir::make_room`]), and [`Room::place`] is handed the folder and puts the files directly
+//! inside it. What came of it is written down by [`super::automation_report::room_placed`]. The room is
+//! removed once the step is closed, whichever way it ends: by its way out
+//! ([`super::automation_report::done`]), or by its run ending under it
+//! ([`super::automation_stop::ended`]).
 
 use std::collections::BTreeSet;
 use std::path::Path;

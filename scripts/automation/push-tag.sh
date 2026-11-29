@@ -58,9 +58,9 @@ if [ -n "$tagged" ]; then
         release="リリースは isPrerelease=$said です"
     fi
     if [ "$tagged" != "$head" ] || [ "$said" = false ]; then
-        die "タグ $tag は既にあります（タグのコミットは $tagged、main の先頭は $head。$release）"
+        die "タグ ${tag} は既にあります（タグのコミットは ${tagged}、main の先頭は ${head}。${release}）"
     fi
-    taken="（origin の $tag は main の先頭を指し、$release。タグは付け直さずに使い回しました）"
+    taken="（origin の ${tag} は main の先頭を指し、${release}。タグは付け直さずに使い回しました）"
     echo "$tag is already on origin at $head; taking its run" >&2
 elif git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
     die "タグ $tag は既にあります（このチェックアウトにだけあり、origin にはありません。タグのコミットは $(git rev-parse "$tag^{commit}")）"

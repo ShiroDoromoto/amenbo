@@ -1278,6 +1278,108 @@ fn handing_back(exits: &[RunDefExit], choices: &[Choices]) -> String {
     lines.join("\n")
 }
 
+/// **Where each file the clean-room step deals with lies in its room** — the names the files are given
+/// in the folder the step runs in, against the names its definition gives them (`AMB-D-1229`).
+///
+/// The names are chosen outside [`clean_room_prompt`]: a launch puts the files in the room under names
+/// of its own, while a rehearsal, which makes no room, shows names that stand in for them. Either way
+/// the sentences are the same.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RoomNames {
+    /// Each file the step is handed to read, in the order it is listed.
+    pub read: Vec<RoomFile>,
+    /// The file the step writes the name of the way out it takes to.
+    pub exit: String,
+    /// The file each output is written to.
+    pub outs: Vec<RoomOut>,
+}
+
+/// One file the step is handed to read: the name its definition gives it, and its name in the room.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoomFile {
+    pub name: String,
+    pub room: String,
+}
+
+/// The file one output is written to, keyed by (way out, output) as the step keys them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoomOut {
+    pub exit_id: i64,
+    pub port_id: i64,
+    pub room: String,
+}
+
+/// **What a clean-room step is told**: the person's prompt, and after it the fixed sentences Amenbo
+/// writes from the step's definition ([`clean_room_frame`]). Nothing else — no preamble, no task, no
+/// story so far, nothing handed and no settings (`AMB-D-1229`, `AMB-D-1225`).
+pub fn clean_room_prompt(
+    tx: &WriteTx<'_>,
+    def: &AutomationRunDef,
+    exits: &[RunDefExit],
+    names: &RoomNames,
+) -> Result<String> {
+    let mut out = String::new();
+    push_block(&mut out, def.prompt.as_deref().unwrap_or("").trim());
+    push_block(&mut out, &clean_room_frame(exits, &choices_for(tx, def)?, names));
+    Ok(out)
+}
+
+/// **The fixed sentences a clean-room step is told after its prompt** (`AMB-D-1229`): which files to
+/// read, the ways out and the file the one taken is named in, and the file each output of each way out
+/// is written to. Only what holds the run's structure together: no role, tone or language is asked for.
+///
+/// **English, like [`handing_back`]**, and the names of the ways out and outputs as the person wrote
+/// them. `Read:` is left out where the step is handed nothing to read, and the `Write` part where no way
+/// out declares an output. The error way out is not offered: a step leaves by it by failing, not by
+/// naming it. An output with a closed set lists its lines under it, as [`handing_back`] does
+/// (`AMB-D-971`).
+fn clean_room_frame(exits: &[RunDefExit], choices: &[Choices], names: &RoomNames) -> String {
+    let exits: Vec<&RunDefExit> = exits.iter().filter(|e| e.name != ERROR_EXIT).collect();
+    let mut lines =
+        vec!["---".to_string(), String::new(), "The files below are in the current folder.".to_string()];
+    if !names.read.is_empty() {
+        lines.push(String::new());
+        lines.push("Read:".to_string());
+        for file in &names.read {
+            lines.push(format!("- {}: {}", file.name, file.room));
+        }
+    }
+    lines.push(String::new());
+    let ways: Vec<&str> = exits.iter().map(|e| e.name.as_str()).collect();
+    lines.push(format!(
+        "Ways out: {}. When you finish, write the name of the one you take, and nothing else, to {}.",
+        ways.join(", "),
+        names.exit
+    ));
+    let mut writes = Vec::new();
+    for exit in &exits {
+        for port in &exit.outs {
+            let Some(to) = names.outs.iter().find(|o| (o.exit_id, o.port_id) == (exit.id, port.id)) else {
+                continue;
+            };
+            let kind = match port.required {
+                true => format!("{}, required", port.kind.as_str()),
+                false => port.kind.as_str().to_string(),
+            };
+            writes.push(format!("- {}: {} ({kind}) to {}", exit.name, port.name, to.room));
+            if let Some((_, offered)) = choices.iter().find(|(key, _)| *key == (exit.id, port.id)) {
+                writes.push(
+                    "  - one `axis=value` a line, one value on each axis you choose on, and only these:".to_string(),
+                );
+                for line in offered {
+                    writes.push(format!("    - {line}"));
+                }
+            }
+        }
+    }
+    if !writes.is_empty() {
+        lines.push(String::new());
+        lines.push("Write, for the way out you take (a value is written as the value alone):".to_string());
+        lines.extend(writes);
+    }
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2907,5 +3009,86 @@ mod tests {
                 assert!(put_down(tx, &ended).is_empty(), "{case}");
             });
         }
+    }
+
+    fn port(id: i64, name: &str, kind: AutomationPortKind, required: bool) -> RunDefPort {
+        RunDefPort { id, name: name.to_string(), kind, required, place_at: None, ext: None }
+    }
+
+    fn way_out(id: i64, name: &str, outs: Vec<RunDefPort>) -> RunDefExit {
+        RunDefExit { id, name: name.to_string(), outs, then: None, returns_to: None }
+    }
+
+    fn room_out(exit_id: i64, port_id: i64, room: &str) -> RoomOut {
+        RoomOut { exit_id, port_id, room: room.to_string() }
+    }
+
+    #[test]
+    fn a_clean_room_step_is_told_what_to_read_how_to_leave_and_where_to_write() {
+        let exits = vec![
+            way_out(1, "完了", vec![
+                port(11, "summary", AutomationPortKind::File, true),
+                port(12, "score", AutomationPortKind::Value, false),
+            ]),
+            way_out(2, "差し戻す", vec![port(21, "reason", AutomationPortKind::File, true)]),
+            way_out(3, ERROR_EXIT, vec![port(31, "why", AutomationPortKind::Value, false)]),
+        ];
+        let names = RoomNames {
+            read: vec![RoomFile { name: "brief".to_string(), room: "k7f2q9.md".to_string() }],
+            exit: "x3p8m1.txt".to_string(),
+            outs: vec![
+                room_out(1, 11, "m4h8w1.md"),
+                room_out(1, 12, "q2c7v5.txt"),
+                room_out(2, 21, "p2d7c5.txt"),
+                room_out(3, 31, "z9z9z9.txt"),
+            ],
+        };
+        assert_eq!(
+            clean_room_frame(&exits, &[], &names),
+            "---\n\
+             \n\
+             The files below are in the current folder.\n\
+             \n\
+             Read:\n\
+             - brief: k7f2q9.md\n\
+             \n\
+             Ways out: 完了, 差し戻す. When you finish, write the name of the one you take, and nothing else, to x3p8m1.txt.\n\
+             \n\
+             Write, for the way out you take (a value is written as the value alone):\n\
+             - 完了: summary (file, required) to m4h8w1.md\n\
+             - 完了: score (value) to q2c7v5.txt\n\
+             - 差し戻す: reason (file, required) to p2d7c5.txt"
+        );
+    }
+
+    #[test]
+    fn a_clean_room_step_with_nothing_to_read_or_write_is_told_only_its_ways_out() {
+        let exits = vec![way_out(1, "完了", vec![]), way_out(2, "差し戻す", vec![]), way_out(3, ERROR_EXIT, vec![])];
+        let names = RoomNames { exit: "x3p8m1.txt".to_string(), ..RoomNames::default() };
+        assert_eq!(
+            clean_room_frame(&exits, &[], &names),
+            "---\n\
+             \n\
+             The files below are in the current folder.\n\
+             \n\
+             Ways out: 完了, 差し戻す. When you finish, write the name of the one you take, and nothing else, to x3p8m1.txt."
+        );
+    }
+
+    #[test]
+    fn a_clean_room_output_with_a_closed_set_lists_its_values_under_it() {
+        let exits = vec![way_out(1, "完了", vec![port(11, "kind", AutomationPortKind::Value, true)])];
+        let names = RoomNames { exit: "x.txt".to_string(), outs: vec![room_out(1, 11, "k.txt")], ..RoomNames::default() };
+        let choices: Vec<Choices> = vec![((1, 11), vec!["分類=実装".to_string(), "分類=調査".to_string()])];
+        let frame = clean_room_frame(&exits, &choices, &names);
+        assert!(
+            frame.ends_with(
+                "- 完了: kind (value, required) to k.txt\n  \
+                 - one `axis=value` a line, one value on each axis you choose on, and only these:\n    \
+                 - 分類=実装\n    \
+                 - 分類=調査"
+            ),
+            "{frame}"
+        );
     }
 }

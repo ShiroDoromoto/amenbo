@@ -1031,6 +1031,7 @@ pub(super) fn automation_run_step_row(r: &Row) -> rusqlite::Result<AutomationRun
         placement_id: get(r, C.placement_id)?,
         step_id: get(r, C.step_id)?,
         placed: get(r, C.placed)?,
+        room: get(r, C.room)?,
         created_at,
         updated_at,
     })

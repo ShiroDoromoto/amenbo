@@ -3527,6 +3527,11 @@ pub struct AutomationRunStep {
     /// one whose files were not put down.
     #[serde(default)]
     pub placed: String,
+    /// **Where a clean-room step's room is** (`AMB-D-1226`): the folder chosen for it as it was opened
+    /// ([`crate::tmpdir::room_path`]), made outside the store before its files are put down, and removed
+    /// once the step is closed — by its way out, or by its run ending under it. Empty on every other step.
+    #[serde(default)]
+    pub room: String,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

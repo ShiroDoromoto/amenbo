@@ -79,6 +79,9 @@ pub struct WriteTx<'a> {
     /// The blob hashes the attachments this operation deleted pointed at ([`let_blobs_go`](Self::let_blobs_go))
     /// — what the store's write door hands to the reclaim once the commit succeeds.
     blobs_let_go: std::cell::RefCell<Vec<String>>,
+    /// The clean rooms of the steps this operation closed ([`let_room_go`](Self::let_room_go)) — which
+    /// [`commit`](Self::commit) removes, only after the SQLite commit succeeds.
+    rooms: std::cell::RefCell<Vec<std::path::PathBuf>>,
 }
 
 impl<'a> WriteTx<'a> {
@@ -98,6 +101,7 @@ impl<'a> WriteTx<'a> {
             rounds: Default::default(),
             forgotten: Default::default(),
             blobs_let_go: Default::default(),
+            rooms: Default::default(),
         })
     }
 
@@ -218,6 +222,15 @@ impl<'a> WriteTx<'a> {
         }
     }
 
+    /// **Say a clean-room step was closed**, so [`commit`](Self::commit) removes its room
+    /// ([`crate::tmpdir::clear_room`]) **after** the SQLite commit succeeds — on an earlier `?` it goes
+    /// with the guard, and the room stays with the step that is still under way. An empty path is no room.
+    pub fn let_room_go(&self, room: &str) {
+        if !room.is_empty() {
+            self.rooms.borrow_mut().push(std::path::PathBuf::from(room));
+        }
+    }
+
     /// **Say the attachments this operation deleted pointed at `hashes`** — what
     /// [`crate::ops::sweep_polymorphic`] hands back — for an operation deep inside another that has no
     /// return value to carry them up in (a run's old rounds and old runs let go as it ends). The store's
@@ -262,6 +275,13 @@ impl<'a> WriteTx<'a> {
     #[cfg(test)]
     pub(crate) fn queued_rounds(&self) -> Vec<crate::run_log::Round> {
         self.rounds.borrow().clone()
+    }
+
+    /// The rooms this operation has let go so far, in order — for a test to read before the commit
+    /// removes them.
+    #[cfg(test)]
+    pub(crate) fn queued_rooms(&self) -> Vec<std::path::PathBuf> {
+        self.rooms.borrow().clone()
     }
 
     /// The activity lines this operation has queued so far, in order — for a test to read before the
@@ -313,6 +333,8 @@ impl<'a> WriteTx<'a> {
     /// cannot fail the operation ([`crate::run_log::write`]). **Then the folders of the runs it deleted
     /// are removed** ([`forget_run`](Self::forget_run)): a round of a run deleted in the same operation is
     /// not written, so nothing is left behind of it.
+    ///
+    /// **Last, the rooms of the clean-room steps it closed are removed** ([`let_room_go`](Self::let_room_go)).
     pub fn commit(self) -> Result<()> {
         // Copied out of the guard: `self.tx` is moved by the commit below, the ledger path outlives it.
         let engine = self.engine;
@@ -320,6 +342,7 @@ impl<'a> WriteTx<'a> {
         let activity = self.activity.take();
         let rounds = self.rounds.take();
         let forgotten = self.forgotten.take();
+        let rooms = self.rooms.take();
         if ledger.is_none() && !activity.is_empty() {
             return Err(StoreEngineError::ActivityWithoutLedger(activity.len()));
         }
@@ -340,6 +363,9 @@ impl<'a> WriteTx<'a> {
             for run in &forgotten {
                 crate::run_log::forget(place, run);
             }
+        }
+        for room in &rooms {
+            crate::tmpdir::clear_room(room);
         }
         Ok(())
     }
@@ -589,6 +615,27 @@ mod tests {
         assert!(folder.join(crate::run_log::round_file_name(1)).exists(), "written once committed");
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A room let go is removed once the batch commits, and a batch that rolls back leaves it.
+    #[test]
+    fn a_room_let_go_is_removed_after_the_commit_and_not_on_a_rollback() {
+        let room = crate::tmpdir::room_path().unwrap();
+        crate::tmpdir::make_room(&room).unwrap();
+        std::fs::write(room.join("k7f2q9.md"), "handed").unwrap();
+        let e = StoreEngine::open_in_memory().unwrap();
+
+        {
+            let tx = e.write().unwrap();
+            tx.let_room_go(room.to_str().unwrap());
+        }
+        assert!(room.is_dir(), "a rolled-back batch leaves the room to its step");
+
+        let tx = e.write().unwrap();
+        tx.let_room_go(room.to_str().unwrap());
+        tx.let_room_go("");
+        tx.commit().unwrap();
+        assert!(!room.exists(), "removed once committed");
     }
 
     /// Dropping the guard without committing rolls back — the plain-`?` early return above relies on

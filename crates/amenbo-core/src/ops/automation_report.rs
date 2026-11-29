@@ -396,6 +396,9 @@ pub fn done(
         record::automation_run_step(&run_step),
         record::automation_run_step(&ended),
     )?;
+    // A clean-room step's room goes once the step has left by its way out (`AMB-D-1226`), after the
+    // operation commits.
+    tx.let_room_go(&ended.room);
 
     if let Some(task_id) = owed_to.filter(|_| !withheld) {
         crate::ops::comment::add_report_comment(tx, task_id, ActorKind::Ai, report, ended.id)?;

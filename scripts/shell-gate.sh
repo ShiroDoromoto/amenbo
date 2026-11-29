@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# shell-gate.sh — lint every tracked shell script, and the shell embedded in the workflows.
+# shell-gate.sh — lint every tracked shell script, and the shell embedded in the workflows; and stop
+# a bare `$name` that a non-ASCII character follows straight (macOS bash misreads it; see below).
 #
 # Why the version floor:
 #   The verdict is only shared if both sides run the same linter. This repo's shell relies on
@@ -49,6 +50,17 @@ elif [ "$major" -eq "$MIN_MAJOR" ] && [ "$minor" -lt "$MIN_MINOR" ]; then
     echo "  This repo's shell depends on the SC2329 disable directive, split out of SC2317 in 0.10.0,"
     echo "  and an older shellcheck does not understand the directive and splits the verdict from CI's (which runs stable)."
     echo "  Update: brew upgrade shellcheck (or https://github.com/koalaman/shellcheck/releases)"
+    exit 1
+fi
+
+# A bare `$name` followed straight by a non-ASCII character (`$release` then `。`): macOS bash, in a UTF-8
+# locale, reads the character's leading byte as part of the name, so under `set -u` it stops on
+# "release�: unbound variable" — while Linux bash, and so CI's tests, read it fine. Brace the
+# name: `${release}。`. The pattern is matched in the C locale, byte by byte, with -E rather than
+# -P: macOS's /usr/bin/grep has no -P.
+if unbraced=$(LC_ALL=C grep -HnE '\$[A-Za-z_][A-Za-z0-9_]*[^ -~[:space:]]' "$@"); then
+    echo "✗ a variable is followed straight by a non-ASCII character. Brace it, as in \${name}:"
+    echo "$unbraced"
     exit 1
 fi
 

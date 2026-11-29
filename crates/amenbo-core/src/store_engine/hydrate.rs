@@ -757,6 +757,7 @@ pub(super) fn automation_action_step_row(r: &Row) -> rusqlite::Result<Automation
         show_decisions: get(r, C.show_decisions)?,
         show_comments: get(r, C.show_comments)?,
         expected_minutes: get(r, C.expected_minutes)?,
+        clean_room: get(r, C.clean_room)?,
         order_key: get(r, C.order_key)?,
         created_at,
         updated_at,

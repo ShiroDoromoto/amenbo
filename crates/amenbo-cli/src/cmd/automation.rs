@@ -943,6 +943,7 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
                 show_comments: !no_task_comments,
                 expected_minutes,
                 script: program.map(|program| NewScript { program, args, timeout_minutes }),
+                clean_room: false,
             };
             let s = store.automation_step_add(action, new).map_err(CliError::from)?;
             write_draft(flags, "automation.step-add", "automation_step", serde_json::to_value(&s).unwrap(), None, format!("✓ Added step: {} ({})", s.name, s.id), Some(Draft::Action(s.action_id)));
@@ -963,7 +964,7 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
                 false => expected_minutes.map(Some),
             };
             let s = store
-                .automation_step_update(id, name.as_deref(), prompt.as_deref(), interactive, work_dir, report_to_task, history, task_notes, task_decisions, task_comments, script, expected_minutes)
+                .automation_step_update(id, name.as_deref(), prompt.as_deref(), interactive, work_dir, report_to_task, history, task_notes, task_decisions, task_comments, script, expected_minutes, None)
                 .map_err(CliError::from)?;
             write_draft(flags, "automation.step-update", "automation_step", serde_json::to_value(&s).unwrap(), None, format!("✓ Updated step: {} ({})", s.name, s.id), Some(Draft::Action(s.action_id)));
         }

@@ -1018,6 +1018,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
             )
             .expect("rewrite the work");
             assert!(
@@ -2596,7 +2597,7 @@ mod tests {
         let (automation, [(builder, work), _]) = by_role(tx, project);
         let action = read::automation_action(tx.conn(), work.action_id).expect("read").expect("the action");
         let step = action.entry_step_id.expect("an entry step");
-        automation::step_update(tx, step, None, None, Some(true), None, None, None, None, None, None, None, None)
+        automation::step_update(tx, step, None, None, Some(true), None, None, None, None, None, None, None, None, None)
             .expect("make the step interactive");
         let automation = as_it_stands(tx, &automation);
         let built = for_ai(tx, "to build", project, None);

@@ -1709,7 +1709,31 @@ pub const STEPS: &[Step] = &[
         // is touched.
         apply: Apply::Custom(point_each_run_at_its_version),
     },
+    Step {
+        to: 155,
+        name: "add automation_action_step.clean_room, whether an agent step is run in a clean room",
+        // **Off on every step already there.** No step was run in a clean room before, so each one goes
+        // on running as it did. A run reads it off the saved version it points at (`AMB-D-1219`), so the
+        // run's old copies are not given it. No task is touched.
+        apply: Apply::Custom(let_a_step_run_in_a_clean_room),
+    },
 ];
+
+/// v155: `automation_action_step.clean_room` — whether an agent step is run in a clean room
+/// (`AMB-D-1227`). Every step already there is off.
+///
+/// **Appended only where missing**, v68's guard and for v53's reason. `automation_run_def` is not given
+/// it: nothing writes or reads that table's rows any more (`AMB-D-1219`).
+fn let_a_step_run_in_a_clean_room(ctx: &Ctx<'_>) -> Result<()> {
+    let tx = ctx.tx;
+    if !column_names(tx, "automation_action_step")?.iter().any(|c| c == "clean_room") {
+        tx.execute_batch(
+            "ALTER TABLE automation_action_step ADD COLUMN clean_room BOOLEAN NOT NULL DEFAULT 0 \
+                 CHECK(clean_room IN (0, 1));",
+        )?;
+    }
+    Ok(())
+}
 
 /// v154: `automation_run.automation_version` and `default_agent`, and `automation_run_step`'s
 /// `automation_version`, `placement_id` and `step_id` in place of `run_def_id` (`AMB-D-1219`).
@@ -17310,6 +17334,47 @@ mod tests {
             rows.count()
         };
         assert_eq!(broken, 0, "no row names one that is not there");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// v155: a step written before it is outside a clean room, the column takes the switch afterwards
+    /// and refuses anything but 0 and 1, and a run's old copies are not given it.
+    #[test]
+    fn a_step_written_before_v155_is_outside_a_clean_room() {
+        let dir = scratch("step-clean-room");
+        let engine = store_at(&dir, 154);
+        engine
+            .conn()
+            .execute_batch(
+                "INSERT INTO project (id, name) VALUES (1, 'A');
+                 INSERT INTO automation_action (id, project_id, name) VALUES (1, 1, 'work');
+                 INSERT INTO automation_action_step (id, action_id, name) VALUES (1, 1, 'write');",
+            )
+            .unwrap();
+
+        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+
+        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        let clean_room = || -> bool {
+            engine
+                .conn()
+                .query_row("SELECT clean_room FROM automation_action_step WHERE id = 1", [], |r| r.get(0))
+                .unwrap()
+        };
+        assert!(!clean_room(), "no step ran in a clean room before");
+        engine.conn().execute("UPDATE automation_action_step SET clean_room = 1 WHERE id = 1", []).unwrap();
+        assert!(clean_room());
+        let refused = engine.conn().execute("UPDATE automation_action_step SET clean_room = 2 WHERE id = 1", []);
+        assert!(refused.is_err(), "the switch is on or off: {refused:?}");
+        let on_copies: i64 = engine
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('automation_run_def') WHERE name = 'clean_room'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(on_copies, 0, "nothing reads a run's old copies");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -5235,6 +5235,7 @@ fn step_def(
         // With the default already put in, so the step says what was expected even where a step names
         // nothing.
         expected_minutes: Some(step.expected_minutes.unwrap_or(DEFAULT_EXPECTED_MINUTES)),
+        clean_room: step.clean_room,
         exits: serde_json::to_string(&exits).map_err(Error::from)?,
         ins: serde_json::to_string(&ins).map_err(Error::from)?,
         cfg: serde_json::to_string(&cfg).map_err(Error::from)?,
@@ -7460,7 +7461,7 @@ mod tests {
         let script =
             NewScript { program: program.to_string_lossy().into_owned(), args: Vec::new(), timeout_minutes: None };
         let script = Some(Some(script));
-        automation::step_update(tx, step.id, None, None, None, None, None, None, None, None, None, script, None)
+        automation::step_update(tx, step.id, None, None, None, None, None, None, None, None, None, script, None, None)
             .expect("make it a script");
     }
 
@@ -7859,7 +7860,7 @@ mod tests {
                 .expect("stop");
             automation::action_update(tx, action.id, Some("取り直す"), None)
                 .expect("edit the definition once the run is over");
-            automation::step_update(tx, step.id, None, Some("take another"), None, None, None, None, None, None, None, None, None)
+            automation::step_update(tx, step.id, None, Some("take another"), None, None, None, None, None, None, None, None, None, None)
             .expect("rewrite the prompt once the run is over");
             let copy = copy_of_it(tx);
             assert_eq!(copy.name, "直す", "the version is what the run reads from here on");
@@ -7888,7 +7889,7 @@ mod tests {
                     .expected_minutes
             };
             let expect = |tx: &WriteTx<'_>, minutes| {
-                automation::step_update(tx, step.id, None, None, None, None, None, None, None, None, None, None, minutes)
+                automation::step_update(tx, step.id, None, None, None, None, None, None, None, None, None, None, minutes, None)
                     .expect("write how long it takes")
             };
             let stop = |tx: &WriteTx<'_>, run: i64| {
@@ -7931,7 +7932,7 @@ mod tests {
             };
             stand_on(Some(1));
             let again = Some("fix it again");
-            automation::step_update(tx, step.id, None, again, None, None, None, None, None, None, None, None, None)
+            automation::step_update(tx, step.id, None, again, None, None, None, None, None, None, None, None, None, None)
                 .expect("write on");
             automation::exit_add(tx, AutomationOwner::Action, action.id, Some("直すところがある"))
                 .expect("a way out written since");

@@ -217,6 +217,10 @@ pub struct StepFile {
     /// before steps said this has none, and reads as the default.
     #[serde(default)]
     pub expected_minutes: Option<i64>,
+    /// Whether the step is run in a clean room. Left out when off, and a file written before steps said
+    /// this has none, which reads as off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clean_room: bool,
     pub inputs: Vec<PortFile>,
     pub exits: Vec<ExitFile>,
 }
@@ -376,6 +380,7 @@ fn action_file(name: &str, note: &str, global: bool, def: &ActionDef) -> Result<
             show_decisions: s.show_decisions,
             show_comments: s.show_comments,
             expected_minutes: s.expected_minutes,
+            clean_room: s.clean_room,
             inputs: ports(&def.ports_of(AutomationPortOwner::Step, s.id, into)),
             exits: exits_of(AutomationOwner::Step, s.id),
         })

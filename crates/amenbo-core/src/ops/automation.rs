@@ -3552,7 +3552,8 @@ fn drop_role_entries(tx: &WriteTx<'_>, placement: &AutomationPlacement) -> Resul
 /// What a new step is made of. `show_history`, `show_notes`, `show_decisions` and `show_comments` start
 /// on — a step is handed the run's story so far and the task it is on (its notes, the decisions linked to
 /// it and its comments) unless somebody says otherwise — while `interactive` and `report_to_task` start
-/// off. `expected_minutes` starts unwritten, which is [`crate::model::DEFAULT_EXPECTED_MINUTES`].
+/// off. `expected_minutes` starts unwritten, which is [`crate::model::DEFAULT_EXPECTED_MINUTES`], and
+/// `clean_room` starts off.
 #[derive(Clone, Debug)]
 pub struct NewStep {
     pub name: String,
@@ -3569,6 +3570,8 @@ pub struct NewStep {
     pub expected_minutes: Option<i64>,
     /// The script the step is, or `None` for a step an agent carries out (`AMB-D-1016`).
     pub script: Option<NewScript>,
+    /// Whether the step is run in a clean room (`AMB-D-1227`) — never together with `script`.
+    pub clean_room: bool,
 }
 
 /// A script as it is written: the timeout may be left out, and then it is
@@ -3595,6 +3598,7 @@ impl NewStep {
             show_comments: true,
             expected_minutes: None,
             script: None,
+            clean_room: false,
         }
     }
 }
@@ -3631,6 +3635,29 @@ fn checked_expected_minutes(minutes: Option<i64>) -> Result<Option<i64>> {
         ))),
         _ => Ok(minutes),
     }
+}
+
+/// **A clean room is an agent step's alone** (`AMB-D-1227`): it shuts the agent in with the prompt and
+/// what it is handed, and a built-in or a script has no agent to shut in. Read off the step as it is to
+/// be saved, so a switch and a script written together are refused whichever came first.
+fn checked_clean_room(step: &AutomationStep) -> Result<()> {
+    if !step.clean_room {
+        return Ok(());
+    }
+    if step.builtin.is_some() {
+        return Err(Error::invalid(format!(
+            "step '{}' is a built-in, and only a step an agent carries out can run in a clean room",
+            step.name
+        )));
+    }
+    if step.script.is_some() {
+        return Err(Error::invalid(format!(
+            "step '{}' is a script, and only a step an agent carries out can run in a clean room — \
+             take the script off to put it in one",
+            step.name
+        )));
+    }
+    Ok(())
 }
 
 /// The library action a placement may stand on has to be within reach of the automation's project: its
@@ -3677,10 +3704,12 @@ pub fn step_add(tx: &WriteTx<'_>, action_id: i64, new: NewStep) -> Result<Automa
         show_decisions: new.show_decisions,
         show_comments: new.show_comments,
         expected_minutes,
+        clean_room: new.clean_room,
         order_key,
         created_at: now,
         updated_at: now,
     };
+    checked_clean_room(&step)?;
     emit_create(tx, record::automation_action_step(&step))?;
     born_with_exits(tx, AutomationOwner::Step, id)?;
     if action.entry_step_id.is_none() {
@@ -3809,7 +3838,8 @@ fn write_step(
 
 /// Change a step. Only the `Some` fields are written. `script` turns the step into a script, or with
 /// `Some(None)` back into a step an agent carries out; it is written whole. `expected_minutes` with
-/// `Some(None)` puts the step back on the default.
+/// `Some(None)` puts the step back on the default. A step that ends up both in a clean room and a script
+/// or a built-in is refused ([`checked_clean_room`]).
 #[allow(clippy::too_many_arguments)]
 pub fn step_update(
     tx: &WriteTx<'_>,
@@ -3825,6 +3855,7 @@ pub fn step_update(
     show_comments: Option<bool>,
     script: Option<Option<NewScript>>,
     expected_minutes: Option<Option<i64>>,
+    clean_room: Option<bool>,
 ) -> Result<AutomationStep> {
     let before = live_step(tx, id)?;
     rewritable(tx, Def::Step(id))?;
@@ -3862,6 +3893,10 @@ pub fn step_update(
     if let Some(expected_minutes) = expected_minutes {
         after.expected_minutes = checked_expected_minutes(expected_minutes)?;
     }
+    if let Some(clean_room) = clean_room {
+        after.clean_room = clean_room;
+    }
+    checked_clean_room(&after)?;
     after.updated_at = Timestamp::now();
     emit_update(
         tx,
@@ -8312,7 +8347,7 @@ mod tests {
             let action = action_add(tx, None, "確かめる", "").expect("add action");
             let step = step_add(tx, action.id, NewStep::new("待つ", "wait")).expect("add step");
             let update = |script| {
-                step_update(tx, step.id, None, None, None, None, None, None, None, None, None, script, None)
+                step_update(tx, step.id, None, None, None, None, None, None, None, None, None, script, None, None)
             };
             update(Some(Some(a_script(None)))).expect("make it a script");
             let read = live_step(tx, step.id).unwrap();
@@ -8351,7 +8386,7 @@ mod tests {
             }
 
             let update = |minutes| {
-                step_update(tx, step.id, None, None, None, None, None, None, None, None, None, None, minutes)
+                step_update(tx, step.id, None, None, None, None, None, None, None, None, None, None, minutes, None)
             };
             update(Some(Some(20))).expect("write it");
             assert_eq!(live_step(tx, step.id).unwrap().expected_minutes, Some(20));
@@ -8376,10 +8411,112 @@ mod tests {
             assert!(!saved.steps.contains("expected_minutes"), "{}", saved.steps);
             assert!(!action_unsaved(tx.conn(), action.id).expect("unsaved"));
 
-            step_update(tx, step.id, None, None, None, None, None, None, None, None, None, None, Some(Some(20)))
+            step_update(tx, step.id, None, None, None, None, None, None, None, None, None, None, Some(Some(20)), None)
                 .expect("write how long it takes");
             assert!(action_unsaved(tx.conn(), action.id).expect("unsaved"), "a written time is part of the version");
             assert!(action_save(tx, action.id).expect("save again").steps.contains("\"expected_minutes\":20"));
+        });
+    }
+
+    /// **A step is put in a clean room and taken out by its switch**, written when it is added or
+    /// afterwards, and the rest of the step is left as it was.
+    #[test]
+    fn a_step_is_put_in_a_clean_room_and_taken_out() {
+        with_tx(|tx| {
+            let action = action_add(tx, None, "確かめる", "").expect("add action");
+            let plain = step_add(tx, action.id, NewStep::new("書く", "write")).expect("add step");
+            assert!(!plain.clean_room, "a step starts outside one");
+            let born = step_add(tx, action.id, NewStep { clean_room: true, ..NewStep::new("読む", "read") })
+                .expect("add a step in a clean room");
+            assert!(live_step(tx, born.id).unwrap().clean_room);
+
+            let update = |clean_room| {
+                step_update(tx, plain.id, None, None, None, None, None, None, None, None, None, None, None, clean_room)
+            };
+            update(Some(true)).expect("put it in one");
+            let read = live_step(tx, plain.id).unwrap();
+            assert!(read.clean_room);
+            assert_eq!(read.prompt, "write");
+            update(None).expect("leave it alone");
+            assert!(live_step(tx, plain.id).unwrap().clean_room);
+            update(Some(false)).expect("take it out");
+            assert!(!live_step(tx, plain.id).unwrap().clean_room);
+        });
+    }
+
+    /// **A clean room may wait for a person** (`AMB-D-1227`): what a person types into the pane is
+    /// something they chose to hand over, so the two switches are written together.
+    #[test]
+    fn a_step_in_a_clean_room_may_wait_for_a_person() {
+        with_tx(|tx| {
+            let action = action_add(tx, None, "確かめる", "").expect("add action");
+            let step = step_add(tx, action.id, NewStep { clean_room: true, interactive: true, ..NewStep::new("聞く", "ask") })
+                .expect("add an interactive step in a clean room");
+            let read = live_step(tx, step.id).unwrap();
+            assert!(read.clean_room && read.interactive);
+        });
+    }
+
+    /// **Only a step an agent carries out runs in a clean room**: a script written with the switch is
+    /// refused, whichever of the two is there first, and so is a built-in. Taking the script off in the
+    /// same update lets the switch through.
+    #[test]
+    fn a_script_or_a_builtin_step_is_not_put_in_a_clean_room() {
+        with_tx(|tx| {
+            let action = action_add(tx, None, "確かめる", "").expect("add action");
+            let both = NewStep { clean_room: true, script: Some(a_script(Some(5))), ..NewStep::new("待つ", "") };
+            assert!(matches!(step_add(tx, action.id, both), Err(Error::Invalid(_))), "a script and the switch at once");
+
+            let update = |id, script, clean_room| {
+                step_update(tx, id, None, None, None, None, None, None, None, None, None, script, None, clean_room)
+            };
+            let script = step_add(tx, action.id, NewStep { script: Some(a_script(None)), ..NewStep::new("走らせる", "") })
+                .expect("add a script step");
+            assert!(matches!(update(script.id, None, Some(true)), Err(Error::Invalid(_))), "a script step put in one");
+            assert!(!live_step(tx, script.id).unwrap().clean_room, "a refusal writes nothing");
+            update(script.id, Some(None), Some(true)).expect("the script taken off, and the switch on");
+            let read = live_step(tx, script.id).unwrap();
+            assert!(read.clean_room && read.script.is_none());
+
+            let roomed = step_add(tx, action.id, NewStep { clean_room: true, ..NewStep::new("読む", "read") })
+                .expect("add a step in a clean room");
+            assert!(
+                matches!(update(roomed.id, Some(Some(a_script(None))), None), Err(Error::Invalid(_))),
+                "a script given to a step in one"
+            );
+            assert_eq!(live_step(tx, roomed.id).unwrap().script, None);
+            update(roomed.id, Some(Some(a_script(None))), Some(false)).expect("the switch off, and the script on");
+
+            // A built-in's step is refused before this is read (`rewritable`), so the check is read alone.
+            let builtin = AutomationStep {
+                name: "stamp".into(),
+                builtin: Some("test_stamp".into()),
+                clean_room: true,
+                ..AutomationStep::default()
+            };
+            assert!(matches!(checked_clean_room(&builtin), Err(Error::Invalid(_))));
+        });
+    }
+
+    /// **A version saved before steps said whether they run in a clean room is still the action as it
+    /// stands**: a step outside one writes no `clean_room` into the version's JSON, so an older version,
+    /// which has no such key, is not taken for unsaved work. A step in one writes it, and reads it back.
+    #[test]
+    fn a_step_outside_a_clean_room_leaves_a_saved_version_saved() {
+        with_tx(|tx| {
+            let action = action_add(tx, None, "確かめる", "").expect("add action");
+            let step = fill(tx, action.id);
+            let saved = action_save(tx, action.id).expect("save");
+            assert!(!saved.steps.contains("clean_room"), "{}", saved.steps);
+            assert!(!action_unsaved(tx.conn(), action.id).expect("unsaved"));
+
+            step_update(tx, step.id, None, None, None, None, None, None, None, None, None, None, None, Some(true))
+                .expect("put it in a clean room");
+            assert!(action_unsaved(tx.conn(), action.id).expect("unsaved"), "the switch is part of the version");
+            let saved = action_save(tx, action.id).expect("save again");
+            assert!(saved.steps.contains("\"clean_room\":true"), "{}", saved.steps);
+            let steps: Vec<AutomationStep> = serde_json::from_str(&saved.steps).expect("read the version back");
+            assert!(steps.iter().find(|s| s.id == step.id).expect("the step").clean_room);
         });
     }
 
@@ -8522,7 +8659,7 @@ mod tests {
             assert_eq!(wires.len(), 1, "the input carried from the action into the step");
 
             let prompt = Some("もう一度見る");
-            step_update(tx, step.id, None, prompt, None, None, None, None, None, None, None, None, None)
+            step_update(tx, step.id, None, prompt, None, None, None, None, None, None, None, None, None, None)
                 .expect("write on");
             port_delete(tx, found.id).expect("take the output away");
             let second = action_version_add(tx, action.id).expect("save again");
@@ -8614,7 +8751,7 @@ mod tests {
             action_update(tx, action.id, Some("見直す"), None).expect("rename");
             assert!(!action_unsaved(tx.conn(), action.id).expect("unsaved"), "the name is not part of a version");
             let prompt = Some("もう一度見る");
-            step_update(tx, step.id, None, prompt, None, None, None, None, None, None, None, None, None)
+            step_update(tx, step.id, None, prompt, None, None, None, None, None, None, None, None, None, None)
                 .expect("write on the step");
             assert!(action_unsaved(tx.conn(), action.id).expect("unsaved"), "a step is saved with its action");
             let second = action_save(tx, action.id).expect("save again");
@@ -8637,7 +8774,7 @@ mod tests {
             assert_eq!(action_discard(tx, action.id).expect("nothing to discard").id, first.id);
 
             let prompt = Some("もう一度見る");
-            step_update(tx, step.id, None, prompt, None, None, None, None, None, None, None, None, None)
+            step_update(tx, step.id, None, prompt, None, None, None, None, None, None, None, None, None, None)
                 .expect("write on the step");
             let added = step_add(tx, action.id, NewStep::new("直す", "直す")).expect("add a step");
             action_update(tx, action.id, Some("見直す"), None).expect("rename");
@@ -9165,7 +9302,7 @@ mod rewritten_under_a_run {
         );
         not_held(
             "rewrite a step",
-            step_update(tx, step.id, None, Some("again"), None, None, None, None, None, None, None, None, None),
+            step_update(tx, step.id, None, Some("again"), None, None, None, None, None, None, None, None, None, None),
         );
         not_held("reorder a step", step_move(tx, step.id, Position::Bottom));
         not_held("delete a step", step_delete(tx, step.id));
@@ -9257,7 +9394,7 @@ mod rewritten_under_a_run {
                 let moved = action_set_scope(tx, p.first_action.id, None).expect("to the device");
                 assert_eq!(moved.project_id, None);
                 let step = only_step(tx, &p.first_action);
-                step_update(tx, step.id, None, Some("look again"), None, None, None, None, None, None, None, None, None)
+                step_update(tx, step.id, None, Some("look again"), None, None, None, None, None, None, None, None, None, None)
                     .expect("rewrite a step");
 
                 assert_eq!(copied(tx, &run), before);

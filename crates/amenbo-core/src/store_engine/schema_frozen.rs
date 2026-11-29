@@ -179,7 +179,8 @@
 //! | v151 | `39e8efddd` | |
 //! | v152 | `fbcb2e2d9` | byte-identical to v151 (v152 lays the file out; no table changes) |
 //! | v153 | `4cd87763f` | byte-identical to v152 (v153 rewrites rows only) |
-//! | v154 | this commit | |
+//! | v154 | `4a877f0e0` | |
+//! | v155 | this commit | |
 //!
 //! [`super::migrate::BASELINE_VERSION`] itself is **not** here: this repository's history begins with the
 //! chain already at [`OLDEST_FROZEN_VERSION`], so no build in it ever emitted a v2 store and there is no
@@ -355,6 +356,7 @@ pub fn frozen(version: i64) -> Option<&'static str> {
         152 => include_str!("schema_frozen/v152.sql"),
         153 => include_str!("schema_frozen/v153.sql"),
         154 => include_str!("schema_frozen/v154.sql"),
+        155 => include_str!("schema_frozen/v155.sql"),
         _ => return None,
     })
 }

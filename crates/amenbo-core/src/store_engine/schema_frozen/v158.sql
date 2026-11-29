@@ -415,17 +415,6 @@ CREATE TABLE IF NOT EXISTS automation_step_file (
     created_at TEXT NOT NULL DEFAULT '' CHECK(created_at = '' OR created_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z'),
     updated_at TEXT NOT NULL DEFAULT '' CHECK(updated_at = '' OR updated_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z')
 );
-CREATE TABLE IF NOT EXISTS automation_step_mcp (
-    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
-    step_id BIGINT NOT NULL DEFAULT 0,
-    name TEXT NOT NULL DEFAULT '',
-    command TEXT NOT NULL DEFAULT '',
-    args TEXT NOT NULL DEFAULT '',
-    tools TEXT NOT NULL DEFAULT '',
-    order_key TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT '' CHECK(created_at = '' OR created_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z'),
-    updated_at TEXT NOT NULL DEFAULT '' CHECK(updated_at = '' OR updated_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z')
-);
 CREATE TABLE IF NOT EXISTS automation_edge (
     id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
     owner_kind TEXT NOT NULL DEFAULT '' CHECK(owner_kind IN ('', 'automation', 'action')),
@@ -465,7 +454,6 @@ CREATE TABLE IF NOT EXISTS automation_action_version (
     wires TEXT NOT NULL DEFAULT '',
     one_at_a_time BOOLEAN NOT NULL DEFAULT 0 CHECK(one_at_a_time IN (0, 1)),
     files TEXT NOT NULL DEFAULT '',
-    mcp TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT '' CHECK(created_at = '' OR created_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z'),
     updated_at TEXT NOT NULL DEFAULT '' CHECK(updated_at = '' OR updated_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z'),
     UNIQUE (action_id, version)
@@ -608,6 +596,7 @@ CREATE TABLE IF NOT EXISTS automation_run_step (
     placement_id BIGINT,
     step_id BIGINT,
     placed TEXT NOT NULL DEFAULT '',
+    room TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT '' CHECK(created_at = '' OR created_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z'),
     updated_at TEXT NOT NULL DEFAULT '' CHECK(updated_at = '' OR updated_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z')
 );

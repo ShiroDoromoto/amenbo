@@ -1871,6 +1871,9 @@ datasets! {
     // down as, and where it came from — the input's port, or the file to read's path, the attachment
     // that keeps what it held, and whether it was put down empty for want of one. '' on every other
     // step, and on one whose files were not put down.
+    //
+    // `room` is where a clean-room step's room is (`AMB-D-1226`): the folder chosen for it as it was
+    // opened, outside every git repository, and removed once the step is closed. '' on every other step.
     automation_run_step {
         run_id: fk("automation_run", "RESTRICT"),
         run_task_id: fk_opt("automation_run_task", "RESTRICT"),
@@ -1887,6 +1890,7 @@ datasets! {
         placement_id: col(KEY_REF_OPT),
         step_id: col(KEY_REF_OPT),
         placed: col(REQ),
+        room: col(REQ),
     }
 
     // **One value that went in or came out of a step execution**, under the port it went through —

@@ -1099,6 +1099,7 @@ pub fn automation_run_step(s: &AutomationRunStep) -> Record {
                 ("placement_id", kv_opt(&s.placement_id)),
                 ("step_id", kv_opt(&s.step_id)),
                 ("placed", tv(&s.placed)),
+                ("room", tv(&s.room)),
             ],
             &s.created_at,
             &s.updated_at,

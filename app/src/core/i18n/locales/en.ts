@@ -1531,6 +1531,7 @@ const ui = {
   "auto.actions.notePlaceholder": "A line for the list",
   "auto.act.placedOn": "Placed on",
   "auto.step.interactive": "It may wait for a person's reply",
+  "auto.step.cleanRoom": "Run it in a clean room",
   "auto.step.byAi": "AI",
   "auto.step.byScript": "Script",
   "auto.step.program": "Command",

@@ -707,6 +707,9 @@ pub fn automation_action_abandon(id: i64) -> Result<WriteAck, CmdError> {
 ///
 /// The script is the same (`AMB-D-1016`): `clear_script` makes the step one an AI carries out again,
 /// and a `program` writes the script whole, with the arguments and the timeout beside it.
+///
+/// `clean_room` switches the step into a clean room or out of one. Core refuses it beside a script, and
+/// on a step that holds a task port.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn automation_step_edit(
@@ -725,6 +728,7 @@ pub fn automation_step_edit(
     args: Option<Vec<String>>,
     timeout_minutes: Option<i64>,
     clear_script: Option<bool>,
+    clean_room: Option<bool>,
 ) -> Result<WriteAck, CmdError> {
     let work_dir = match (clear_work_dir, work_dir.as_deref()) {
         (Some(true), _) => Some(None),
@@ -749,7 +753,7 @@ pub fn automation_step_edit(
             task_comments,
             script,
             None,
-            None,
+            clean_room,
         )?;
         Ok(())
     })?;
@@ -3857,6 +3861,7 @@ fn step_dto(view: automation_view::StepView) -> AutomationStepDto {
         show_notes: step.show_notes,
         show_decisions: step.show_decisions,
         show_comments: step.show_comments,
+        clean_room: step.clean_room,
         exits: view.exits.into_iter().map(exit_dto).collect(),
         inputs: view.inputs.into_iter().map(port_dto).collect(),
     }

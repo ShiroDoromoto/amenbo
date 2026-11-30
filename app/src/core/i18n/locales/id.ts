@@ -1287,6 +1287,7 @@ export const id: Translation = {
     "auto.actions.notePlaceholder": "Satu baris untuk daftar",
     "auto.act.placedOn": "Ditempatkan di",
     "auto.step.interactive": "Boleh menunggu balasan orang",
+    "auto.step.cleanRoom": "Jalankan di ruang bersih",
     "auto.step.byAi": "AI",
     "auto.step.byScript": "Skrip",
     "auto.step.program": "Perintah",

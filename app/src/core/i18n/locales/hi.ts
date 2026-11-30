@@ -1286,6 +1286,7 @@ export const hi: Translation = {
     "auto.actions.notePlaceholder": "सूची के लिए एक पंक्ति",
     "auto.act.placedOn": "जहाँ रखा गया है",
     "auto.step.interactive": "यह किसी व्यक्ति के जवाब का इंतज़ार कर सकता है",
+    "auto.step.cleanRoom": "इसे क्लीन रूम में चलाएँ",
     "auto.step.byAi": "AI",
     "auto.step.byScript": "स्क्रिप्ट",
     "auto.step.program": "कमांड",

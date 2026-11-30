@@ -1288,6 +1288,7 @@ export const zhHans: Translation = {
     "auto.actions.notePlaceholder": "列表里的一句话",
     "auto.act.placedOn": "放置在",
     "auto.step.interactive": "可以等人回复",
+    "auto.step.cleanRoom": "在洁净室中运行",
     "auto.step.byAi": "AI",
     "auto.step.byScript": "脚本",
     "auto.step.program": "命令",

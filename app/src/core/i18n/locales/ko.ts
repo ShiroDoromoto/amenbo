@@ -1283,6 +1283,7 @@ export const ko: Translation = {
     "auto.actions.notePlaceholder": "목록에 나올 한 줄",
     "auto.act.placedOn": "배치된 오토메이션",
     "auto.step.interactive": "사람의 답을 기다려도 됨",
+    "auto.step.cleanRoom": "클린룸에서 실행",
     "auto.step.byAi": "AI",
     "auto.step.byScript": "스크립트",
     "auto.step.program": "명령",

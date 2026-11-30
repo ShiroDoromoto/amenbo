@@ -1303,6 +1303,7 @@ export const ru: Translation = {
     "auto.actions.notePlaceholder": "Строка для списка",
     "auto.act.placedOn": "Размещено в",
     "auto.step.interactive": "Может ждать ответа человека",
+    "auto.step.cleanRoom": "Запускать в чистой комнате",
     "auto.step.byAi": "ИИ",
     "auto.step.byScript": "Скрипт",
     "auto.step.program": "Команда",

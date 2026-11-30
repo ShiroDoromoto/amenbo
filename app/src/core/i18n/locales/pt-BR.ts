@@ -1299,6 +1299,7 @@ export const ptBR: Translation = {
     "auto.actions.notePlaceholder": "Uma linha para a lista",
     "auto.act.placedOn": "Colocada em",
     "auto.step.interactive": "Pode esperar a resposta de uma pessoa",
+    "auto.step.cleanRoom": "Executar em uma sala limpa",
     "auto.step.byAi": "IA",
     "auto.step.byScript": "Script",
     "auto.step.program": "Comando",

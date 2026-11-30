@@ -3970,6 +3970,9 @@ pub struct AutomationStepDto {
     pub(crate) show_notes: bool,
     pub(crate) show_decisions: bool,
     pub(crate) show_comments: bool,
+    /// Whether an AI carries the step out in a clean room — handed only its files and its prompt.
+    /// The `show_*` flags above keep what was written; a clean room turns them all off when it runs.
+    pub(crate) clean_room: bool,
     pub(crate) exits: Vec<AutomationExitDto>,
     /// What this step takes in, in declaration order.
     pub(crate) inputs: Vec<AutomationPortDto>,

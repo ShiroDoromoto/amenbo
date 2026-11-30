@@ -1290,6 +1290,7 @@ export const de: Translation = {
     "auto.actions.notePlaceholder": "Eine Zeile für die Liste",
     "auto.act.placedOn": "Platziert in",
     "auto.step.interactive": "Er darf auf die Antwort eines Menschen warten",
+    "auto.step.cleanRoom": "In einem Reinraum ausführen",
     "auto.step.byAi": "KI",
     "auto.step.byScript": "Skript",
     "auto.step.program": "Befehl",

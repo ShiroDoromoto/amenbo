@@ -14,8 +14,10 @@
 //! **A step that may wait for a person keeps its agent's standard input open** (`AMB-D-1227`,
 //! [`Talk::Turns`]): what the person sends from the pane goes in as the next message ([`Input::say`]),
 //! and the input is closed once the agent has finished a turn with its way-out file written, or the
-//! person ends it ([`Input::close`]). A step that does not is handed its prompt and its input closed
-//! ([`Talk::Once`]).
+//! person ends it ([`Input::close`]). The person can also stop the reply the agent is writing without
+//! ending it ([`Input::interrupt`]): the turn ends, and the agent waits for what they send next. A step
+//! that does not is handed its prompt and its input closed ([`Talk::Once`]), so nothing reaches its
+//! agent once it has started.
 //!
 //! **There is no time limit.** A clean-room step runs until it ends, or until the run it belongs to stops
 //! being under way.
@@ -30,6 +32,7 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Child, ChildStdin, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -73,6 +76,19 @@ pub fn user_line(text: &str) -> String {
     format!("{line}\n")
 }
 
+/// **A request to stop the reply the agent is writing, as a line of stream-json on its standard input**:
+/// a `control_request` whose `request` is `interrupt`, under `request_id`, a line feed after it. The
+/// agent answers it with a `control_response`, and ends the turn it is in with a `result` line that says
+/// it was cut short (`terminal_reason: aborted_streaming`); its session goes on.
+pub fn interrupt_line(request_id: &str) -> String {
+    let line = serde_json::json!({
+        "type": "control_request",
+        "request_id": request_id,
+        "request": {"subtype": "interrupt"},
+    });
+    format!("{line}\n")
+}
+
 /// **The way into a clean-room agent's standard input**, kept open while it waits for a person
 /// ([`Talk::Turns`]). A clone is the same way in: whoever closes it closes it for all of them.
 ///
@@ -100,6 +116,17 @@ impl Input {
     pub fn say(&self, text: &str) -> bool {
         let open = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         open.as_ref().is_some_and(|into| into.send(user_line(text).into_bytes()).is_ok())
+    }
+
+    /// **Stop the reply the agent is writing** ([`interrupt_line`]), and answer whether the request was
+    /// taken: `false` once the input is closed. The input stays open: the turn ends, and the agent waits
+    /// for the next message — unless its way-out file is there by then, which closes it as any turn's
+    /// end does ([`Talk::Turns`]).
+    pub fn interrupt(&self) -> bool {
+        static ASKED: AtomicU64 = AtomicU64::new(0);
+        let id = format!("amenbo-interrupt-{}", ASKED.fetch_add(1, Ordering::Relaxed) + 1);
+        let open = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        open.as_ref().is_some_and(|into| into.send(interrupt_line(&id).into_bytes()).is_ok())
     }
 
     /// **Close the agent's standard input** once what it was already handed is written. The agent ends
@@ -142,7 +169,8 @@ pub struct Waited {
 /// waiting for a reader. Why it could not be started comes back in the OS's words.
 ///
 /// What it prints is handed to `echo` as it is read, stdout and stderr as one stream in the order they
-/// were written — for the app to draw it in the run's pane while it runs.
+/// were written — for the app to draw it in the run's pane while it runs
+/// ([`super::automation_clean_room_view::View`]).
 pub fn start(
     program: &str,
     args: &[String],
@@ -306,6 +334,7 @@ mod tests {
             std::fs::read_to_string(dir.join("args")).expect("args").lines().map(str::to_string).collect();
         assert_eq!(handed, args, "every argument as one, in order, and nothing else");
         assert_eq!(handed[handed.len() - 2..], ["--model".to_string(), "opus".to_string()]);
+        assert!(handed.iter().any(|arg| arg == "--include-partial-messages"), "streamed as it is written: {handed:?}");
         assert_eq!(std::fs::read_to_string(dir.join("stdin")).expect("stdin"), prompt, "the prompt, then the end");
         let cwd = std::fs::read_to_string(dir.join("cwd")).expect("cwd");
         assert_eq!(Path::new(cwd.trim()), room.canonicalize().expect("room"), "started in the room");
@@ -545,6 +574,49 @@ mod tests {
         assert!(waited.ended.as_ref().is_ok_and(ExitStatus::success), "{:?}", waited.ended);
         assert!(dir.join("closed").exists());
         assert!(!room.join("x9y8z7.txt").exists());
+        crate::tmpdir::clear_room(&room);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// **The person stopping the reply is one `control_request` line asking for `interrupt`**, after
+    /// what was handed before it; the input stays open, and the agent waits for the next message.
+    #[cfg(unix)]
+    #[test]
+    fn an_interrupt_is_one_control_request_line_and_leaves_the_input_open() {
+        let dir = amenbo_scratch::scratch("clean-room-turns-interrupt");
+        let program = turns_stand_in(&dir, "x9y8z7.txt");
+        let room = make_room();
+        let first = "随筆を書く。";
+
+        let started = start(
+            program.to_str().expect("utf-8"),
+            &[],
+            &room,
+            first,
+            Talk::Turns { exit_file: "x9y8z7.txt" },
+            |_| {},
+        )
+        .expect("started");
+        let input = started.input().expect("a way in");
+        let waiting = std::thread::spawn(move || started.wait(in_a_minute()));
+        assert!(comes_true(|| read_in(&dir) == user_line(first)), "{:?}", read_in(&dir));
+
+        assert!(input.interrupt());
+        assert!(comes_true(|| read_in(&dir).lines().count() == 2), "{:?}", read_in(&dir));
+        let read = read_in(&dir);
+        let asked: serde_json::Value = serde_json::from_str(read.lines().nth(1).expect("a second line")).expect("json");
+        assert_eq!(asked["type"], "control_request");
+        assert_eq!(asked["request"], serde_json::json!({"subtype": "interrupt"}));
+        let id = asked["request_id"].as_str().expect("a request id");
+        assert_eq!(read.lines().nth(1).map(|l| format!("{l}\n")), Some(interrupt_line(id)));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!dir.join("closed").exists(), "the input is still open");
+        assert!(!waiting.is_finished(), "the agent waits for the person");
+
+        assert!(input.say("WAY-OUT を書いて。"));
+        let waited = waiting.join().expect("waited");
+        assert!(waited.ended.as_ref().is_ok_and(ExitStatus::success), "{:?}", waited.ended);
+        assert!(!input.interrupt(), "nothing is taken once the input is closed");
         crate::tmpdir::clear_room(&room);
         std::fs::remove_dir_all(&dir).ok();
     }

@@ -711,7 +711,9 @@ pub static LAUNCHES: &[Launch] = &[
         // model the person chose is not come back to by leaving it off later (`AMB-T-4694`).
         model_on_the_way_back: false,
         // `-p` runs once and exits, and takes its prompt on standard input when none is on the line.
-        // Its stream-json output is refused under `-p` without `--verbose`. `--restricted` takes off the
+        // Its stream-json output is refused under `-p` without `--verbose`, and
+        // `--include-partial-messages` prints the sentence it writes and a tool's arguments as they are
+        // made, for the pane to draw (`crate::ops::automation_clean_room_view`). `--restricted` takes off the
         // tools that run commands and the user's, project's and local settings, and keeps the file tools
         // inside the working folder; `--strict-mcp-config` starts no MCP server but those named in a
         // `--mcp-config` on the same line (`mcp_args`), and none at all without one; `--tools` names
@@ -726,6 +728,7 @@ pub static LAUNCHES: &[Launch] = &[
                 "--verbose",
                 "--output-format",
                 "stream-json",
+                "--include-partial-messages",
                 "--restricted",
                 "--strict-mcp-config",
                 "--tools",
@@ -1618,7 +1621,8 @@ mod tests {
     }
 
     /// **Claude Code is the one provider started in a clean room, and its line keeps out what the step
-    /// was not handed** (`AMB-D-1226`): it runs once and exits, writes stream-json, takes no settings,
+    /// was not handed** (`AMB-D-1226`): it runs once and exits, writes stream-json — the sentence it
+    /// writes as it is written, for the pane to draw — takes no settings,
     /// MCP server, command-running tool or session past the run, asks nobody anything, and carries no
     /// prompt and no output schema on the line. The model goes after it, and a blank one is left off.
     #[test]
@@ -1643,7 +1647,14 @@ mod tests {
             let at = line.iter().position(|arg| arg == flag).unwrap_or_else(|| panic!("{flag} in {line:?}"));
             assert_eq!(line.get(at + 1).map(String::as_str), Some(value), "{flag}");
         }
-        for flag in ["-p", "--verbose", "--restricted", "--strict-mcp-config", "--no-session-persistence"] {
+        for flag in [
+            "-p",
+            "--verbose",
+            "--include-partial-messages",
+            "--restricted",
+            "--strict-mcp-config",
+            "--no-session-persistence",
+        ] {
             assert!(line.iter().any(|arg| arg == flag), "{flag} in {line:?}");
         }
         for flag in ["--json-schema", "--mcp-config", "--model", "--resume", "--session-id", "--input-format"] {

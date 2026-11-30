@@ -1968,6 +1968,9 @@ button.feed__target:hover { color: var(--c-accent); }
 .autostep__pair--top > .autostep__label { padding-block-start: var(--s-1); }
 .autostep__mono { font-family: var(--font-mono); font-size: var(--fs-md); }
 .autostep__hint { font-size: var(--fs-xs); color: var(--c-text-faint); }
+/* A clean room step's file output with where it is copied to and its extension, and one MCP server
+   being changed: the boxes stacked under what they belong to. */
+.autostep__outfile { display: flex; flex-direction: column; gap: var(--s-1); padding-block: var(--s-1); }
 /* A JSON sample a script step's program is handed or writes, under the line that names it and its
    copy press. */
 .autostep__sample {

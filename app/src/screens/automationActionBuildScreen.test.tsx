@@ -85,6 +85,7 @@ function step(over: Partial<AutomationStepDto> = {}): AutomationStepDto {
     showDecisions: true,
     showComments: true,
     cleanRoom: false,
+    mcp: [],
     exits: [{ id: 10, name: "完了", outputs: [] }, { id: 19, name: "*", outputs: [] }],
     inputs: [],
     ...over,

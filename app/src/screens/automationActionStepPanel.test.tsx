@@ -16,8 +16,9 @@
 // is written with a command, arguments and a timeout in place of the prompt, and switching back to an
 // AI clears it** (`AMB-D-1016`), **showing the `input.json` and each way out's `output.json` it
 // declares, each copied by its press**; **a clean room is an AI's step's switch, under which no task
-// kind is offered and nothing besides the prompt can be handed**; and **deleting asks first**, taking
-// the panel's selection with it.
+// kind is offered and nothing besides the prompt can be handed**, **where each file output writes the
+// path it is copied to and its extension, and MCP servers are added, changed and taken away**; and
+// **deleting asks first**, taking the panel's selection with it.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -38,6 +39,10 @@ const hoisted = vi.hoisted(() => ({
   removeInput: vi.fn(),
   removeStep: vi.fn(),
   setEntry: vi.fn(),
+  editOutput: vi.fn(),
+  addMcp: vi.fn(),
+  editMcp: vi.fn(),
+  removeMcp: vi.fn(),
   confirm: vi.fn(async () => true),
 }));
 
@@ -56,6 +61,10 @@ vi.mock("../core/automations", () => ({
   removeAutomationInput: hoisted.removeInput,
   removeAutomationStep: hoisted.removeStep,
   setAutomationActionEntry: hoisted.setEntry,
+  editAutomationOutput: hoisted.editOutput,
+  addAutomationStepMcp: hoisted.addMcp,
+  editAutomationStepMcp: hoisted.editMcp,
+  removeAutomationStepMcp: hoisted.removeMcp,
 }));
 vi.mock("../core/dialog", () => ({ confirmDialog: hoisted.confirm }));
 vi.mock("../core/boundFolders", () => ({
@@ -85,6 +94,7 @@ function step(over: Partial<AutomationStepDto> = {}): AutomationStepDto {
     showDecisions: true,
     showComments: true,
     cleanRoom: false,
+    mcp: [],
     // What core writes at birth: the unnamed way out, and the error one nobody can delete.
     exits: [{ id: 10, name: "完了", outputs: [] }, { id: 19, name: "*", outputs: [] }],
     inputs: [],
@@ -435,6 +445,110 @@ describe("how the step is carried out", () => {
       await render({ action: room(), stepId: 11, onRemoved: () => undefined });
       await act(async () => container.querySelector<HTMLButtonElement>(".autodecl__plus")!.click());
       expect(offered(container.querySelector(".autoout__kinds")!)).toEqual(noTask);
+    });
+
+    describe("a file output", () => {
+      const report = { name: "report", kind: "file" as const, required: true, placeAt: "docs/review.md" };
+      const withReport = (over: Partial<AutomationStepDto> = {}) =>
+        action({
+          steps: [
+            step({
+              cleanRoom: true,
+              exits: [
+                { id: 10, name: "完了", outputs: [report, { name: "verdict", kind: "value", required: true }] },
+                { id: 19, name: "*", outputs: [] },
+              ],
+              ...over,
+            }),
+          ],
+        });
+      const box = (label: string) => container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+      const leave = (one: HTMLInputElement) =>
+        act(async () => one.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+
+      it("writes where it is copied to and its extension when the caret leaves each box", async () => {
+        await render({ action: withReport(), stepId: 11, onRemoved: () => undefined });
+        const placeAt = box(tf("auto.step.placeAtOf", { name: "report" }))!;
+        expect(placeAt.value).toBe("docs/review.md");
+        await typeInto(placeAt, " out/review.md ");
+        await leave(placeAt);
+        expect(hoisted.editOutput).toHaveBeenCalledWith(10, "report", { placeAt: "out/review.md" });
+        const ext = box(tf("auto.step.extOf", { name: "report" }))!;
+        await typeInto(ext, ".json");
+        await leave(ext);
+        expect(hoisted.editOutput).toHaveBeenCalledWith(10, "report", { ext: ".json" });
+      });
+
+      it("takes what a box held away once it is emptied, and writes nothing it already holds", async () => {
+        await render({ action: withReport(), stepId: 11, onRemoved: () => undefined });
+        const placeAt = box(tf("auto.step.placeAtOf", { name: "report" }))!;
+        await leave(placeAt);
+        expect(hoisted.editOutput).not.toHaveBeenCalled();
+        await typeInto(placeAt, "");
+        await leave(placeAt);
+        expect(hoisted.editOutput).toHaveBeenCalledWith(10, "report", { placeAt: null });
+      });
+
+      it("has no boxes for an output that is not a file, nor on a step that is no clean room", async () => {
+        await render({ action: withReport(), stepId: 11, onRemoved: () => undefined });
+        expect(box(tf("auto.step.placeAtOf", { name: "verdict" }))).toBeNull();
+        await render({ action: withReport({ cleanRoom: false }), stepId: 11, onRemoved: () => undefined });
+        expect(box(tf("auto.step.placeAtOf", { name: "report" }))).toBeNull();
+      });
+    });
+
+    describe("MCP servers", () => {
+      const server = { id: 7, name: "search", command: "/usr/bin/search", args: ["--stdio"], tools: [] };
+      const withServer = () => action({ steps: [step({ cleanRoom: true, mcp: [server] })] });
+      const leave = (one: HTMLElement) =>
+        act(async () => one.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+      /** The first "⋯" inside one section. */
+      const moreOf = (title: string) =>
+        addOf(title).closest(".autosec")!.querySelector<HTMLButtonElement>(".autodecl__more")!;
+
+      it("are not drawn on a step that is no clean room", async () => {
+        await render({ action: action(), stepId: 11, onRemoved: () => undefined });
+        expect(container.textContent).not.toContain(t("auto.step.mcp"));
+      });
+
+      it("are added with a name and the program, and nothing else", async () => {
+        await render({ action: room(), stepId: 11, onRemoved: () => undefined });
+        await act(async () => addOf(t("auto.step.mcp")).click());
+        const line = declareLine(t("auto.step.mcpName"));
+        const [name, command] = [...line.querySelectorAll("input")];
+        expect(button(t("auto.step.add")).disabled).toBe(true);
+        await typeInto(name, "search");
+        await typeInto(command, "/usr/bin/search");
+        await act(async () => button(t("auto.step.add")).click());
+        expect(hoisted.addMcp).toHaveBeenCalledWith(11, {
+          name: "search",
+          command: "/usr/bin/search",
+          args: [],
+          tools: [],
+        });
+      });
+
+      it("are changed field by field on their ⋯, the tools written whole", async () => {
+        await render({ action: withServer(), stepId: 11, onRemoved: () => undefined });
+        expect(container.textContent).toContain("/usr/bin/search");
+        await act(async () => moreOf(t("auto.step.mcp")).click());
+        const tools = container.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${t("auto.step.mcpTools")}"]`)!;
+        await typeInto(tools, "find\n\nread\n");
+        await leave(tools);
+        expect(hoisted.editMcp).toHaveBeenCalledWith(7, { tools: ["find", "read"] });
+        const name = container.querySelector<HTMLInputElement>(`input[aria-label="${t("auto.step.mcpName")}"]`)!;
+        await typeInto(name, "");
+        await leave(name);
+        expect(name.value).toBe("search");
+        expect(hoisted.editMcp).toHaveBeenCalledTimes(1);
+      });
+
+      it("are taken away by the press on their ⋯", async () => {
+        await render({ action: withServer(), stepId: 11, onRemoved: () => undefined });
+        await act(async () => moreOf(t("auto.step.mcp")).click());
+        await act(async () => button(t("auto.step.remove")).click());
+        expect(hoisted.removeMcp).toHaveBeenCalledWith(7);
+      });
     });
 
     it("still offers the task kinds on a step that is no clean room", async () => {

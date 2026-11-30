@@ -1293,6 +1293,7 @@ export const de: Translation = {
     "auto.act.placedOn": "Platziert in",
     "auto.step.interactive": "Er darf auf die Antwort eines Menschen warten",
     "auto.step.cleanRoom": "In einem Reinraum ausführen",
+    "auto.step.cleanRoomHint": "Die KI arbeitet in einem temporären Ordner nur mit ihrem Prompt und den Dateien, die du ihr gibst. Notizen, Entscheidungen und Kommentare der Aufgabe, der bisherige Verlauf, die Antworten der Einstellungen und Amenbos Vorspann erreichen sie nicht – so lenkt nichts, was du nicht übergeben hast, ihre Arbeit ab. Vorerst kann nur Claude Code so laufen. Claude Code gibt ihr trotzdem die E-Mail-Adresse des angemeldeten Kontos, und Amenbo kann das nicht verhindern. Amenbo verspricht nicht, sie von anderen Ordnern fernzuhalten oder zu verhindern, dass etwas nach außen gelangt.",
     "auto.step.files": "Dateien zum Lesen",
     "auto.step.fileName": "Name",
     "auto.step.filePath": "Relativer Pfad",

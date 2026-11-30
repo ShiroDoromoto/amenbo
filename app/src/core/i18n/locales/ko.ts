@@ -1286,6 +1286,7 @@ export const ko: Translation = {
     "auto.act.placedOn": "배치된 오토메이션",
     "auto.step.interactive": "사람의 답을 기다려도 됨",
     "auto.step.cleanRoom": "클린룸에서 실행",
+    "auto.step.cleanRoomHint": "AI는 임시 폴더에서 프롬프트와 넘겨준 파일만으로 작업합니다. 작업의 노트·결정·댓글, 지금까지의 실행 경과, 설정의 답, Amenbo의 머리말은 AI에게 전달되지 않으므로, 넘기지 않은 것에 작업이 끌려가지 않습니다. 지금은 Claude Code만 실행할 수 있습니다. Claude Code는 로그인한 계정의 이메일 주소를 여전히 AI에게 넘기며, Amenbo는 이를 막을 수 없습니다. Amenbo는 AI가 다른 폴더를 건드리지 않는다거나 정보가 밖으로 나가지 않는다고 약속하지 않습니다.",
     "auto.step.files": "읽게 할 파일",
     "auto.step.fileName": "이름",
     "auto.step.filePath": "상대 경로",

@@ -1295,6 +1295,7 @@ export const ja: Translation = {
     "auto.act.placedOn": "置いているオートメーション",
     "auto.step.interactive": "人の返事を待ってよい",
     "auto.step.cleanRoom": "クリーンルームで動かす",
+    "auto.step.cleanRoomHint": "AI を一時フォルダで動かし、プロンプトと渡したファイルだけで作業させる。タスクの本文・決定・コメント、ここまでの経過、設定の答え、Amenbo の前文は AI に渡らない。渡していないものに作業が引きずられないようにするための切り替え。クリーンルームで動かせるのは、今は Claude Code だけ。Claude Code はログイン中のアカウントのメールアドレスを AI に渡し、Amenbo はそれを止められない。ほかのフォルダに触らせないことや、情報を外に出さないことは約束しない。",
     "auto.step.files": "読ませるファイル",
     "auto.step.fileName": "名前",
     "auto.step.filePath": "相対パス",

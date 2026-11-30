@@ -1301,6 +1301,7 @@ export const fr: Translation = {
     "auto.act.placedOn": "Placée dans",
     "auto.step.interactive": "Elle peut attendre la réponse d'une personne",
     "auto.step.cleanRoom": "L'exécuter en salle blanche",
+    "auto.step.cleanRoomHint": "L'IA travaille dans un dossier temporaire avec son prompt et les fichiers que vous lui passez, rien d'autre. Les notes, décisions et commentaires de la tâche, ce que l'exécution a déjà fait, les réponses des réglages et le préambule d'Amenbo ne lui parviennent pas : rien de ce que vous ne lui avez pas passé ne détourne son travail. Pour l'instant, seul Claude Code peut l'exécuter. Claude Code lui transmet quand même l'adresse e-mail du compte connecté, et Amenbo ne peut pas l'empêcher. Amenbo ne promet ni de la tenir à l'écart des autres dossiers, ni d'empêcher des informations de sortir.",
     "auto.step.files": "Fichiers à lire",
     "auto.step.fileName": "Nom",
     "auto.step.filePath": "Chemin relatif",

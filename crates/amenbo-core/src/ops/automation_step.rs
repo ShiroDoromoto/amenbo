@@ -60,8 +60,9 @@ pub struct Opening {
     /// on the setting or the input it names, and every step that reads it reads the same one.
     pub folder: Option<String>,
     /// **What a clean-room step is handed in its room** (`AMB-D-1226`): each input that stands ready
-    /// and each file the step is handed to read, with the random name it is put down as. `None` on a
-    /// step not run in a clean room.
+    /// and each file the step is handed to read, with the random name it is put down as — or, in a test
+    /// run, which makes no room, the sample name that stands in for it. `None` on a step not run in a
+    /// clean room.
     ///
     /// Nothing is put down here: the room is made outside this transaction at the path chosen for it
     /// and kept on the execution ([`AutomationRunStep::room`], [`crate::tmpdir::make_room`]), the files
@@ -267,6 +268,10 @@ pub fn open(
 /// is**, handed its inputs and written down, and neither carried out, held nor waited on — what it
 /// would have done is the test run's to stand in for. Its [`Opening::text`] is empty: no terminal is
 /// started on it.
+///
+/// **A clean-room step makes no room**: no path is chosen for one, and its [`Opening::text`] names its
+/// files by sample names made up from their order ([`super::automation_room::Naming::Sample`]) in place
+/// of the random ones.
 pub(crate) fn open_rehearsing(
     tx: &WriteTx<'_>,
     run_id: i64,
@@ -414,7 +419,7 @@ fn open_as(
         (false, Some(open_now)) => Some(open_now.clone()),
         (false, None) => None,
     };
-    let run_step = new_execution(tx, &run, &def, stretch.as_ref(), now)?;
+    let run_step = new_execution(tx, &run, &def, stretch.as_ref(), now, rehearsing)?;
     for found in &handed {
         write_in(tx, &run_step, found, now)?;
     }
@@ -454,8 +459,12 @@ fn open_as(
     // files lie** (`AMB-D-1229`): no preamble, and nothing of the run or the task.
     let (text, room, room_names) = match def.clean_room {
         true => {
-            let room = room_for(tx, &def, &handed)?;
-            let names = room_names_for(&room, &exits);
+            let naming = match rehearsing {
+                true => super::automation_room::Naming::Sample,
+                false => super::automation_room::Naming::Random,
+            };
+            let room = room_for(tx, &def, &handed, naming)?;
+            let names = room_names_for(&room, &exits, naming);
             (clean_room_prompt(tx, &def, &exits, &names)?, Some(room), Some(names))
         }
         false => (compose(tx, &def, &exits, &handed, start.as_ref(), stretch.as_ref())?, None, None),
@@ -472,7 +481,12 @@ fn open_as(
 /// link attached in place of a file go in as text, and a file as its bytes. A file that is gone is left
 /// out, as an input with nothing in it is, and so is a task: what a task holds is not the room's to
 /// hand.
-fn room_for(tx: &WriteTx<'_>, def: &AutomationRunDef, handed: &[Handed]) -> Result<super::automation_room::Room> {
+fn room_for(
+    tx: &WriteTx<'_>,
+    def: &AutomationRunDef,
+    handed: &[Handed],
+    naming: super::automation_room::Naming,
+) -> Result<super::automation_room::Room> {
     use super::automation_room::{Room, RoomIn};
     let mut ins = Vec::new();
     for one in handed {
@@ -496,7 +510,7 @@ fn room_for(tx: &WriteTx<'_>, def: &AutomationRunDef, handed: &[Handed]) -> Resu
         };
         ins.push((one.port.id, one.port.name.clone(), held));
     }
-    Ok(Room::new(ins, &def.read_files()))
+    Ok(Room::new(ins, &def.read_files(), naming))
 }
 
 /// **Where this step's terminal is opened.** `work_dir_ref` names a setting or an input rather than
@@ -858,13 +872,15 @@ pub(crate) fn let_steps_go(tx: &WriteTx<'_>, going: &[i64], now: Timestamp) -> R
 }
 
 /// Write the execution row. `seq` is the move number within the whole run, so a step the run comes back
-/// to is told apart from the first visit by it.
+/// to is told apart from the first visit by it. A clean-room step is given the path of its room, except
+/// in a test run, which makes none and does not look for where one would go.
 fn new_execution(
     tx: &WriteTx<'_>,
     run: &AutomationRun,
     def: &AutomationRunDef,
     stretch: Option<&AutomationRunTask>,
     now: Timestamp,
+    rehearsing: bool,
 ) -> Result<AutomationRunStep> {
     let moves = read::automation_run_steps_of(tx.conn(), run.id)?;
     let run_step = AutomationRunStep {
@@ -884,7 +900,7 @@ fn new_execution(
         placement_id: def.placement_id,
         step_id: def.step_id,
         placed: String::new(),
-        room: match def.clean_room {
+        room: match def.clean_room && !rehearsing {
             true => crate::tmpdir::room_path()?.to_string_lossy().into_owned(),
             false => String::new(),
         },
@@ -1378,26 +1394,26 @@ pub struct RoomOut {
 }
 
 /// **The names a clean-room step's room gives its files** — each file put down in it under the name
-/// [`super::automation_room::Room`] chose, and a random name of its own, no two alike, for the file it
-/// names its way out in and for each output of each way out but the error one.
+/// [`super::automation_room::Room`] chose, and a name of its own, no two alike, for the file it names its
+/// way out in and for each output of each way out but the error one: at random, or, for a test run,
+/// `exit` and `out-<n>` ([`super::automation_room::Naming`]).
 ///
 /// Everything put down is listed as something to read, the inputs first: the agent sees no other way to
 /// know what they are. The way out is named in a `.txt`, and so is a value. A file output keeps the
 /// extension its port names, or else that of where it is put back, or else is a `.md`.
-fn room_names_for(room: &super::automation_room::Room, exits: &[RunDefExit]) -> RoomNames {
+fn room_names_for(
+    room: &super::automation_room::Room,
+    exits: &[RunDefExit],
+    naming: super::automation_room::Naming,
+) -> RoomNames {
     let mut taken: std::collections::BTreeSet<String> = room.files.iter().map(|f| f.placed_as.clone()).collect();
-    let mut named = |ext: &str| loop {
-        let name = crate::tmpdir::random_name(ext);
-        if taken.insert(name.clone()) {
-            break name;
-        }
-    };
     let read = room.files.iter().map(|f| RoomFile { name: f.name.clone(), room: f.placed_as.clone() }).collect();
-    let exit = named(".txt");
+    let exit = naming.name("exit", ".txt", &mut taken);
     let mut outs = Vec::new();
     for way in exits.iter().filter(|e| e.name != ERROR_EXIT) {
         for port in &way.outs {
-            outs.push(RoomOut { exit_id: way.id, port_id: port.id, room: named(&out_ext(port)) });
+            let room = naming.name(&format!("out-{}", outs.len() + 1), &out_ext(port), &mut taken);
+            outs.push(RoomOut { exit_id: way.id, port_id: port.id, room });
         }
     }
     RoomNames { read, exit, outs }
@@ -3176,6 +3192,41 @@ mod tests {
             assert!(!opening.text.contains("step-done"), "no way back to Amenbo: {}", opening.text);
             assert!(!opening.text.contains("Found one thing."), "nothing of the run so far: {}", opening.text);
         });
+    }
+
+    /// **A test run makes no room for a clean-room step, and shows its text with sample names**: the
+    /// files are named after their order, the way out in `exit.txt` and each output `out-<n>`, the
+    /// execution is given no room's path, and the text reads the same each time.
+    #[test]
+    fn a_test_run_makes_no_room_and_names_the_files_by_samples() {
+        let rehearsed = || {
+            let mut told = String::new();
+            with_tx(|tx| {
+                let (p, run) = a_clean_room_step(tx);
+                let opened = open_rehearsing(tx, run.id, def_of(tx, &run, &p.second).key(), None).expect("open");
+                let opening = ready(opened);
+                let names = opening.room_names.as_ref().expect("its names");
+                let as_read: Vec<&str> = names.read.iter().map(|f| f.room.as_str()).collect();
+                let samples: Vec<String> = (1..=as_read.len()).map(|n| format!("file-{n}.md")).collect();
+                assert_eq!(as_read, samples, "named after their order");
+                assert_eq!(names.exit, "exit.txt");
+                for (n, out) in names.outs.iter().enumerate() {
+                    assert!(out.room.starts_with(&format!("out-{}.", n + 1)), "{out:?}");
+                }
+                let exits: Vec<RunDefExit> = serde_json::from_str(&opening.run_def.exits).expect("exits");
+                assert_eq!(opening.text, clean_room_prompt(tx, &opening.run_def, &exits, names).expect("told"));
+                for file in &names.read {
+                    assert!(opening.text.contains(&format!("- {}: {}", file.name, file.room)), "{}", opening.text);
+                }
+                assert!(!opening.text.contains("Found one thing."), "nothing of the run so far: {}", opening.text);
+                assert_eq!(opening.run_step.room, "", "no room is chosen");
+                let row = read::automation_run_step(tx.conn(), opening.run_step.id).expect("read").expect("row");
+                assert_eq!(row.room, "", "nor written down");
+                told = opening.text;
+            });
+            told
+        };
+        assert_eq!(rehearsed(), rehearsed(), "the same each time");
     }
 
     /// The working folder with `docs/spec.md` in it, and a blob store.

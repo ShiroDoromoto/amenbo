@@ -2,6 +2,10 @@
 //! ready and each file the step is handed to read, directly inside the room, under a random name of its
 //! own ([`crate::tmpdir::random_name`]).
 //!
+//! **A test run makes no room** ([`Naming::Sample`]): the files are given names made up from their order
+//! instead — `file-1.md`, `file-2.png` — so the text the agent would be handed can be shown, and reads
+//! the same each time it is shown.
+//!
 //! **The agent sees two names of a file, and no other** (`AMB-D-1225`): the name the step declared it
 //! under, and the random name it was put down as. The file's own name, the working folder's path and
 //! anything else that says where it came from stay out of the room. Only the extension is kept, so the
@@ -32,8 +36,8 @@ use crate::error::Result;
 use crate::model::RunDefFile;
 use crate::ops::automation_step::RoomOut;
 
-/// **The files a clean-room step is handed, each with the random name it is put down as** — decided
-/// when the step is opened, and put down by [`Room::place`].
+/// **The files a clean-room step is handed, each with the name it is put down as** — decided when the
+/// step is opened ([`Naming`]), and put down by [`Room::place`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Room {
     /// The inputs first, in the order the step declares them, then the files to read, in the order the
@@ -46,7 +50,7 @@ pub struct Room {
 pub struct RoomFile {
     /// The name the step declared it under: the input's port name, or the file to read's name.
     pub name: String,
-    /// The random name it is put down as, its extension kept.
+    /// The name it is put down as — random, or a sample in a test run — its extension kept.
     pub placed_as: String,
     pub from: RoomSource,
 }
@@ -71,17 +75,47 @@ pub enum RoomIn {
     Blob { blob_hash: String, filename: String },
 }
 
-impl Room {
-    /// **Give each input and each file to read a random name**, no two alike. `ins` is each input that
-    /// stands ready, as `(port id, port name, what it holds)`; `reads` the files the step is handed to
-    /// read.
-    pub fn new(ins: Vec<(i64, String, RoomIn)>, reads: &[RunDefFile]) -> Room {
-        let mut taken = BTreeSet::new();
-        let mut named = |ext: &str| loop {
-            let name = crate::tmpdir::random_name(ext);
-            if taken.insert(name.clone()) {
-                break name;
+/// **How the files of a clean-room step's room are named.**
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Naming {
+    /// At random ([`crate::tmpdir::random_name`]) — a step that is launched, whose room is made.
+    Random,
+    /// After a sample name the caller makes up, its extension kept — a test run, which makes no room
+    /// and shows the names that stand in for the random ones.
+    Sample,
+}
+
+impl Naming {
+    /// **A name for one file**, ending in `ext` and not in `taken`, which it is added to. `sample` is
+    /// the name before its extension a test run gives it, and it is the caller's to keep it unlike the
+    /// others.
+    pub(crate) fn name(self, sample: &str, ext: &str, taken: &mut BTreeSet<String>) -> String {
+        match self {
+            Naming::Random => loop {
+                let name = crate::tmpdir::random_name(ext);
+                if taken.insert(name.clone()) {
+                    break name;
+                }
+            },
+            Naming::Sample => {
+                let name = format!("{sample}{ext}");
+                taken.insert(name.clone());
+                name
             }
+        }
+    }
+}
+
+impl Room {
+    /// **Give each input and each file to read a name of its own**, no two alike — at random, or, for a
+    /// test run, `file-<n>` in the order they are listed ([`Naming`]). `ins` is each input that stands
+    /// ready, as `(port id, port name, what it holds)`; `reads` the files the step is handed to read.
+    pub fn new(ins: Vec<(i64, String, RoomIn)>, reads: &[RunDefFile], naming: Naming) -> Room {
+        let mut taken = BTreeSet::new();
+        let mut n = 0;
+        let mut named = |ext: &str| {
+            n += 1;
+            naming.name(&format!("file-{n}"), ext, &mut taken)
         };
         let mut files = Vec::with_capacity(ins.len() + reads.len());
         for (port_id, name, held) in ins {
@@ -261,6 +295,7 @@ mod tests {
                 (2, "図".into(), RoomIn::Blob { blob_hash: "h".into(), filename: "secret-plan.PNG".into() }),
             ],
             &[read(7, "仕様", "docs/spec.json", false), read(8, "メモ", "NOTES", true)],
+            Naming::Random,
         );
         let names: Vec<&str> = room.files.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["計画", "図", "仕様", "メモ"]);
@@ -269,6 +304,26 @@ mod tests {
         assert!(room.files.iter().all(|f| !f.placed_as.contains("secret") && !f.placed_as.contains("spec")));
         let distinct: BTreeSet<&str> = room.files.iter().map(|f| f.placed_as.as_str()).collect();
         assert_eq!(distinct.len(), 4, "no two alike");
+    }
+
+    /// **A test run's names are made up from the order of the files**, each keeping its extension, and
+    /// read the same each time.
+    #[test]
+    fn a_test_run_names_each_file_after_its_order() {
+        let made = || {
+            Room::new(
+                vec![
+                    (1, "計画".into(), RoomIn::Text("書く".into())),
+                    (2, "図".into(), RoomIn::Blob { blob_hash: "h".into(), filename: "secret-plan.PNG".into() }),
+                ],
+                &[read(7, "仕様", "docs/spec.json", false), read(8, "メモ", "NOTES", true)],
+                Naming::Sample,
+            )
+        };
+        let room = made();
+        let names: Vec<&str> = room.files.iter().map(|f| f.placed_as.as_str()).collect();
+        assert_eq!(names, ["file-1.md", "file-2.PNG", "file-3.json", "file-4"]);
+        assert_eq!(room, made(), "the same each time");
     }
 
     /// **Everything is put down directly inside the room**: a value as its text, a file as its bytes, a
@@ -288,6 +343,7 @@ mod tests {
                 (2, "図".into(), RoomIn::Blob { blob_hash: blob.hash.clone(), filename: "a.png".into() }),
             ],
             &[read(7, "仕様", "docs/spec.md", false), read(8, "メモ", "notes.md", true)],
+            Naming::Random,
         );
 
         let placing = room.place(&room_dir, Some(folder.as_path()), &blobs).unwrap();
@@ -327,6 +383,7 @@ mod tests {
         let room = Room::new(
             vec![(1, "計画".into(), RoomIn::Text("書く".into()))],
             &[read(7, "仕様", "docs/spec.md", false), read(8, "メモ", "notes.md", true)],
+            Naming::Random,
         );
 
         let placing = room.place(&room_dir, Some(folder.as_path()), &blobs).unwrap();

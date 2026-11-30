@@ -27,6 +27,11 @@
 //! purpose, filed under the role of the seat the run sits in, so the round goes on where that role
 //! starts.
 //!
+//! **A clean-room step is shown the text it would be told, and no room is made for it** (`AMB-D-1229`,
+//! `AMB-D-1226`): its prompt and the fixed sentences after it, composed as a launch composes them, with
+//! the files of the room named by sample names made up from their order in place of the random ones
+//! ([`crate::ops::automation_room::Naming::Sample`]). No temporary folder is looked for or made.
+//!
 //! **Nothing it writes is kept.** The whole walk is one write transaction that is never committed
 //! ([`crate::store::Store::automation_rehearse`]): the run, its steps, the task filed from what was
 //! handed over ([`HandedAtLaunch`]) with the first run of a role started by a task, the placeholder
@@ -112,8 +117,11 @@ pub struct Rehearsed {
     pub agent: Option<String>,
     pub model: Option<String>,
     /// **The whole text the agent would have been started on** — preamble, the task, what came before,
-    /// what is wired in and the step's own prompt. `None` for a built-in.
+    /// what is wired in and the step's own prompt, or, on a step run in a clean room, its own prompt and
+    /// the fixed sentences after it, the files named by samples. `None` for a built-in.
     pub prompt: Option<String>,
+    /// Whether the step would have been run in a clean room (`AMB-D-1226`).
+    pub clean_room: bool,
     /// The folder its terminal would have been opened in, where the step names one.
     pub folder: Option<String>,
     /// The way out it was taken to leave by.
@@ -245,6 +253,7 @@ fn walk_run(
             agent: (!builtin).then(|| def.agent.clone()),
             model: def.model.clone().filter(|_| !builtin),
             prompt: (!builtin).then_some(opening.text),
+            clean_room: def.clean_room,
             folder: opening.folder,
             exit: exit.name.clone(),
         });
@@ -385,7 +394,7 @@ mod tests {
     };
 
     fn walk(tx: &WriteTx<'_>, automation: &Automation, handed: &HandedAtLaunch) -> Rehearsal {
-        let claude = ["claude".to_string()];
+        let claude = ["claude".to_string(), "claude-code".to_string()];
         let by = Launcher {
             default_agent: None,
             startable: Some(&claude),
@@ -458,6 +467,60 @@ mod tests {
             assert!(rehearsal.steps[0].prompt.is_none(), "a built-in is started on no prompt");
             assert_eq!(read::task_status(tx.conn(), real).expect("read"), Some(TaskStatus::Todo), "the real task is left alone");
         });
+    }
+
+    /// **A clean-room step is shown the text it would be told, its files named by samples, and no room is
+    /// made for it** (`AMB-D-1229`, `AMB-D-1226`): its prompt and the fixed sentences after it, nothing
+    /// of the task or the run, and the same text each time it is walked.
+    #[test]
+    fn a_clean_room_step_is_shown_its_text_with_sample_names() {
+        let walk_once = || {
+            let mut told = None;
+            with_tx(|tx| {
+                let project = mk_project(tx, "amenbo");
+                let automation = automation::add(
+                    tx,
+                    project,
+                    NewAutomation { name: "room".into(), failures_to: Some(crate::model::FailuresTo::Human), ..Default::default() },
+                )
+                .expect("automation");
+                let on = AutomationPictureOwner::Automation;
+                let take = automation::placement_add(tx, automation.id, action(tx, "take_task").expect("take").id)
+                    .expect("place take");
+                let (look_action, look) = mk_placed(tx, &automation, "look", "look at the spec", "claude-code");
+                let step = only_step(tx, &look_action);
+                automation::step_update(tx, step.id, None, None, None, None, None, None, None, None, None, None, None, Some(true))
+                    .expect("run it in a clean room");
+                automation::step_file_add(tx, step.id, "仕様", "docs/spec.md", false).expect("a file to read");
+                automation::edge_add(tx, on, take.id, Some(TAKEN), EdgeTarget::Go(look.id), None).expect("take → look");
+                mk_closed_after(tx, &automation, look.id, None);
+                start_at(tx, automation.id, take.id);
+
+                let handed = HandedAtLaunch { title: Some("梅雨どきの家事の記事".into()), ..Default::default() };
+                let rehearsal = walk(tx, &automation, &handed);
+                assert_eq!(rehearsal.status, AutomationRunStatus::Completed, "{rehearsal:?}");
+                let looked = &rehearsal.steps[1];
+                assert_eq!(looked.name, "look");
+                assert!(looked.clean_room, "{looked:?}");
+                assert!(!rehearsal.steps[0].clean_room, "a built-in is run in no clean room");
+                let prompt = looked.prompt.clone().expect("a prompt");
+                assert!(prompt.starts_with("look at the spec"), "the step's own prompt first: {prompt}");
+                assert!(prompt.contains("- 仕様: file-1.md"), "{prompt}");
+                assert!(prompt.contains("exit.txt"), "{prompt}");
+                assert!(!prompt.contains("梅雨どき"), "nothing of the task: {prompt}");
+                assert!(!prompt.contains("step-done"), "no way back to Amenbo: {prompt}");
+                let rooms: Vec<String> = read::automation_run_ids(tx.conn(), automation.id)
+                    .expect("runs")
+                    .into_iter()
+                    .flat_map(|run| read::automation_run_steps_of(tx.conn(), run).expect("steps"))
+                    .map(|step| step.room)
+                    .collect();
+                assert!(rooms.iter().all(String::is_empty), "no room is chosen: {rooms:?}");
+                told = Some(prompt);
+            });
+            told.expect("walked")
+        };
+        assert_eq!(walk_once(), walk_once(), "the same text each time");
     }
 
     /// **A test run tries the draft, saved as the automation's next version inside the walk's own

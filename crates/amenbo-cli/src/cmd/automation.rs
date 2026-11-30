@@ -2379,8 +2379,10 @@ fn render_step(flags: &Flags, view: &ActionView, step: &StepView) {
     if row.interactive {
         marks.push("interactive".to_string());
     }
+    // A clean room step is handed none of these whatever its `show_*` say, so it says so once rather
+    // than letting a `show_*` left on read as handed.
     if row.clean_room {
-        marks.push("clean room".to_string());
+        marks.push("clean room — hands it none of the task, the run or its settings".to_string());
     }
     if row.report_to_task {
         marks.push("reports to the task".to_string());
@@ -2388,17 +2390,19 @@ fn render_step(flags: &Flags, view: &ActionView, step: &StepView) {
     if let Some(name) = &row.work_dir_ref {
         marks.push(format!("runs in \"{name}\""));
     }
-    if !row.show_history {
-        marks.push("no history".to_string());
-    }
-    if !row.show_notes {
-        marks.push("no task notes".to_string());
-    }
-    if !row.show_decisions {
-        marks.push("no task decisions".to_string());
-    }
-    if !row.show_comments {
-        marks.push("no task comments".to_string());
+    if !row.clean_room {
+        if !row.show_history {
+            marks.push("no history".to_string());
+        }
+        if !row.show_notes {
+            marks.push("no task notes".to_string());
+        }
+        if !row.show_decisions {
+            marks.push("no task decisions".to_string());
+        }
+        if !row.show_comments {
+            marks.push("no task comments".to_string());
+        }
     }
     // Only a time the step writes is shown: one that says nothing takes the default.
     if let Some(minutes) = row.expected_minutes {

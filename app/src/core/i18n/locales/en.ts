@@ -846,6 +846,7 @@ const ui = {
   // words are the only place the difference is said.
   "face.composeOpen": "Open the box to write in",
   "face.composeFold": "Fold the box away",
+  "face.composeEnd": "End the conversation",
   // The other thing on that band: how much this session has filed, and behind it the records
   // themselves (`AMB-D-897`, `../../../shell/PaneMade`). The count is written by `act.nTasks`
   // and `act.nDecisions`, which are already the pair for saying it — this is what the press

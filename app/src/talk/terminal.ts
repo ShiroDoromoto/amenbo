@@ -205,7 +205,9 @@ export type PaneStart = {
   /**
    * **Whether this is a script step's terminal, which nobody writes into** (`AMB-D-1016`,
    * `crate::pty::open_script`). The pane takes it up and never starts one in its place, and nothing
-   * typed, pasted or dropped on it is sent: the program reads no keyboard.
+   * typed, pasted or dropped on it is sent: the program reads no keyboard. A clean-room step that may
+   * wait for a person is drawn this way too, and is written into only from the box under the pane
+   * ({@link sendIntoTerminal}, `crate::pty`'s `PipedTerminal::typed_into`).
    */
   readOnly?: boolean;
 };

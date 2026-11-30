@@ -336,17 +336,24 @@ pub struct CleanRoom {
     /// them, behind [`Launch::model_flag`] ([`clean_room_line`]), and the prompt goes in on standard
     /// input, never on the line.
     pub args: &'static [&'static str],
+    /// The arguments that follow [`CleanRoom::args`] on a step that may wait for a person
+    /// (`AMB-D-1227`): what makes the provider read its standard input as one message a line and keep
+    /// the session going until that input is closed, so what the person types in the pane is handed on
+    /// as it is sent ([`crate::ops::automation_clean_room::Talk::Turns`]).
+    pub interactive_args: &'static [&'static str],
 }
 
 /// **What `launch` is started with for a step run in a clean room** — the row's
-/// [`clean_room`](Launch::clean_room) line, and the model behind [`model_flag`](Launch::model_flag)
-/// after it — or `None` where the row has no such line.
+/// [`clean_room`](Launch::clean_room) line, its [`interactive_args`](CleanRoom::interactive_args)
+/// after it on a step that may wait for a person, and the model behind
+/// [`model_flag`](Launch::model_flag) last — or `None` where the row has no such line.
 ///
 /// `model` is read as [`opening_saying`] reads it: `None`, or a name that is blank or only spaces,
 /// leaves the flag off and the provider's own setting deciding (`AMB-D-865`).
-pub fn clean_room_line(launch: &Launch, model: Option<&str>) -> Option<Vec<String>> {
+pub fn clean_room_line(launch: &Launch, model: Option<&str>, interactive: bool) -> Option<Vec<String>> {
     let room = launch.clean_room.as_ref()?;
-    let mut args: Vec<String> = room.args.iter().map(|arg| (*arg).to_string()).collect();
+    let turns = if interactive { room.interactive_args } else { &[] };
+    let mut args: Vec<String> = room.args.iter().chain(turns).map(|arg| (*arg).to_string()).collect();
     if let Some(model) = model.map(str::trim).filter(|name| !name.is_empty()) {
         args.push(launch.model_flag.to_string());
         args.push(model.to_string());
@@ -709,7 +716,10 @@ pub static LAUNCHES: &[Launch] = &[
         // inside the working folder; `--strict-mcp-config` starts no MCP server but those named in a
         // `--mcp-config` on the same line (`mcp_args`), and none at all without one; `--tools` names
         // the file tools the room is worked with. Nobody is there to answer a permission prompt, so
-        // none is asked (`AMB-T-17880`, `AMB-T-17892`).
+        // none is asked (`AMB-T-17880`, `AMB-T-17892`). On a step that may wait for a person,
+        // `--input-format stream-json` takes the prompt and each later message as a `user` line on
+        // standard input, alongside the stream-json output, and the session lasts until that input is
+        // closed (`AMB-T-17904`).
         clean_room: Some(CleanRoom {
             args: &[
                 "-p",
@@ -726,6 +736,7 @@ pub static LAUNCHES: &[Launch] = &[
                 "none",
                 "--no-session-persistence",
             ],
+            interactive_args: &["--input-format", "stream-json"],
         }),
         // `--strict-mcp-config` on a clean room's line keeps out every server not in this file.
         mcp: Some(McpFlags { config: "--mcp-config", allowed_tools: "--allowedTools" }),
@@ -1615,11 +1626,13 @@ mod tests {
         let startable: Vec<&str> = LAUNCHES.iter().filter(|l| l.clean_room.is_some()).map(|l| l.id).collect();
         assert_eq!(startable, ["claude-code"]);
         for launch in LAUNCHES.iter().filter(|l| l.clean_room.is_none()) {
-            assert_eq!(clean_room_line(launch, Some("a-model")), None, "{}", launch.id);
+            for interactive in [false, true] {
+                assert_eq!(clean_room_line(launch, Some("a-model"), interactive), None, "{}", launch.id);
+            }
         }
 
         let claude = find_launch("claude-code").expect("the row");
-        let line = clean_room_line(claude, None).expect("a line");
+        let line = clean_room_line(claude, None, false).expect("a line");
         let pairs = [
             ("--output-format", "stream-json"),
             ("--tools", "Read,Write,Edit,Glob,Grep"),
@@ -1633,16 +1646,31 @@ mod tests {
         for flag in ["-p", "--verbose", "--restricted", "--strict-mcp-config", "--no-session-persistence"] {
             assert!(line.iter().any(|arg| arg == flag), "{flag} in {line:?}");
         }
-        for flag in ["--json-schema", "--mcp-config", "--model", "--resume", "--session-id"] {
+        for flag in ["--json-schema", "--mcp-config", "--model", "--resume", "--session-id", "--input-format"] {
             assert!(!line.iter().any(|arg| arg == flag), "{flag} is not on {line:?}");
         }
 
-        let named = clean_room_line(claude, Some(" opus ")).expect("a line");
+        let named = clean_room_line(claude, Some(" opus "), false).expect("a line");
         assert_eq!(named[..line.len()], line[..]);
         assert_eq!(named[line.len()..], ["--model".to_string(), "opus".to_string()]);
         for blank in [Some(""), Some("   ")] {
-            assert_eq!(clean_room_line(claude, blank).as_ref(), Some(&line), "{blank:?}");
+            assert_eq!(clean_room_line(claude, blank, false).as_ref(), Some(&line), "{blank:?}");
         }
+    }
+
+    /// **A clean-room step that may wait for a person is started on the same line, reading stream-json
+    /// on its standard input** (`AMB-D-1227`): the line of a step that does not is kept whole in front,
+    /// `--input-format stream-json` follows it, and the model comes last.
+    #[test]
+    fn an_interactive_clean_room_step_reads_stream_json_on_its_standard_input() {
+        let claude = find_launch("claude-code").expect("the row");
+        let once = clean_room_line(claude, None, false).expect("a line");
+        let turns = clean_room_line(claude, Some("opus"), true).expect("a line");
+        assert_eq!(turns[..once.len()], once[..], "nothing the room keeps out is let in");
+        assert_eq!(
+            turns[once.len()..],
+            ["--input-format", "stream-json", "--model", "opus"].map(str::to_string),
+        );
     }
 
     /// A step of an automation is started on the step's own text, and everything else about the line

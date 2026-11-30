@@ -699,6 +699,7 @@ export const zhHant: Translation = {
     "face.composeSendKeys": "傳送（{keys}）",
     "face.composeOpen": "開啟輸入框",
     "face.composeFold": "收合輸入框",
+    "face.composeEnd": "結束對話",
     "face.madeHere": "本次工作階段建立的項目",
     // The draft page and the notes field a task or a project carries are named with different
     // words here. One Chinese word names a slip written on, another names a field of remarks,

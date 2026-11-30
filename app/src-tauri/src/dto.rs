@@ -4821,6 +4821,11 @@ pub struct AutomationBuiltinRunDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub(crate) args: Option<Vec<String>>,
+    /// **Whether a person writes into its terminal** — a clean-room step that may wait for a person,
+    /// while its agent runs (`AMB-D-1227`): what is sent from the box under the pane goes to the agent
+    /// as its next message. Absent on every other step, whose terminal nobody writes into.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) typed: bool,
     /// **How long a script step is expected to take, in minutes** (`automation_action_step.expected_minutes`
     /// on the version the step was read from, or the default where it says none). Absent on a built-in, beside `program`: a
     /// script runs in a terminal whose silence is marked on its card (`app/src/talk/moving.ts`), and a

@@ -407,6 +407,25 @@ impl Terminals {
         }
     }
 
+    /// **Let a person write into this piped terminal** ([`PipedTerminal::typed_into`]): what is written
+    /// goes to `keys` from here on.
+    fn typed_into(&self, session: &str, keys: mpsc::Sender<Vec<u8>>) {
+        if let Some(terminal) = self.0.lock().unwrap_or_else(PoisonError::into_inner).get_mut(session) {
+            terminal.keys = keys;
+            terminal.read_only = false;
+        }
+    }
+
+    /// **Note that this piped terminal's program has ended** ([`PipedTerminal::ended`]): nobody writes
+    /// into it from here on, and it is kept, ended, as one nobody wrote into is
+    /// ([`Terminals::program_ended`]).
+    fn piped_ended(&self, session: &str) {
+        if let Some(terminal) = self.0.lock().unwrap_or_else(PoisonError::into_inner).get_mut(session) {
+            terminal.read_only = true;
+        }
+        self.program_ended(session);
+    }
+
     /// Take the terminals of this run's steps out of the registry, and hand back the ones whose program
     /// is still running for the caller to end ([`end_steps_of`]). One whose program has ended already
     /// ([`Terminal::ended`]) is only taken out: this is what it was kept until.
@@ -1102,8 +1121,10 @@ pub struct Terminal {
     /// run ([`step_screens_of`]).
     run_step: Option<i64>,
     /// Whether nobody may write into it — a script step's terminal ([`open_script`]), or a clean-room
-    /// step's ([`open_piped`]). Its program was handed everything it is given before it started, so
-    /// nothing typed, pasted or handed over goes in (`AMB-D-931`).
+    /// step's ([`open_piped`]) that does not wait for a person. Its program was handed everything it is
+    /// given before it started, so nothing typed, pasted or handed over goes in (`AMB-D-931`). A
+    /// clean-room step's that does wait for one is written into until its program ends
+    /// ([`PipedTerminal::typed_into`]).
     read_only: bool,
     /// Whether its program is still running. Cleared as it ends ([`Terminals::program_ended`]).
     running: bool,
@@ -2561,11 +2582,12 @@ pub fn open_script(
     })
 }
 
-/// **A terminal nobody writes into, for a program that was not started on it** — a clean-room step's
-/// agent (`AMB-D-1226`), which is handed its prompt on a pipe and so cannot be started on a pty
+/// **A terminal for a program that was not started on it** — a clean-room step's agent (`AMB-D-1226`),
+/// which is handed its prompt on a pipe and so cannot be started on a pty
 /// (`amenbo_core::ops::automation_clean_room::start`). What the program prints is drawn here as it is
 /// read ([`PipedTerminal::echo`]), on the road a script's terminal takes ([`open_script`]): the run's
-/// frame, the same size, the same window, kept once it ends for the run's pane to read.
+/// frame, the same size, the same window, kept once it ends for the run's pane to read. Nobody writes
+/// into it, unless its step waits for a person ([`PipedTerminal::typed_into`]).
 ///
 /// Ending it — the run's next step, the run being over, its pane being closed — does not kill anything
 /// itself: it asks the caller to stop the program ([`PipedTerminal::stop_asked`]), which holds it.
@@ -2586,15 +2608,16 @@ pub fn open_piped(app: &tauri::AppHandle, run: i64) -> PipedTerminal {
     PipedTerminal { app: app.clone(), session, pane, stop }
 }
 
-/// The registry's entry for a terminal [`open_piped`] opens: nobody writes into it, it has no pty, and
-/// ending it raises `stop`.
+/// The registry's entry for a terminal [`open_piped`] opens: nobody writes into it until a person is
+/// let in ([`Terminals::typed_into`]), it has no pty, and ending it raises `stop`.
 fn piped(run: i64, pane: Arc<Pane>, stop: Arc<AtomicBool>) -> Terminal {
     Terminal {
         folder: None,
         agent: None,
         frame: None,
         master: None,
-        // Nothing is written into it: the sender's other end is gone, so a write is refused.
+        // Nothing is written into it: the sender's other end is gone, so a write is refused — until a
+        // person is let in, which hands it a sender of its own (`Terminals::typed_into`).
         keys: mpsc::channel().0,
         killer: Box::new(AskToStop(stop)),
         pane,
@@ -2619,6 +2642,105 @@ fn as_drawn(after_cr: &mut bool, read: &[u8]) -> Vec<u8> {
         *after_cr = b == b'\r';
     }
     bytes
+}
+
+/// **What a person writes into a clean-room step's terminal, read as the lines they send**
+/// ([`PipedTerminal::typed_into`]) — kept from one write to the next, since a line is typed over many.
+///
+/// The pane writes what a terminal is given: the box under it pastes its text in the marks of a
+/// bracketed paste and presses Enter after it (`app/src/talk/terminal.ts`), and a key pressed in the
+/// terminal itself is its character. So a carriage return outside a paste sends the line, and a line
+/// break inside one — a line feed, a carriage return, or the two together — is part of it. A backspace
+/// takes back the last character, and every other control character and escape sequence — an arrow
+/// key, say — is dropped: there is no line editor on the other side to read it. An empty line is not
+/// sent.
+///
+/// **Ctrl-D outside a paste is the person ending the conversation**, as it ends what a terminal is
+/// given: the line being written is sent, and nothing after it is read ([`Typed::ended`]). The pane's
+/// press that ends the conversation writes it (`app/src/shell/TerminalPane.tsx`).
+#[derive(Default)]
+struct Typed {
+    /// The line being written, as bytes — a character may be cut across two writes.
+    line: Vec<u8>,
+    /// Whether what is being read is inside a bracketed paste.
+    pasting: bool,
+    /// Whether the byte before was a carriage return inside a paste, so a line feed after it is the
+    /// same line break.
+    after_cr: bool,
+    /// Where an escape sequence that started in an earlier write has got to.
+    escape: Vec<u8>,
+    /// Whether the person has ended the conversation (Ctrl-D): the agent's input is to be closed.
+    ended: bool,
+}
+
+impl Typed {
+    const PASTE_OPEN: &'static [u8] = b"\x1b[200~";
+    const PASTE_CLOSE: &'static [u8] = b"\x1b[201~";
+
+    /// Read `bytes`, and answer each line they sent, in order.
+    fn sent(&mut self, bytes: &[u8]) -> Vec<String> {
+        let mut sent = Vec::new();
+        for &b in bytes {
+            if self.ended {
+                break;
+            }
+            if b == 0x1b {
+                // An escape that never finished — the Escape key, pressed alone — is dropped.
+                self.escape.clear();
+            }
+            if !self.escape.is_empty() || b == 0x1b {
+                self.escape.push(b);
+                self.escaped();
+                continue;
+            }
+            let after_cr = std::mem::replace(&mut self.after_cr, false);
+            match b {
+                b'\n' if self.pasting && after_cr => {}
+                b'\r' | b'\n' if self.pasting => {
+                    self.line.push(b'\n');
+                    self.after_cr = b == b'\r';
+                }
+                b'\r' | 0x04 if !self.pasting => {
+                    let line = String::from_utf8_lossy(&std::mem::take(&mut self.line)).into_owned();
+                    if !line.trim().is_empty() {
+                        sent.push(line);
+                    }
+                    self.ended = b == 0x04;
+                }
+                0x7f | 0x08 if !self.pasting => {
+                    let text = String::from_utf8_lossy(&self.line).into_owned();
+                    let mut chars = text.chars();
+                    chars.next_back();
+                    self.line = chars.as_str().as_bytes().to_vec();
+                }
+                b'\t' => self.line.push(b),
+                0..=0x1f | 0x7f => {}
+                _ => self.line.push(b),
+            }
+        }
+        sent
+    }
+
+    /// Settle the escape sequence read so far, once it is whole: a paste's marks open or close one,
+    /// and any other sequence is dropped.
+    fn escaped(&mut self) {
+        let seq = &self.escape;
+        let whole = match seq.len() {
+            0 | 1 => false,
+            // `ESC [` and `ESC O` lead a sequence ended by a final byte; any other is `ESC` and one byte.
+            2 => !matches!(seq[1], b'[' | b'O'),
+            _ => (0x40..=0x7e).contains(&seq[seq.len() - 1]),
+        };
+        if !whole {
+            return;
+        }
+        if seq == Self::PASTE_OPEN {
+            self.pasting = true;
+        } else if seq == Self::PASTE_CLOSE {
+            self.pasting = false;
+        }
+        self.escape.clear();
+    }
 }
 
 /// The way a terminal opened by [`open_piped`] is ended: it raises the flag its caller stops the
@@ -2672,6 +2794,32 @@ impl PipedTerminal {
         self.stop.load(Ordering::Acquire)
     }
 
+    /// **Let the person write into the terminal, each line they send handed to the program as a
+    /// message** (`AMB-D-1227`) — for a clean-room step that waits for a person, whose agent reads
+    /// what it is told on `input`. What the pane writes is read as a terminal would read it
+    /// ([`Typed`]), and each line sent goes to
+    /// [`Input::say`](amenbo_core::ops::automation_clean_room::Input::say). The person ending the
+    /// conversation ([`Typed::ended`]) closes the input, and the agent ends after the turn it is in —
+    /// the run going on. Once the program ends, nobody writes into it again ([`PipedTerminal::ended`]).
+    pub fn typed_into(&self, input: amenbo_core::ops::automation_clean_room::Input) {
+        let (keys, typed) = mpsc::channel::<Vec<u8>>();
+        std::thread::spawn(move || {
+            let mut read = Typed::default();
+            for bytes in typed {
+                for line in read.sent(&bytes) {
+                    if !input.say(&line) {
+                        return;
+                    }
+                }
+                if read.ended {
+                    input.close();
+                    return;
+                }
+            }
+        });
+        self.app.state::<Terminals>().typed_into(&self.session, keys);
+    }
+
     /// **Take the terminal away** — for a program that could not be started, which has nothing to draw:
     /// why it could not be is kept on its step instead.
     pub fn discard(self) {
@@ -2679,9 +2827,10 @@ impl PipedTerminal {
     }
 
     /// **The program has ended**, with `code` where it exited by itself: the terminal is kept, ended,
-    /// for the run's pane to read what it wrote, and the pane is told it closed.
+    /// for the run's pane to read what it wrote, and the pane is told it closed. Nobody writes into it
+    /// from here on, the person of a step that waited for one among them.
     pub fn ended(self, code: Option<i32>) {
-        self.app.state::<Terminals>().program_ended(&self.session);
+        self.app.state::<Terminals>().piped_ended(&self.session);
         let ending = PtyClosedDto { session: self.session, code, no_way_back: false };
         let _ = self.app.emit_to(self.pane.target().as_str(), CLOSED_EVENT, ending);
     }
@@ -3814,6 +3963,65 @@ mod tests {
         assert!(open.0.lock().unwrap().contains_key("piped"), "kept for the pane to read");
         assert!(open.take_steps_of(7).is_empty(), "nothing left to stop");
         assert!(!stop.load(Ordering::Acquire));
+    }
+
+    /// **A clean-room step that waits for a person is written into while its program runs**
+    /// (`PipedTerminal::typed_into`), and once it has ended nobody writes into it, and it is kept for
+    /// the pane to read as one nobody wrote into is.
+    #[test]
+    fn a_piped_terminal_that_waits_for_a_person_is_written_into_until_its_program_ends() {
+        let open = Terminals::default();
+        let pane = Arc::new(Pane::new(crate::windows::BOARD, OPENED_AT));
+        open.0.lock().unwrap().insert("piped".to_owned(), piped(7, pane, Arc::new(AtomicBool::new(false))));
+        let (keys, typed) = mpsc::channel();
+
+        open.typed_into("piped", keys);
+        assert!(open.writable("piped").is_ok());
+        assert!(open.send("piped", b"hi".to_vec()));
+        assert_eq!(typed.recv().expect("written"), b"hi");
+
+        open.piped_ended("piped");
+        assert!(matches!(open.writable("piped"), Err(e) if e.code == "pty_read_only"));
+        assert!(open.0.lock().unwrap().contains_key("piped"), "kept for the pane to read");
+        assert_eq!(open.open(), 0);
+    }
+
+    /// **What the pane writes is read as the lines it sends**: the box's bracketed paste and the Enter
+    /// after it send its text whole, line breaks and all; a line typed in the terminal is sent by its
+    /// carriage return, a backspace taking back a character; arrow keys and other control characters
+    /// are dropped; an empty line is not sent — across writes too.
+    #[test]
+    fn what_the_pane_writes_is_read_as_the_lines_it_sends() {
+        let mut typed = Typed::default();
+        assert_eq!(typed.sent(b"\x1b[200~first line\nsecond\r\nthird\x1b[201~"), Vec::<String>::new());
+        assert_eq!(typed.sent(b"\r"), ["first line\nsecond\nthird"]);
+
+        assert_eq!(typed.sent("こんにちわ\x7fは\x1b[A\x1b[1;5C\x03!\r".as_bytes()), ["こんにちは!"]);
+        assert!(typed.sent(b"\r   \r").is_empty(), "nothing but spaces is not sent");
+        assert_eq!(typed.sent(b"\x1b\x1b[200~a\x1b[201~\r"), ["a"], "an Escape pressed alone before a paste");
+
+        let cut = "続き".as_bytes();
+        assert!(typed.sent(b"\x1b[20").is_empty());
+        assert!(typed.sent(b"0~").is_empty());
+        assert!(typed.sent(&cut[..2]).is_empty());
+        assert!(typed.sent(&cut[2..]).is_empty());
+        assert!(typed.sent(b"\x1b[201~").is_empty());
+        assert_eq!(typed.sent(b"\r"), ["続き"]);
+        assert!(!typed.ended);
+    }
+
+    /// **Ctrl-D outside a paste ends the conversation**: the line being written goes first, and
+    /// nothing after it is read. Inside a paste it is dropped as any control character is.
+    #[test]
+    fn ctrl_d_outside_a_paste_ends_the_conversation() {
+        let mut typed = Typed::default();
+        assert!(typed.sent(b"\x1b[200~a\x04b\x1b[201~").is_empty());
+        assert!(!typed.ended, "not inside a paste");
+        assert_eq!(typed.sent(b"\r"), ["ab"]);
+
+        assert_eq!(typed.sent(b"last\x04after\r"), ["last"]);
+        assert!(typed.ended);
+        assert!(typed.sent(b"more\r").is_empty(), "nothing is read once it has ended");
     }
 
     /// What a pipe carries is drawn as a pty would draw it: each line feed after a carriage return,

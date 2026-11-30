@@ -804,6 +804,15 @@ input[type="color"] {
   color: var(--c-text-muted);
 }
 .panerow__fold:hover { color: var(--c-text); }
+/* Ends a clean-room step's conversation, in the fold's place and drawn as it is. */
+.panerow__end {
+  flex: 0 0 auto;
+  display: inline-flex; align-items: center;
+  padding: var(--s-1) 0;
+  border: 0; background: none;
+  color: var(--c-text-muted);
+}
+.panerow__end:hover { color: var(--c-text); }
 /* Folded over a sentence nobody can see. It is the same teal the box's own edge comes up in while
    something is written in it, because it is saying the same thing from the outside. */
 .panerow__fold--holding, .panerow__fold--holding:hover { color: var(--c-accent); }

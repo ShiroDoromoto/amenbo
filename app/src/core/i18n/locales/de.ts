@@ -704,6 +704,7 @@ export const de: Translation = {
     "face.composeSendKeys": "Senden ({keys})",
     "face.composeOpen": "Feld zum Schreiben öffnen",
     "face.composeFold": "Feld einklappen",
+    "face.composeEnd": "Gespräch beenden",
     "face.madeHere": "Was diese Sitzung angelegt hat",
     "files.side": "Notizen und Dateien",
     "files.memo": "Notizen",

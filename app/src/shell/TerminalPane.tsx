@@ -167,6 +167,13 @@ function Pane({
   // in a window over the pane: what is being named is the line the box stands in.
   const [naming, setNaming] = useState(false);
   const nameField = useRef<HTMLInputElement>(null);
+  // Whether this pane draws a script step's terminal, which nobody writes into (`builtin`) — or a
+  // clean-room step's, which is drawn the same way.
+  const script = builtin?.program !== undefined;
+  // Whether that terminal is written into all the same: a clean-room step that may wait for a person,
+  // while its agent runs (`AMB-D-1227`). The box under it is there, and what it sends goes to the agent
+  // as its next message (`crate::pty`'s `PipedTerminal::typed_into`).
+  const typed = script && builtin?.typed === true;
   // Whether the box under this pane is folded away (`AMB-D-889`). A pane whose reader has never said
   // comes up folded — its presses go to the program, which is what a pane is before anybody asks for
   // anything else: a person who writes paragraphs opens it, and a slash command typed at a CLI needs
@@ -178,7 +185,10 @@ function Pane({
   // after it: read again later, a press in one pane would fold another, and each fold wakes the
   // program inside to repaint (`AMB-D-864`). What this pane is now outlives the drawing, so the box
   // is still open in the window a terminal is split out into and in the next run (`AMB-D-890`).
-  const folded = !composeOpen;
+  //
+  // **A clean-room step's terminal that waits for a person is never folded** (`typed`): the terminal
+  // itself takes no keys (`PaneStart.readOnly`), so the box is the only way to write to its agent.
+  const folded = !composeOpen && !typed;
   // The box itself, which is measured rather than told how tall to be: how many lines a sentence
   // takes is the browser's answer, not one this can work out from the characters.
   const boxRef = useRef<HTMLTextAreaElement>(null);
@@ -393,9 +403,6 @@ function Pane({
     watch.observe(face);
     return () => watch.disconnect();
   }, [live]);
-
-  // Whether this pane draws a script step's terminal, which nobody writes into (`builtin`).
-  const script = builtin?.program !== undefined;
 
   /** Send what has been written to the program in the pane, as the person's own line
    *  (`../talk/terminal`), and empty the box behind it. */
@@ -1189,8 +1196,9 @@ function Pane({
             **It is there while the reader has it open, and folded away otherwise** (`AMB-D-889`).
             What is written in it survives the fold — it belongs to the window rather than to this
             box (`../talk/layout`) — so a sentence left half-written comes back when it is opened
-            again, and the press that folds it says so meanwhile. */}
-        {live !== null && !folded && !script && (
+            again, and the press that folds it says so meanwhile. A clean-room step's box that waits
+            for a person is never folded (`typed`): it is the only way to write to that agent. */}
+        {live !== null && !folded && (!script || typed) && (
           <div className="compose">
             <textarea
               ref={boxRef}
@@ -1219,10 +1227,11 @@ function Pane({
             itself is: a terminal writes into every row it was told it has.
 
             **It stands under every running pane and keeps its height whatever is in it.** The press
-            that folds the box is here, and a band that shrank when there was no model to name beside
-            it would move that press from pane to pane (`AMB-D-889`). The model is the other thing on
+            that folds the box is here — or, on a clean-room step that waits for a person, the press
+            that ends its conversation in that place — and a band that shrank when there was no
+            model to name beside it would move that press from pane to pane (`AMB-D-889`). The model is the other thing on
             it and is drawn only where the host has a road (`./PaneModel`, `AMB-D-865`). */}
-        {live !== null && !script && (
+        {live !== null && (!script || typed) && (
           <div className="panerow">
             {/* Open or shut, and nothing else (`AMB-D-889`). Which of the two it is, is said by
                 `aria-expanded` and by the box standing there or not — so the mark is the same
@@ -1241,6 +1250,24 @@ function Pane({
                 **Each press is also what the next pane will start as** (`../core/composeStartsOpen`),
                 which is why there is no row for this in the settings screen: the switch is here, in
                 front of whoever it is in effect for, and the way back is the same press. */}
+            {typed ? (
+              // **Where a clean-room step's person ends the conversation** (`AMB-D-1227`), in the
+              // fold's place, since its box is never folded. The press is Ctrl-D, which closes the
+              // agent's input (`crate::pty`'s `Typed`): it ends after the turn it is in, and the run
+              // goes on — the way out its way-out file names, or done where it wrote none. Closing
+              // the pane would stop the run instead (`AMB-D-1154`).
+              <button
+                className="panerow__end"
+                type="button"
+                title={t("face.composeEnd")}
+                aria-label={t("face.composeEnd")}
+                onClick={() => {
+                  if (live !== null) void pressIntoTerminal(live, END_OF_INPUT).catch(() => {});
+                }}
+              >
+                <Icon name="check" />
+              </button>
+            ) : (
             <button
               className={`panerow__fold${written === "" ? "" : " panerow__fold--holding"}`}
               type="button"
@@ -1254,6 +1281,7 @@ function Pane({
             >
               <Icon name="keyboard" />
             </button>
+            )}
             <PaneMade made={made} />
             <PaneModel frame={termName} session={live} agent={inPane} />
           </div>
@@ -1310,7 +1338,10 @@ type PaneProps = {
    *
    * **A script step comes this way too, and is drawn as a terminal** (`AMB-D-1016`): its program runs
    * on one, which the pane takes up the way it takes up an agent's step's (`PaneStart.readOnly`). Nobody
-   * writes into it, so the box, the band under it and the ways to hand it a path are not drawn.
+   * writes into it, so the box, the band under it and the ways to hand it a path are not drawn — save
+   * on a clean-room step that may wait for a person while its agent runs (`BuiltinRun.typed`,
+   * `AMB-D-1227`), whose box and band are drawn and what the box sends goes to the agent. That box
+   * is never folded, and the band holds the press that ends the conversation in the fold's place.
    */
   builtin?: BuiltinRun | null;
   /**
@@ -1535,6 +1566,10 @@ function stoppedAt(exit: string, error: boolean) {
     </>
   );
 }
+
+/** Ctrl-D: what the press that ends a clean-room step's conversation writes, which closes its
+ *  agent's input (`crate::pty`'s `Typed`). */
+const END_OF_INPUT = "\u0004";
 
 /** Where the way out goes in {@link stoppedAt}'s sentence, until it is drawn in. */
 const EXIT = "\u0000";

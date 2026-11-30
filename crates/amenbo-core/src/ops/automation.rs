@@ -3934,6 +3934,11 @@ pub fn step_update(
         after.clean_room = clean_room;
     }
     checked_clean_room(&after)?;
+    if !before.clean_room && after.clean_room {
+        if let Some(port) = task_ports_of_step(tx, id)?.into_iter().next() {
+            return Err(task_port_in_a_clean_room(&after, &port.name, port.kind));
+        }
+    }
     if before.clean_room && !after.clean_room && !read::automation_step_mcps_of(tx.conn(), id)?.is_empty() {
         return Err(Error::invalid(format!(
             "step '{}' is handed MCP servers, and only a step run in a clean room is handed one — take them \
@@ -4357,6 +4362,7 @@ pub fn exit_delete(tx: &WriteTx<'_>, id: i64) -> Result<()> {
 ///
 /// **The task a run works is not handed on from here** (`AMB-D-964`): an output carrying it is refused
 /// ([`not_the_task_taken`]). Only a built-in takes that task, and nothing a step can do declares it.
+/// A step in a clean room declares no port carrying a task at all ([`not_a_task_port_in_a_clean_room`]).
 pub fn port_add(
     tx: &WriteTx<'_>,
     owner_kind: AutomationPortOwner,
@@ -4367,7 +4373,74 @@ pub fn port_add(
     required: bool,
 ) -> Result<AutomationPort> {
     not_the_task_taken(direction, kind)?;
+    not_a_task_port_in_a_clean_room(tx, owner_kind, owner_id, name, kind)?;
     declare_port(tx, owner_kind, owner_id, direction, name, kind, required)
+}
+
+/// A port that carries a task: one the run takes (`task_take`) or one it makes (`task_make`).
+fn is_task_port(kind: AutomationPortKind) -> bool {
+    matches!(kind, AutomationPortKind::TaskTake | AutomationPortKind::TaskMake)
+}
+
+/// The step a port is declared by — the step itself for an input, the step whose way out it hangs off
+/// for an output. An action's input, or an output on an action's way out, has none.
+fn step_of_port_owner(
+    tx: &WriteTx<'_>,
+    owner_kind: AutomationPortOwner,
+    owner_id: i64,
+) -> Result<Option<AutomationStep>> {
+    match owner_kind {
+        AutomationPortOwner::Step => Ok(Some(live_step(tx, owner_id)?)),
+        AutomationPortOwner::Action => Ok(None),
+        AutomationPortOwner::Exit => {
+            let exit = live_exit(tx, owner_id)?;
+            match exit.owner_kind {
+                AutomationOwner::Step => Ok(Some(live_step(tx, exit.owner_id)?)),
+                AutomationOwner::Action => Ok(None),
+            }
+        }
+    }
+}
+
+/// **A step in a clean room has no port that carries a task**: its agent cannot use amenbo, so it can
+/// neither read the task a port hands it nor hand one on. Asked where a port is declared or changed;
+/// [`step_update`] asks the other way round, when the switch is turned on.
+fn not_a_task_port_in_a_clean_room(
+    tx: &WriteTx<'_>,
+    owner_kind: AutomationPortOwner,
+    owner_id: i64,
+    name: &str,
+    kind: AutomationPortKind,
+) -> Result<()> {
+    if !is_task_port(kind) {
+        return Ok(());
+    }
+    match step_of_port_owner(tx, owner_kind, owner_id)? {
+        Some(step) if step.clean_room => Err(task_port_in_a_clean_room(&step, name.trim(), kind)),
+        _ => Ok(()),
+    }
+}
+
+/// The ports carrying a task that a step declares: its inputs, and the outputs on its ways out.
+fn task_ports_of_step(tx: &WriteTx<'_>, step_id: i64) -> Result<Vec<AutomationPort>> {
+    let (into, out) = (AutomationPortDirection::In, AutomationPortDirection::Out);
+    let mut ports = read::automation_ports_of(tx.conn(), AutomationPortOwner::Step, step_id, into)?;
+    for exit in read::automation_exits_of(tx.conn(), AutomationOwner::Step, step_id)? {
+        ports.extend(read::automation_ports_of(tx.conn(), AutomationPortOwner::Exit, exit.id, out)?);
+    }
+    ports.retain(|p| is_task_port(p.kind));
+    Ok(ports)
+}
+
+/// The refusal of a port carrying a task on a step in a clean room, naming the port and what it carries.
+fn task_port_in_a_clean_room(step: &AutomationStep, name: &str, kind: AutomationPortKind) -> Error {
+    Error::invalid(format!(
+        "step '{}' is run in a clean room, and its agent cannot use amenbo — it can neither read nor hand \
+         on a task, so port '{name}' ({}) cannot be declared on it. Take the port off, or take the step \
+         out of its clean room",
+        step.name,
+        kind.as_str()
+    ))
 }
 
 /// **An output does not carry the task the run works** (`AMB-D-964`). The run takes it at a built-in —
@@ -4483,6 +4556,7 @@ pub fn port_update(
     }
     if let Some(kind) = kind {
         not_the_task_taken(before.direction, kind)?;
+        not_a_task_port_in_a_clean_room(tx, before.owner_kind, before.owner_id, &after.name, kind)?;
         after.kind = kind;
     }
     if let Some(required) = required {
@@ -8856,6 +8930,62 @@ mod tests {
                 ..AutomationStep::default()
             };
             assert!(matches!(checked_clean_room(&builtin), Err(Error::Invalid(_))));
+        });
+    }
+
+    /// **A step in a clean room has no port that carries a task**: an input or an output of `task_take` or
+    /// `task_make` is refused on it, whether declared or changed to, and a step that has one is not put in
+    /// a clean room until the port is gone. A step outside one, and an action, declare them as before.
+    #[test]
+    fn a_step_in_a_clean_room_has_no_task_port() {
+        with_tx(|tx| {
+            let (into, out) = (AutomationPortDirection::In, AutomationPortDirection::Out);
+            let (take, make) = (AutomationPortKind::TaskTake, AutomationPortKind::TaskMake);
+            let value = AutomationPortKind::Value;
+            let (on_step, on_exit) = (AutomationPortOwner::Step, AutomationPortOwner::Exit);
+            let refused = |r: Result<AutomationPort>| matches!(r, Err(Error::Invalid(_)));
+            let done_of = |step_id| {
+                read::automation_exit_by_name(tx.conn(), AutomationOwner::Step, step_id, None)
+                    .unwrap()
+                    .expect("the done way out")
+            };
+
+            let action = action_add(tx, None, "確かめる", "").expect("add action");
+            let roomed = step_add(tx, action.id, NewStep { clean_room: true, ..NewStep::new("読む", "read") })
+                .expect("add a step in a clean room");
+            let done = done_of(roomed.id);
+            for kind in [take, make] {
+                assert!(refused(port_add(tx, on_step, roomed.id, into, "タスク", kind, false)), "an input of {kind:?}");
+            }
+            assert!(refused(port_add(tx, on_exit, done.id, out, "タスク", make, false)), "an output of task_make");
+            let plain_in = port_add(tx, on_step, roomed.id, into, "仕様", value, false).expect("a value input");
+            let plain_out = port_add(tx, on_exit, done.id, out, "結果", value, false).expect("a value output");
+            for port in [&plain_in, &plain_out] {
+                assert!(
+                    refused(port_update(tx, port.id, None, Some(make), None, None, None)),
+                    "{} changed to task_make",
+                    port.name
+                );
+                assert_eq!(live_port(tx, port.id).unwrap().kind, value, "a refusal writes nothing");
+            }
+
+            let update = |id, clean_room| {
+                step_update(tx, id, None, None, None, None, None, None, None, None, None, None, None, clean_room)
+            };
+            let step = step_add(tx, action.id, NewStep::new("書く", "write")).expect("add step");
+            let input = port_add(tx, on_step, step.id, into, "タスク", take, false)
+                .expect("a task input outside a clean room");
+            assert!(matches!(update(step.id, Some(true)), Err(Error::Invalid(_))), "a step with a task input");
+            assert!(!live_step(tx, step.id).unwrap().clean_room, "a refusal writes nothing");
+            port_delete(tx, input.id).expect("take the input off");
+            let output = port_add(tx, on_exit, done_of(step.id).id, out, "作った", make, false)
+                .expect("a task output outside a clean room");
+            assert!(matches!(update(step.id, Some(true)), Err(Error::Invalid(_))), "a step with a task output");
+            port_delete(tx, output.id).expect("take the output off");
+            update(step.id, Some(true)).expect("put it in one once the ports are gone");
+
+            port_add(tx, AutomationPortOwner::Action, action.id, into, "タスク", take, false)
+                .expect("an action's input is not a step's");
         });
     }
 

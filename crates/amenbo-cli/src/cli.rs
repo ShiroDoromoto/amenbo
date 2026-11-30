@@ -2326,6 +2326,56 @@ pub enum AutomationCmd {
         /// file to read id
         id: i64,
     },
+    /// Hand a clean room step an MCP server, at the bottom of its list. The agent may call its tools
+    /// and no other MCP server's
+    StepMcpAdd {
+        /// the clean room step that is handed it
+        #[arg(long, value_name = "ID")]
+        step: i64,
+        /// what the agent's tools are named under (`mcp__<name>__<tool>`) — unique within the step
+        #[arg(long)]
+        name: String,
+        /// the program the server is started as over stdio, by its path or by a name `PATH` reaches
+        #[arg(long)]
+        command: String,
+        /// one argument handed to the program as it is — repeat it for each
+        #[arg(long = "arg", value_name = "ARG", allow_hyphen_values = true)]
+        args: Vec<String>,
+        /// one tool of the server the agent may use — repeat it for each. None given lets it use every
+        /// tool the server has
+        #[arg(long = "tool", value_name = "TOOL")]
+        tools: Vec<String>,
+    },
+    /// Change an MCP server a step is handed: its name, its program, its arguments or its tools (only
+    /// the given fields change; arguments and tools are written whole)
+    StepMcpUpdate {
+        /// MCP server id
+        id: i64,
+        #[arg(long)]
+        name: Option<String>,
+        /// the program the server is started as
+        #[arg(long)]
+        command: Option<String>,
+        /// one argument handed to the program as it is — repeat it for each. The arguments given
+        /// replace all of the ones before
+        #[arg(long = "arg", value_name = "ARG", allow_hyphen_values = true, conflicts_with = "clear_args")]
+        args: Vec<String>,
+        /// start the program with no arguments
+        #[arg(long)]
+        clear_args: bool,
+        /// one tool of the server the agent may use — repeat it for each. The tools given replace all
+        /// of the ones before
+        #[arg(long = "tool", value_name = "TOOL", conflicts_with = "clear_tools")]
+        tools: Vec<String>,
+        /// let the agent use every tool the server has
+        #[arg(long)]
+        clear_tools: bool,
+    },
+    /// Stop handing a step an MCP server — confirms unless -y
+    StepMcpRm {
+        /// MCP server id
+        id: i64,
+    },
     /// Declare a setting on a library action. A placement of it is where the answer goes
     CfgAdd {
         /// the library action that declares it

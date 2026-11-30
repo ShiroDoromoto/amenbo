@@ -2901,3 +2901,92 @@ fn a_step_is_handed_files_to_read() {
     let saved = cli.json(&["automation", "action-show", &action, "--saved", "--json"]);
     assert_eq!(saved["steps"][0]["files"].as_array().map(Vec::len), Some(2), "the saved version keeps both: {saved}");
 }
+
+/// **A clean room step is handed MCP servers** through `step-mcp-add`, rewritten with `step-mcp-update`
+/// and let go with `step-mcp-rm`. Core does the checking: a step that is not a clean room, a name the
+/// step already has a server under and the name `amenbo` are refused, and an id that names no server is
+/// not_found. action-show writes them on the step, in the draft and, once saved, under --saved.
+#[test]
+fn a_clean_room_step_is_handed_mcp_servers() {
+    let cli = Cli::new();
+    let p = cli.a_project();
+    let (action, step) = an_action(&cli, &p, "one", "do it");
+
+    let (err, code) = cli.run_err(&[
+        "automation", "step-mcp-add", "--step", &step, "--name", "lint", "--command", "lint-mcp", "--json",
+    ]);
+    assert_ne!(code, 0, "a step that is not a clean room is refused: {err}");
+    cli.json(&["automation", "step-update", &step, "--clean-room", "true", "--json"]);
+
+    let added = cli.json(&[
+        "automation", "step-mcp-add", "--step", &step, "--name", "lint", "--command", "lint-mcp", "--arg", "--stdio",
+        "--tool", "check", "--tool", "explain", "--json",
+    ]);
+    assert_eq!(added["automation_step_mcp"]["name"].as_str(), Some("lint"), "{added}");
+    assert_eq!(added["automation_step_mcp"]["command"].as_str(), Some("lint-mcp"), "{added}");
+    assert_eq!(added["automation_step_mcp"]["args"], serde_json::json!(["--stdio"]), "{added}");
+    assert_eq!(added["automation_step_mcp"]["tools"], serde_json::json!(["check", "explain"]), "{added}");
+    assert_eq!(added["draft"]["id"].as_i64().map(|id| id.to_string()), Some(action.clone()), "{added}");
+    let lint = id_of(&added, "automation_step_mcp");
+    let docs = id_of(
+        &cli.json(&["automation", "step-mcp-add", "--step", &step, "--name", "docs", "--command", "docs-mcp", "--json"]),
+        "automation_step_mcp",
+    );
+
+    let (shown, _) = cli.run(&["automation", "action-show", &action]);
+    assert!(shown.contains(&format!("MCP    lint  lint-mcp --stdio  check, explain  [{lint}]")), "{shown}");
+    assert!(shown.contains(&format!("MCP    docs  docs-mcp  every tool  [{docs}]")), "{shown}");
+    let view = cli.json(&["automation", "action-show", &action, "--json"]);
+    let names: Vec<&str> =
+        view["steps"][0]["mcp"].as_array().unwrap().iter().filter_map(|m| m["name"].as_str()).collect();
+    assert_eq!(names, ["lint", "docs"], "{view}");
+
+    let updated = cli.json(&[
+        "automation", "step-mcp-update", &lint, "--name", "check", "--arg", "--strict", "--clear-tools", "--json",
+    ]);
+    assert_eq!(updated["automation_step_mcp"]["name"].as_str(), Some("check"), "{updated}");
+    assert_eq!(updated["automation_step_mcp"]["command"].as_str(), Some("lint-mcp"), "{updated}");
+    assert_eq!(updated["automation_step_mcp"]["args"], serde_json::json!(["--strict"]), "args are written whole: {updated}");
+    assert!(updated["automation_step_mcp"].get("tools").is_none(), "every tool again: {updated}");
+    let cleared = cli.json(&["automation", "step-mcp-update", &lint, "--clear-args", "--tool", "check", "--json"]);
+    assert!(cleared["automation_step_mcp"].get("args").is_none(), "{cleared}");
+    assert_eq!(cleared["automation_step_mcp"]["tools"], serde_json::json!(["check"]), "{cleared}");
+
+    let refused: [&[&str]; 3] = [
+        &["step-mcp-add", "--step", step.as_str(), "--name", "docs", "--command", "other-mcp"],
+        &["step-mcp-add", "--step", step.as_str(), "--name", "amenbo", "--command", "other-mcp"],
+        &["step-mcp-update", lint.as_str(), "--name", "docs"],
+    ];
+    for bad in refused {
+        let mut args = vec!["automation"];
+        args.extend_from_slice(bad);
+        args.push("--json");
+        let (err, code) = cli.run_err(&args);
+        assert_ne!(code, 0, "{bad:?} is refused: {err}");
+    }
+
+    for args in [
+        ["automation", "step-mcp-update", "99999", "--name", "x", "--json"].as_slice(),
+        ["automation", "step-mcp-rm", "99999", "--yes", "--json"].as_slice(),
+    ] {
+        let (err, code) = cli.run_err(args);
+        assert_ne!(code, 0, "{err}");
+        assert!(err.contains("not_found"), "{args:?}: {err}");
+    }
+
+    cli.json(&["automation", "edge-add", "--in-action", "--from", &format!("{step}:"), "--exit-to", "--json"]);
+    cli.json(&["automation", "action-save", &action, "--json"]);
+    let (saved, _) = cli.run(&["automation", "action-show", &action, "--saved"]);
+    assert!(saved.contains(&format!("MCP    check  lint-mcp  check  [{lint}]")), "{saved}");
+
+    let (err, code) = cli.run_err(&["automation", "step-mcp-rm", &docs, "--json"]);
+    assert_ne!(code, 0, "it confirms first: {err}");
+    let gone = cli.json(&["automation", "step-mcp-rm", &docs, "--yes", "--json"]);
+    assert_eq!(gone["automation_step_mcp"]["deleted"].as_bool(), Some(true), "{gone}");
+    let view = cli.json(&["automation", "action-show", &action, "--json"]);
+    let names: Vec<&str> =
+        view["steps"][0]["mcp"].as_array().unwrap().iter().filter_map(|m| m["name"].as_str()).collect();
+    assert_eq!(names, ["check"], "{view}");
+    let saved = cli.json(&["automation", "action-show", &action, "--saved", "--json"]);
+    assert_eq!(saved["steps"][0]["mcp"].as_array().map(Vec::len), Some(2), "the saved version keeps both: {saved}");
+}

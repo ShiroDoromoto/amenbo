@@ -75,7 +75,8 @@ use crate::dto::{
     AutomationRunEndingsDto,
     AutomationRunHistoryDto, AutomationRunIncidentDto, AutomationRunPassDto, AutomationRunStartedDto,
     AutomationRunTaskDto,
-    AutomationSavedDto, AutomationStepDto, AutomationTriggerConditionDto, AutomationTriggerInputDto,
+    AutomationSavedDto, AutomationStepDto, AutomationStepFileDto, AutomationTriggerConditionDto,
+    AutomationTriggerInputDto,
     AutomationTriggerTriedDto,
     AutomationStepOpenDto, AutomationStepRunDto, AutomationTestRunDto, AutomationTestStepDto,
     AutomationWaitingTaskDto, AutomationWireDto, EveryAutomationActionCardDto, EveryAutomationCardDto,
@@ -755,6 +756,50 @@ pub fn automation_step_edit(
             None,
             clean_room,
         )?;
+        Ok(())
+    })?;
+    Ok(WriteAck::new(&["automations", "automationActions"]))
+}
+
+/// **Hand a step one more file to read**, at the bottom of its list.
+///
+/// The path is relative to the step's working folder; core refuses an empty one, an absolute one and
+/// one that climbs out with `..`, and a name another file of the step already has.
+#[tauri::command]
+pub fn automation_step_file_add(
+    step_id: i64,
+    name: String,
+    path: String,
+    optional: bool,
+) -> Result<WriteAck, CmdError> {
+    with_store_mut(|store| {
+        store.automation_step_file_add(step_id, &name, &path, optional)?;
+        Ok(())
+    })?;
+    Ok(WriteAck::new(&["automations", "automationActions"]))
+}
+
+/// **Change a file a step reads**: its name, its path, or whether it is optional. Only what is `Some`
+/// is written.
+#[tauri::command]
+pub fn automation_step_file_edit(
+    id: i64,
+    name: Option<String>,
+    path: Option<String>,
+    optional: Option<bool>,
+) -> Result<WriteAck, CmdError> {
+    with_store_mut(|store| {
+        store.automation_step_file_update(id, name.as_deref(), path.as_deref(), optional)?;
+        Ok(())
+    })?;
+    Ok(WriteAck::new(&["automations", "automationActions"]))
+}
+
+/// **Stop handing a step a file to read.**
+#[tauri::command]
+pub fn automation_step_file_remove(id: i64) -> Result<WriteAck, CmdError> {
+    with_store_mut(|store| {
+        store.automation_step_file_delete(id)?;
         Ok(())
     })?;
     Ok(WriteAck::new(&["automations", "automationActions"]))
@@ -3961,6 +4006,16 @@ fn step_dto(view: automation_view::StepView) -> AutomationStepDto {
         clean_room: step.clean_room,
         exits: view.exits.into_iter().map(exit_dto).collect(),
         inputs: view.inputs.into_iter().map(port_dto).collect(),
+        files: view
+            .files
+            .into_iter()
+            .map(|file| AutomationStepFileDto {
+                id: file.id,
+                name: file.name,
+                path: file.path,
+                optional: file.optional,
+            })
+            .collect(),
     }
 }
 

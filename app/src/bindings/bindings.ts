@@ -1566,7 +1566,18 @@ cleanRoom: boolean, exits: Array<AutomationExitDto>,
 /**
  * What this step takes in, in declaration order.
  */
-inputs: Array<AutomationPortDto>, };
+inputs: Array<AutomationPortDto>, 
+/**
+ * The files a clean room step is handed to read, in their order. A step switched out of a clean
+ * room keeps them.
+ */
+files: Array<AutomationStepFileDto>, };
+
+/**
+ * **One file a clean room step is handed to read**: the name it is defined by, where it is, relative
+ * to the step's working folder, and whether the step runs without it when it is not there.
+ */
+export type AutomationStepFileDto = { id: number, name: string, path: string, optional: boolean, };
 
 /**
  * **A step of a run, opened** — what the workspace stands a terminal on

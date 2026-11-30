@@ -38,19 +38,29 @@
 // them all off when it runs, and keeps what they said for a step switched back. A step that already
 // has a task port is refused by core, and the refusal lands at the top like any other.
 //
+// **A clean room step reads the files listed for it**, each a name, a path relative to the step's
+// working folder and whether the step runs without it when it is missing. The list is drawn while
+// the switch is on alone; a step switched back keeps its rows in core. What the agent is told about
+// them is the sentence Amenbo writes after the prompt, so nothing here touches the prompt. A name or a
+// path is written when the caret leaves its box, as the prompt is, and whether either is one core
+// takes is core's to say.
+//
 // **A refusal is drawn, once, at the top**, for `./AutomationStepPanel`'s reason: every press here
 // can be refused by core — a name already taken, the error way out, a line that leaves the picture —
 // and the last refusal stands where the reader is looking.
-import { useState } from "react";
+import { useState, type KeyboardEvent } from "react";
 import {
   type StepScript,
+  addAutomationStepFile,
   clearAutomationWire,
   declareAutomationExit,
   declareAutomationInput,
   editAutomationInput,
   editAutomationStep,
+  editAutomationStepFile,
   removeAutomationInput,
   removeAutomationStep,
+  removeAutomationStepFile,
   setAutomationActionEntry,
   setAutomationWire,
 } from "../core/automations";
@@ -72,8 +82,9 @@ import type {
   AutomationExitDto,
   AutomationPortDto,
   AutomationStepDto,
+  AutomationStepFileDto,
 } from "../bindings/bindings";
-import { asTyped } from "../core/keys";
+import { asTyped, isEnterSubmit } from "../core/keys";
 
 /**
  * One way out of a step, as a card: its mark, what leaving by it hands on with the "＋" that adds one
@@ -252,6 +263,123 @@ function GiveToggles({ step, run }: { step: AutomationStepDto; run: Run }) {
         );
       })}
     </div>
+  );
+}
+
+/**
+ * One file a clean room step reads: its name and its path, each written when the caret leaves its
+ * box, whether it may be missing, and the press that takes it off the list. A box emptied goes back to
+ * what it held — a file keeps a name and a path, and taking one away is the press beside them.
+ */
+function FileRow({ file, run }: { file: AutomationStepFileDto; run: Run }) {
+  const [name, setName] = useDraft(file.name);
+  const [path, setPath] = useDraft(file.path);
+  return (
+    <div className="autostep__file">
+      <input
+        {...asTyped}
+        className="autostep__declname"
+        aria-label={t("auto.step.fileName")}
+        placeholder={t("auto.step.fileName")}
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+        onBlur={() => {
+          const now = name.trim();
+          if (now === "") setName(file.name);
+          else if (now !== file.name) void run(editAutomationStepFile(file.id, { name: now }));
+        }}
+      />
+      <input
+        {...asTyped}
+        className="autostep__declname autostep__mono"
+        aria-label={t("auto.step.filePath")}
+        placeholder={t("auto.step.filePath")}
+        value={path}
+        onChange={(e) => setPath(e.target.value)}
+        onBlur={() => {
+          const now = path.trim();
+          if (now === "") setPath(file.path);
+          else if (now !== file.path) void run(editAutomationStepFile(file.id, { path: now }));
+        }}
+      />
+      <Switch
+        label={t("auto.step.fileOptional")}
+        checked={file.optional}
+        onChange={(to) => void run(editAutomationStepFile(file.id, { optional: to }))}
+      />
+      <button type="button" className="btn" onClick={() => void run(removeAutomationStepFile(file.id))}>
+        {t("auto.step.remove")}
+      </button>
+    </div>
+  );
+}
+
+/**
+ * The row a file is added in, opened by the heading's "＋ add": a name and a path, both owed, and
+ * whether it may be missing. What was typed stays through a refusal, so it can be fixed in place.
+ */
+function FileAdd({
+  stepId,
+  run,
+  onClose,
+}: {
+  stepId: number;
+  run: Run;
+  onClose: () => void;
+}) {
+  const [name, setName] = useState("");
+  const [path, setPath] = useState("");
+  const [optional, setOptional] = useState(false);
+  const ready = name.trim() !== "" && path.trim() !== "";
+  const add = async () => {
+    if (!ready) return;
+    if (await run(addAutomationStepFile(stepId, { name: name.trim(), path: path.trim(), optional }))) {
+      onClose();
+    }
+  };
+  const keys = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (isEnterSubmit(e)) void add();
+    if (e.key === "Escape") onClose();
+  };
+  return (
+    <div className="autostep__file autostep__declare">
+      <input
+        {...asTyped}
+        className="autostep__declname"
+        aria-label={t("auto.step.fileName")}
+        placeholder={t("auto.step.fileName")}
+        autoFocus
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+        onKeyDown={keys}
+      />
+      <input
+        {...asTyped}
+        className="autostep__declname autostep__mono"
+        aria-label={t("auto.step.filePath")}
+        placeholder={t("auto.step.filePath")}
+        value={path}
+        onChange={(e) => setPath(e.target.value)}
+        onKeyDown={keys}
+      />
+      <Switch label={t("auto.step.fileOptional")} checked={optional} onChange={setOptional} />
+      <button type="button" className="btn" disabled={!ready} onClick={() => void add()}>
+        {t("auto.step.add")}
+      </button>
+    </div>
+  );
+}
+
+/** The files a clean room step reads, in their order, with the heading's "＋ add" for one more. */
+function StepFiles({ step, run }: { step: AutomationStepDto; run: Run }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Sec title={t("auto.step.files")} onAdd={() => setOpen(!open)}>
+      {step.files.map((file) => (
+        <FileRow key={file.id} file={file} run={run} />
+      ))}
+      {open && <FileAdd stepId={step.id} run={run} onClose={() => setOpen(false)} />}
+    </Sec>
   );
 }
 
@@ -546,6 +674,8 @@ export function AutomationActionStepPanel({
           />
         </Sec>
       )}
+
+      {!byScript && step.cleanRoom && <StepFiles key={step.id} step={step} run={run} />}
 
       <DeclSec
         title={t("auto.decl.inputs")}

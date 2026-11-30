@@ -3976,6 +3976,23 @@ pub struct AutomationStepDto {
     pub(crate) exits: Vec<AutomationExitDto>,
     /// What this step takes in, in declaration order.
     pub(crate) inputs: Vec<AutomationPortDto>,
+    /// The MCP servers a clean room step is handed, in declaration order. Empty on any other step.
+    pub(crate) mcp: Vec<AutomationStepMcpDto>,
+}
+
+/// **An MCP server a clean room step is handed**: the name its tools are called by, the program it is
+/// started as with that program's arguments, and the tools the agent is let use — all of them where
+/// none is named.
+#[derive(Serialize, TS)]
+#[ts(export, export_to = "../../src/bindings/bindings.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationStepMcpDto {
+    #[ts(type = "number")]
+    pub(crate) id: i64,
+    pub(crate) name: String,
+    pub(crate) command: String,
+    pub(crate) args: Vec<String>,
+    pub(crate) tools: Vec<String>,
 }
 
 /// **The program a script step starts**, by its full path, with the arguments handed to it as they
@@ -4426,6 +4443,16 @@ pub struct AutomationPortDto {
     #[ts(type = "\"value\" | \"file\" | \"task_take\" | \"task_make\"")]
     pub(crate) kind: &'static str,
     pub(crate) required: bool,
+    /// Where a clean room step's file output is copied to, relative to the working folder. Absent
+    /// where it is not copied anywhere.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub(crate) place_at: Option<String>,
+    /// The extension a file output's file is named with, its dot included (`.json`). Absent where it
+    /// is not written: the extension of `place_at` is used then, and `.md` without one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub(crate) ext: Option<String>,
 }
 
 /// **A setting, and the answer written for it while building.** An action declares and the placement

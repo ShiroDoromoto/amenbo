@@ -38,19 +38,29 @@
 // them all off when it runs, and keeps what they said for a step switched back. A step that already
 // has a task port is refused by core, and the refusal lands at the top like any other.
 //
+// **A clean room step writes where its files go and which MCP servers it is handed.** Each file
+// output takes the path it is copied to and the extension it is named with, under its way out's card;
+// and the step takes a section of MCP servers, one to a row. Both are the definition alone: the lines
+// the agent is handed are made from it by core (`AMB-D-1229`), so nothing here writes a sentence.
+//
 // **A refusal is drawn, once, at the top**, for `./AutomationStepPanel`'s reason: every press here
 // can be refused by core — a name already taken, the error way out, a line that leaves the picture —
 // and the last refusal stands where the reader is looking.
-import { useState } from "react";
+import { useState, type KeyboardEvent } from "react";
+import { useSingleFlight } from "../core/singleFlight";
 import {
   type StepScript,
   clearAutomationWire,
   declareAutomationExit,
   declareAutomationInput,
+  addAutomationStepMcp,
   editAutomationInput,
+  editAutomationOutput,
   editAutomationStep,
+  editAutomationStepMcp,
   removeAutomationInput,
   removeAutomationStep,
+  removeAutomationStepMcp,
   setAutomationActionEntry,
   setAutomationWire,
 } from "../core/automations";
@@ -72,8 +82,9 @@ import type {
   AutomationExitDto,
   AutomationPortDto,
   AutomationStepDto,
+  AutomationStepMcpDto,
 } from "../bindings/bindings";
-import { asTyped } from "../core/keys";
+import { asTyped, isEnterSubmit } from "../core/keys";
 
 /**
  * One way out of a step, as a card: its mark, what leaving by it hands on with the "＋" that adds one
@@ -118,6 +129,10 @@ function ExitCard({
               kinds={step.cleanRoom ? CLEAN_ROOM_KINDS : undefined}
             />
           )}
+          {step.cleanRoom &&
+            exit.outputs
+              .filter((port) => port.kind === "file")
+              .map((port) => <OutputFileFields key={port.name} exit={exit} port={port} run={run} />)}
           <NextRow
             graph={actionGraph(action)!}
             picture="action"
@@ -136,6 +151,50 @@ function ExitCard({
       ))}
       {!isError && <OutputPlus onPress={onAddOutput} />}
     </DeclItem>
+  );
+}
+
+/**
+ * Where a clean room step's file output is copied to and the extension it is named with, each written
+ * when the caret leaves its box. A box emptied takes what it held away; whether a path stays inside
+ * the working folder and an extension starts with its dot is core's to say.
+ */
+function OutputFileFields({ exit, port, run }: { exit: AutomationExitDto; port: AutomationPortDto; run: Run }) {
+  const [placeAt, setPlaceAt] = useDraft(port.placeAt ?? "");
+  const [ext, setExt] = useDraft(port.ext ?? "");
+  const write = (field: "placeAt" | "ext", typed: string) => {
+    const to = typed.trim() === "" ? null : typed.trim();
+    if (to === (port[field] ?? null)) return;
+    void run(editAutomationOutput(exit.id, port.name, field === "placeAt" ? { placeAt: to } : { ext: to }));
+  };
+  return (
+    <div className="autostep__outfile">
+      <PortChip port={port} />
+      <label className="autostep__pair">
+        <span className="autostep__label">{t("auto.step.placeAt")}</span>
+        <input
+          {...asTyped}
+          className="autostep__mono"
+          aria-label={tf("auto.step.placeAtOf", { name: port.name })}
+          placeholder={t("auto.step.placeAtNone")}
+          value={placeAt}
+          onChange={(e) => setPlaceAt(e.target.value)}
+          onBlur={() => write("placeAt", placeAt)}
+        />
+      </label>
+      <label className="autostep__pair">
+        <span className="autostep__label">{t("auto.step.ext")}</span>
+        <input
+          {...asTyped}
+          className="autostep__mono"
+          aria-label={tf("auto.step.extOf", { name: port.name })}
+          placeholder=".md"
+          value={ext}
+          onChange={(e) => setExt(e.target.value)}
+          onBlur={() => write("ext", ext)}
+        />
+      </label>
+    </div>
   );
 }
 
@@ -342,6 +401,162 @@ function ScriptFields({ step, run }: { step: AutomationStepDto; run: Run }) {
         </div>
       </div>
     </>
+  );
+}
+
+/**
+ * What changes one MCP server, opened on its "⋯": its name, the program it is started as, that
+ * program's arguments and the tools the agent is let use, each written when the caret leaves its box,
+ * and the press that stops handing it. The arguments and the tools are written whole, one to a line.
+ */
+function McpEdit({ server, run }: { server: AutomationStepMcpDto; run: Run }) {
+  const [name, setName] = useDraft(server.name);
+  const [command, setCommand] = useDraft(server.command);
+  const [args, setArgs] = useDraft(server.args.join("\n"));
+  const [tools, setTools] = useDraft(server.tools.join("\n"));
+  const writeLines = (field: "args" | "tools", typed: string) => {
+    const lines = argLines(typed);
+    if (lines.join("\n") !== server[field].join("\n")) {
+      void run(editAutomationStepMcp(server.id, field === "args" ? { args: lines } : { tools: lines }));
+    }
+  };
+  return (
+    <div className="autostep__outfile">
+      <label className="autostep__pair">
+        <span className="autostep__label">{t("auto.step.mcpName")}</span>
+        <input
+          {...asTyped}
+          className="autostep__mono"
+          aria-label={t("auto.step.mcpName")}
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          onBlur={() => {
+            // A server keeps a name: emptied, it goes back to the one it had.
+            const now = name.trim();
+            if (now === "") setName(server.name);
+            else if (now !== server.name) void run(editAutomationStepMcp(server.id, { name: now }));
+          }}
+        />
+      </label>
+      <label className="autostep__pair">
+        <span className="autostep__label">{t("auto.step.program")}</span>
+        <input
+          {...asTyped}
+          className="autostep__mono"
+          aria-label={t("auto.step.program")}
+          value={command}
+          onChange={(e) => setCommand(e.target.value)}
+          onBlur={() => {
+            const now = command.trim();
+            if (now === "") setCommand(server.command);
+            else if (now !== server.command) void run(editAutomationStepMcp(server.id, { command: now }));
+          }}
+        />
+      </label>
+      <div className="autostep__pair autostep__pair--top">
+        <span className="autostep__label">{t("auto.step.args")}</span>
+        <div className="autostep__field">
+          <textarea
+            {...asTyped}
+            className="autostep__mono"
+            aria-label={t("auto.step.args")}
+            rows={3}
+            value={args}
+            onChange={(e) => setArgs(e.target.value)}
+            onBlur={() => writeLines("args", args)}
+          />
+          <span className="autostep__hint">{t("auto.step.argsHint")}</span>
+        </div>
+      </div>
+      <div className="autostep__pair autostep__pair--top">
+        <span className="autostep__label">{t("auto.step.mcpTools")}</span>
+        <div className="autostep__field">
+          <textarea
+            {...asTyped}
+            className="autostep__mono"
+            aria-label={t("auto.step.mcpTools")}
+            rows={3}
+            value={tools}
+            onChange={(e) => setTools(e.target.value)}
+            onBlur={() => writeLines("tools", tools)}
+          />
+          <span className="autostep__hint">{t("auto.step.mcpToolsHint")}</span>
+        </div>
+      </div>
+      <div className="autostep__decl">
+        <button type="button" className="btn" onClick={() => void run(removeAutomationStepMcp(server.id))}>
+          {t("auto.step.remove")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The row the MCP section's "＋ add" opens: the name and the program, the two a server cannot go
+ * without. Its arguments and tools are written afterwards on its "⋯".
+ */
+function McpAdd({ step, run, onClose }: { step: AutomationStepDto; run: Run; onClose: () => void }) {
+  const [name, setName] = useState("");
+  const [command, setCommand] = useState("");
+  const { busy, run: once } = useSingleFlight();
+  const ready = name.trim() !== "" && command.trim() !== "";
+  const press = () =>
+    once(() =>
+      run(addAutomationStepMcp(step.id, { name: name.trim(), command: command.trim(), args: [], tools: [] })).then(
+        (written) => {
+          if (written) onClose();
+        },
+      ),
+    );
+  const keys = (e: KeyboardEvent) => {
+    if (isEnterSubmit(e) && ready) press();
+    if (e.key === "Escape") onClose();
+  };
+  return (
+    <div className="autostep__declare">
+      <input
+        {...asTyped}
+        className="autostep__declname"
+        placeholder={t("auto.step.mcpName")}
+        aria-label={t("auto.step.mcpName")}
+        value={name}
+        autoFocus
+        onChange={(e) => setName(e.target.value)}
+        onKeyDown={keys}
+      />
+      <input
+        {...asTyped}
+        className="autostep__declname autostep__mono"
+        placeholder={t("auto.step.program")}
+        aria-label={t("auto.step.program")}
+        value={command}
+        onChange={(e) => setCommand(e.target.value)}
+        onKeyDown={keys}
+      />
+      <button type="button" className="btn" disabled={busy || !ready} onClick={press}>
+        {t("auto.step.add")}
+      </button>
+    </div>
+  );
+}
+
+/**
+ * The MCP servers a clean room step is handed, one to a row: the name its tools are called by and the
+ * program it is started as, with the rest behind "⋯". None declared hands none.
+ */
+function McpSec({ step, run }: { step: AutomationStepDto; run: Run }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Sec title={t("auto.step.mcp")} onAdd={() => setOpen(!open)}>
+      {step.mcp.map((server) => (
+        <DeclItem key={server.id} edit={<McpEdit server={server} run={run} />}>
+          <span className="autostep__mono">{server.name}</span>
+          <span className="autostep__hint autostep__mono">{server.command}</span>
+        </DeclItem>
+      ))}
+      {open && <McpAdd step={step} run={run} onClose={() => setOpen(false)} />}
+    </Sec>
   );
 }
 
@@ -630,6 +845,8 @@ export function AutomationActionStepPanel({
           <GiveToggles step={step} run={run} />
         </Sec>
       )}
+
+      {!byScript && step.cleanRoom && <McpSec key={step.id} step={step} run={run} />}
 
       <div className="actpanel__foot">
         <button type="button" className="btn btn--danger" onClick={() => void remove()}>

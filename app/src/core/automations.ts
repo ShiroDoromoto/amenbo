@@ -1218,6 +1218,53 @@ export async function addAutomationOutput(
   return ack("automation_output_add", { exitId, ...port });
 }
 
+/**
+ * **Change where a clean room step's file output is copied to, and the extension it is named with.**
+ * `null` takes one away; one left out stays as it is.
+ */
+export async function editAutomationOutput(
+  exitId: number,
+  name: string,
+  patch: { placeAt?: string | null; ext?: string | null },
+): Promise<void> {
+  if (!inTauri()) return;
+  return ack("automation_output_edit", {
+    exitId,
+    name,
+    placeAt: patch.placeAt ?? null,
+    clearPlaceAt: patch.placeAt === null ? true : null,
+    ext: patch.ext ?? null,
+    clearExt: patch.ext === null ? true : null,
+  });
+}
+
+/** An MCP server as a screen writes it: the arguments and the tools one to an entry. */
+export type StepMcp = { name: string; command: string; args: string[]; tools: string[] };
+
+/** **Hand a clean room step an MCP server.** No tool named lets the agent use them all. */
+export async function addAutomationStepMcp(stepId: number, server: StepMcp): Promise<void> {
+  if (!inTauri()) return;
+  return ack("automation_step_mcp_add", { stepId, ...server });
+}
+
+/** **Change an MCP server a step is handed.** Only what is given is written. */
+export async function editAutomationStepMcp(id: number, patch: Partial<StepMcp>): Promise<void> {
+  if (!inTauri()) return;
+  return ack("automation_step_mcp_edit", {
+    id,
+    name: patch.name ?? null,
+    command: patch.command ?? null,
+    args: patch.args ?? null,
+    tools: patch.tools ?? null,
+  });
+}
+
+/** **Stop handing a step an MCP server.** */
+export async function removeAutomationStepMcp(id: number): Promise<void> {
+  if (!inTauri()) return;
+  return ack("automation_step_mcp_remove", { id });
+}
+
 /** **Take a wire away**, leaving the input it fed with nothing reaching it. */
 export async function clearAutomationWire(id: number): Promise<void> {
   if (!inTauri()) return;

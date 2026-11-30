@@ -2701,10 +2701,11 @@ fn open_one(
     let mut session = None;
     let (run, step, builtin, missing) = match opened {
         // A step run in a clean room (`AMB-D-1226`): its agent is started once in a room of its own,
-        // on a line its provider's row spells, and nobody types at it. It is waited for on a thread of
-        // its own (`run_clean_room`), as a script is, and its card is a script's: the program and the
-        // line it was started on. What it prints is drawn on a terminal nobody writes into, whose
-        // session goes out with the step for the pane to take up (`crate::pty::open_piped`).
+        // on a line its provider's row spells, and nobody types at it unless the step may wait for a
+        // person (`AMB-D-1227`). It is waited for on a thread of its own (`run_clean_room`), as a
+        // script is, and its card is a script's: the program and the line it was started on. What it
+        // prints is drawn on a terminal of its own, whose session goes out with the step for the pane
+        // to take up (`crate::pty::open_piped`).
         Opened::Ready(ready) if ready.room.is_some() => {
             let run_step_id = ready.run_step.id;
             log::info!("run {run_id} opened clean-room step {run_step_id} ({})", ready.run_def.agent);
@@ -2721,7 +2722,12 @@ fn open_one(
             let line = clean_room_line(&ready.run_def);
             let (run, builtin) = builtin_of_step(store, run_id, run_step_id)?;
             let builtin = on_the_line(builtin, line.clone());
-            room_to_run = Some((run_step_id, line, session.clone(), started));
+            let left = LeftIn {
+                room: std::path::PathBuf::from(&ready.run_step.room),
+                names: ready.room_names.clone().unwrap_or_default(),
+                folder: folder.map(std::path::PathBuf::from),
+            };
+            room_to_run = Some((run_step_id, line, session.clone(), started, left));
             (run, None, Some(builtin), Vec::new())
         }
         Opened::Ready(ready) => {
@@ -2870,9 +2876,9 @@ fn open_one(
         let app = app.clone();
         std::thread::spawn(move || run_script(&app, run_id, run_step_id, started));
     }
-    if let Some((run_step_id, line, session, started)) = room_to_run {
+    if let Some((run_step_id, line, session, started, left)) = room_to_run {
         let app = app.clone();
-        std::thread::spawn(move || run_clean_room(&app, run_id, run_step_id, line, session, started));
+        std::thread::spawn(move || run_clean_room(&app, run_id, run_step_id, line, session, started, &left));
     }
     Ok(dto)
 }
@@ -2991,6 +2997,7 @@ fn builtin_about_to(
         held_until: None,
         program: def.script.as_ref().map(|s| s.program.clone()),
         args: def.script.as_ref().map(|s| s.args.clone()),
+        typed: false,
         expected_minutes: def.script.as_ref().map(|_| def.expected_minutes_or_default()),
         started_at: None,
     };
@@ -3042,6 +3049,7 @@ fn builtin_of_step(
         held_until,
         program: def.script.as_ref().map(|s| s.program.clone()),
         args: def.script.as_ref().map(|s| s.args.clone()),
+        typed: held && def.clean_room && def.interactive,
         expected_minutes: def.script.as_ref().map(|_| def.expected_minutes_or_default()),
         started_at: run_step.started_at.map(|at| at.to_rfc3339_z()),
     };
@@ -3242,7 +3250,7 @@ fn run_script(
 /// line, which the launch check refuses before a run starts.
 fn clean_room_line(def: &amenbo_core::model::AutomationRunDef) -> Option<(String, Vec<String>)> {
     let launch = amenbo_core::harness::find_launch(&def.agent)?;
-    amenbo_core::ops::automation_clean_room::line(launch, def.model.as_deref())
+    amenbo_core::ops::automation_clean_room::line(launch, def.model.as_deref(), def.interactive)
 }
 
 /// A clean-room step's card, naming the program its agent is started as and the line after it where
@@ -3253,6 +3261,15 @@ fn on_the_line(mut card: AutomationBuiltinRunDto, line: Option<(String, Vec<Stri
         card.args = Some(args);
     }
     card
+}
+
+/// **Where a clean-room step's agent leaves what it wrote**, for [`run_clean_room`] to read once it
+/// has ended: its room, the names its files go by there, and the step's working folder, which a file
+/// output is put back in.
+struct LeftIn {
+    room: std::path::PathBuf,
+    names: amenbo_core::ops::automation_step::RoomNames,
+    folder: Option<std::path::PathBuf>,
 }
 
 /// What starting a clean-room step's agent came to.
@@ -3268,9 +3285,15 @@ enum RoomStart {
 
 /// **Start a clean-room step's agent** (`AMB-D-1226`): make its room, put its files down in it and write
 /// down what came of that, then start the agent in it on its provider's line, handing it what it is
-/// told on its standard input. What it prints is drawn in a terminal nobody writes into
+/// told on its standard input. What it prints is drawn in a terminal of its own
 /// (`crate::pty::open_piped`), whose session goes out with the step for the run's pane to take up, as
 /// a script's does.
+///
+/// **A step that may wait for a person keeps its agent's standard input open** (`AMB-D-1227`,
+/// [`amenbo_core::ops::automation_clean_room::Talk::Turns`]): what the person sends from the pane goes
+/// to the agent as its next message (`crate::pty::PipedTerminal::typed_into`), and the input is closed
+/// at the end of a turn with the way-out file written. A step that does not is handed its prompt, and
+/// nobody writes into its terminal.
 fn start_clean_room(
     app: &tauri::AppHandle,
     run_id: i64,
@@ -3310,9 +3333,19 @@ fn start_clean_room(
             ))
         }
     }
+    let exit_file = ready.room_names.as_ref().map(|names| names.exit.as_str()).unwrap_or_default();
+    let talk = match ready.run_def.interactive {
+        true => clean_room::Talk::Turns { exit_file },
+        false => clean_room::Talk::Once,
+    };
     let terminal = crate::pty::open_piped(app, run_id);
-    match clean_room::start(&program, &args, &dir, &ready.text, terminal.echo()) {
-        Ok(started) => RoomStart::Started(started, Box::new(terminal)),
+    match clean_room::start(&program, &args, &dir, &ready.text, talk, terminal.echo()) {
+        Ok(started) => {
+            if let Some(input) = started.input() {
+                terminal.typed_into(input);
+            }
+            RoomStart::Started(started, Box::new(terminal))
+        }
         Err(why) => {
             terminal.discard();
             RoomStart::NotStarted(format!("'{program}' could not be started: {why}"))
@@ -3325,9 +3358,18 @@ fn start_clean_room(
 /// ([`still_running`]) or its terminal is ended (`crate::pty::open_piped`). There is no time limit.
 /// Its terminal is kept, ended, for the run's pane to read what it printed, as a script's is.
 ///
-/// What it wrote in its room is not read here. It ending is taken as any step's program ending
+/// **On a step that may wait for a person, the person ends it from the pane** (`AMB-D-1227`): the
+/// pane's press that ends the conversation closes the agent's standard input
+/// (`crate::pty::PipedTerminal::typed_into`), and so does its terminal being ended. The agent is not
+/// stopped: it ends by itself once the turn it is in is over — with 0, and with no way-out file where
+/// it wrote none, which is the done way out. The step stopping being under way — the run's pane
+/// closed among the ways — still stops it (`AMB-D-1154`).
+///
+/// **Once it has ended by itself, what it wrote in its room is read** — the way-out file and each
+/// output's — **and written down as what it came to** (`Store::automation_room_left`), as is why it
+/// could not be started. An agent that was stopped is taken as any step's program ending
 /// ([`step_program_ended`]): a step that never reported fails its run, keeping the end of what it
-/// printed — or why it could not be started. The card is told again, ended, and the watch is woken.
+/// printed. The card is told again, ended, and the watch is woken.
 fn run_clean_room(
     app: &tauri::AppHandle,
     run_id: i64,
@@ -3335,19 +3377,38 @@ fn run_clean_room(
     line: Option<(String, Vec<String>)>,
     session: Option<String>,
     started: RoomStart,
+    left: &LeftIn,
 ) {
-    let (screen, code) = match started {
-        RoomStart::Ended => (None, None),
-        RoomStart::NotStarted(why) => (Some(why), None),
+    use amenbo_core::ops::automation_report::AgentEnded;
+    // How its agent ended — `None` where it was stopped — the end of what it printed, and what it
+    // exited with. `None` as a whole where the step ended before an agent was to be started.
+    let came = match started {
+        RoomStart::Ended => None,
+        RoomStart::NotStarted(why) => Some((Some(AgentEnded::NotStarted(why.clone())), why, None)),
         RoomStart::Started(started, terminal) => {
-            let waited = started.wait(|| terminal.stop_asked() || !still_running(run_step_id));
+            let input = started.input();
+            let waited = started.wait(|| match (&input, terminal.stop_asked()) {
+                (Some(input), true) => {
+                    input.close();
+                    !still_running(run_step_id)
+                }
+                (None, true) => true,
+                (_, false) => !still_running(run_step_id),
+            });
             let code = waited.ended.as_ref().ok().and_then(std::process::ExitStatus::code);
             terminal.ended(code);
-            (Some(waited.output_tail), code)
+            Some((waited.ended.ok().map(AgentEnded::Exited), waited.output_tail, code))
         }
     };
-    if let Some(screen) = screen {
-        step_program_ended(run_step_id, &screen, code);
+    match came {
+        None => {}
+        Some((None, screen, code)) => step_program_ended(run_step_id, &screen, code),
+        Some((Some(agent), output_tail, code)) => {
+            if let Err(e) = room_left(run_step_id, agent, output_tail.clone(), left) {
+                log::warn!("clean-room step {run_step_id} of run {run_id} ended and what it left was not read: {e:?}");
+                step_program_ended(run_step_id, &output_tail, code);
+            }
+        }
     }
     let told = crate::commands::open_store_read().and_then(|store| builtin_of_step(&store, run_id, run_step_id));
     match told {
@@ -3366,6 +3427,42 @@ fn run_clean_room(
         }
         Err(e) => log::warn!("clean-room step {run_step_id} of run {run_id} ended and was not told: {e:?}"),
     }
+}
+
+/// **Read what a clean-room step's agent left in its room, and write down what it came to**
+/// ([`amenbo_core::Store::automation_room_left`]) — the way out its way-out file names, the outputs
+/// of that way out handed on, and its last message as the report. Nothing is read out of the room of
+/// one that could not be started.
+fn room_left(
+    run_step_id: i64,
+    ended: amenbo_core::ops::automation_report::AgentEnded,
+    output_tail: String,
+    left: &LeftIn,
+) -> Result<(), CmdError> {
+    use amenbo_core::ops::automation_report::{AgentEnded, RoomLeft};
+    use amenbo_core::ops::automation_room::{exit_written, outs_written};
+    let read = || -> std::io::Result<_> {
+        Ok(match &ended {
+            AgentEnded::NotStarted(_) => (None, Vec::new()),
+            AgentEnded::Exited(_) => (
+                exit_written(&left.room, &left.names.exit)?,
+                outs_written(&left.room, &left.names.outs)?,
+            ),
+        })
+    };
+    let (written, outs) = read().map_err(amenbo_core::error::Error::from)?;
+    let came = RoomLeft {
+        ended,
+        exit_written: written,
+        output_tail,
+        exit_file: left.names.exit.clone(),
+        outs,
+        folder: left.folder.clone(),
+    };
+    let mut store = crate::commands::open_store()?;
+    store.automation_room_left(run_step_id, &came)?;
+    crate::delivery::drive(&store);
+    Ok(())
 }
 
 /// **Is a script step still under way**, read from the store each time — so a run ended from anywhere,

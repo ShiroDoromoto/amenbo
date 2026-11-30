@@ -1288,6 +1288,7 @@ export const vi: Translation = {
     "auto.actions.notePlaceholder": "Một dòng cho danh sách",
     "auto.act.placedOn": "Đặt trong",
     "auto.step.interactive": "Có thể chờ người trả lời",
+    "auto.step.cleanRoom": "Chạy trong phòng sạch",
     "auto.step.byAi": "AI",
     "auto.step.byScript": "Script",
     "auto.step.program": "Lệnh",

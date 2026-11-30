@@ -1287,6 +1287,7 @@ export const tr: Translation = {
     "auto.actions.notePlaceholder": "Liste için bir satır",
     "auto.act.placedOn": "Yerleştirildiği yer",
     "auto.step.interactive": "Bir insanın yanıtını bekleyebilir",
+    "auto.step.cleanRoom": "Temiz odada çalıştır",
     "auto.step.byAi": "Yapay zekâ",
     "auto.step.byScript": "Betik",
     "auto.step.program": "Komut",

@@ -32,6 +32,12 @@
 // press that copies it (`./automationScriptSample`). They follow the declarations, so a name changed
 // above is the name the sample says.
 //
+// **An AI's step can be switched to a clean room**, where it works on its prompt and the files handed
+// to it alone. Its agent cannot use Amenbo, so the task kinds leave the rows that declare an input or
+// an output, and the four toggles of what it is handed stand off and pressed by nobody: core turns
+// them all off when it runs, and keeps what they said for a step switched back. A step that already
+// has a task port is refused by core, and the refusal lands at the top like any other.
+//
 // **A refusal is drawn, once, at the top**, for `./AutomationStepPanel`'s reason: every press here
 // can be refused by core — a name already taken, the error way out, a line that leaves the picture —
 // and the last refusal stands where the reader is looking.
@@ -59,7 +65,7 @@ import { DeclItem, DeclSec, ExitEdit, OutputPlus, PortChip, Sec, Switch } from "
 import { ExitMark } from "./automationParts";
 import { choiceKey, sameNameBefore, wireChoices, wireInto } from "./automationWires";
 import { AutomationOutputAdd } from "./AutomationOutputAdd";
-import { PORT_KINDS } from "./automationPortKinds";
+import { CLEAN_ROOM_KINDS, PORT_KINDS } from "./automationPortKinds";
 import { inputSample, outputSamples } from "./automationScriptSample";
 import type {
   AutomationActionDetailDto,
@@ -104,7 +110,14 @@ function ExitCard({
       edit={isError ? undefined : <ExitEdit owner="step" ownerId={step.id} exit={exit} run={run} />}
       below={
         <>
-          {adding && <AutomationOutputAdd exit={exit} run={run} onClose={onAdded} />}
+          {adding && (
+            <AutomationOutputAdd
+              exit={exit}
+              run={run}
+              onClose={onAdded}
+              kinds={step.cleanRoom ? CLEAN_ROOM_KINDS : undefined}
+            />
+          )}
           <NextRow
             graph={actionGraph(action)!}
             picture="action"
@@ -152,7 +165,7 @@ function InputRow({
           label={t("auto.decl.inputs")}
           name={input.name}
           kind={input.kind}
-          kinds={choicesOfKinds(PORT_KINDS)}
+          kinds={choicesOfKinds(step.cleanRoom ? CLEAN_ROOM_KINDS : PORT_KINDS)}
           required={input.required}
           onRename={(to) => void run(editAutomationInput("step", step.id, input.name, { name: to }))}
           onKind={(to) =>
@@ -212,7 +225,7 @@ function InputRow({
 
 /**
  * What a step is handed besides its prompt, as four toggles — each one a separate flag on the step.
- * Pressed is handed.
+ * Pressed is handed. A clean room step is handed none of them, so they stand off and take no press.
  */
 function GiveToggles({ step, run }: { step: AutomationStepDto; run: Run }) {
   const toggles: { on: boolean; label: string; write: (to: boolean) => Parameters<typeof editAutomationStep>[1] }[] = [
@@ -223,17 +236,21 @@ function GiveToggles({ step, run }: { step: AutomationStepDto; run: Run }) {
   ];
   return (
     <div className="autogive">
-      {toggles.map((one) => (
-        <button
-          key={one.label}
-          type="button"
-          className={one.on ? "autogive__tog autogive__tog--on" : "autogive__tog"}
-          aria-pressed={one.on}
-          onClick={() => void run(editAutomationStep(step.id, one.write(!one.on)))}
-        >
-          {one.label}
-        </button>
-      ))}
+      {toggles.map((one) => {
+        const on = one.on && !step.cleanRoom;
+        return (
+          <button
+            key={one.label}
+            type="button"
+            className={on ? "autogive__tog autogive__tog--on" : "autogive__tog"}
+            aria-pressed={on}
+            disabled={step.cleanRoom}
+            onClick={() => void run(editAutomationStep(step.id, one.write(!one.on)))}
+          >
+            {one.label}
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -499,6 +516,14 @@ export function AutomationActionStepPanel({
             onChange={(to) => void run(editAutomationStep(step.id, { interactive: to }))}
           />
         )}
+        {/* A script is no clean room — core refuses the two together — so the switch is an AI's. */}
+        {!byScript && (
+          <Switch
+            label={t("auto.step.cleanRoom")}
+            checked={step.cleanRoom}
+            onChange={(to) => void run(editAutomationStep(step.id, { cleanRoom: to }))}
+          />
+        )}
         {/* What a closed task gets instead is said where it happens — the run's history — rather
             than under this switch (`AMB-D-963`). */}
         <Switch
@@ -525,7 +550,7 @@ export function AutomationActionStepPanel({
       <DeclSec
         title={t("auto.decl.inputs")}
         what={t("auto.decl.inputName")}
-        kinds={choicesOfKinds(PORT_KINDS)}
+        kinds={choicesOfKinds(step.cleanRoom ? CLEAN_ROOM_KINDS : PORT_KINDS)}
         onAdd={async (declared, kind) => {
           const port = { name: declared, kind: kind as AutomationPortDto["kind"] };
           // Read off the picture before the write: the input does not have to exist to find an output

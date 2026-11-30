@@ -1287,6 +1287,7 @@ export const nl: Translation = {
     "auto.actions.notePlaceholder": "Een regel voor de lijst",
     "auto.act.placedOn": "Geplaatst in",
     "auto.step.interactive": "Hij mag op het antwoord van een mens wachten",
+    "auto.step.cleanRoom": "In een cleanroom uitvoeren",
     "auto.step.byAi": "AI",
     "auto.step.byScript": "Script",
     "auto.step.program": "Opdracht",

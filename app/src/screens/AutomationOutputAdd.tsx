@@ -37,10 +37,13 @@ export function AutomationOutputAdd({
   exit,
   run,
   onClose,
+  kinds = OUTPUT_KINDS,
 }: {
   exit: AutomationExitDto;
   run: Run;
   onClose: () => void;
+  /** The kinds offered — narrower than a way out's own where its step is a clean room. */
+  kinds?: readonly { id: string; label: () => string }[];
 }) {
   // Nothing written yet. The way out's own name stands in until it is, and `null` is what says so.
   const [own, setOwn] = useState<string | null>(null);
@@ -70,7 +73,7 @@ export function AutomationOutputAdd({
         }}
       />
       <span className="autoout__kinds" role="radiogroup" aria-label={t("auto.out.kind")}>
-        {OUTPUT_KINDS.map((one) => (
+        {kinds.map((one) => (
           <button
             key={one.id}
             type="button"

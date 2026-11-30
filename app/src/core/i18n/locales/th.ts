@@ -1288,6 +1288,7 @@ export const th: Translation = {
     "auto.actions.notePlaceholder": "หนึ่งบรรทัดสำหรับรายการ",
     "auto.act.placedOn": "วางอยู่ใน",
     "auto.step.interactive": "รอคำตอบจากคนได้",
+    "auto.step.cleanRoom": "รันในคลีนรูม",
     "auto.step.byAi": "AI",
     "auto.step.byScript": "สคริปต์",
     "auto.step.program": "คำสั่ง",

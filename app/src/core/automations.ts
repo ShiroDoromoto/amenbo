@@ -768,7 +768,7 @@ export async function setAutomationActionEntry(
  *
  * `workDir` takes `null` to mean a step that names no folder, as against not being passed, which
  * leaves it alone. `script` is the same: `null` makes the step one an AI carries out, and a script is
- * written whole.
+ * written whole. `cleanRoom` switches an AI's step into a clean room or out of one.
  */
 export async function editAutomationStep(
   id: number,
@@ -783,6 +783,7 @@ export async function editAutomationStep(
     taskDecisions?: boolean;
     taskComments?: boolean;
     script?: StepScript | null;
+    cleanRoom?: boolean;
   },
 ): Promise<void> {
   if (!inTauri()) return;
@@ -800,6 +801,7 @@ export async function editAutomationStep(
     taskComments: patch.taskComments ?? null,
     ...scriptArgs(patch.script ?? undefined),
     clearScript: patch.script === null,
+    cleanRoom: patch.cleanRoom ?? null,
   });
 }
 

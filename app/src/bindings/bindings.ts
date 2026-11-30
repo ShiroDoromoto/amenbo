@@ -1557,7 +1557,12 @@ workDirRef?: string,
 /**
  * The program the step runs instead of an AI (`AMB-D-1016`), absent on a step an AI carries out.
  */
-script?: AutomationStepScriptDto, reportToTask: boolean, showHistory: boolean, showNotes: boolean, showDecisions: boolean, showComments: boolean, exits: Array<AutomationExitDto>, 
+script?: AutomationStepScriptDto, reportToTask: boolean, showHistory: boolean, showNotes: boolean, showDecisions: boolean, showComments: boolean, 
+/**
+ * Whether an AI carries the step out in a clean room — handed only its files and its prompt.
+ * The `show_*` flags above keep what was written; a clean room turns them all off when it runs.
+ */
+cleanRoom: boolean, exits: Array<AutomationExitDto>, 
 /**
  * What this step takes in, in declaration order.
  */

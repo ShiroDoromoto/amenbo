@@ -15,7 +15,9 @@
 // name on a step before it, said with a press that takes it back** (`AMB-T-5799`); **a script step
 // is written with a command, arguments and a timeout in place of the prompt, and switching back to an
 // AI clears it** (`AMB-D-1016`), **showing the `input.json` and each way out's `output.json` it
-// declares, each copied by its press**; and **deleting asks first**, taking the panel's selection with it.
+// declares, each copied by its press**; **a clean room is an AI's step's switch, under which no task
+// kind is offered and nothing besides the prompt can be handed**; and **deleting asks first**, taking
+// the panel's selection with it.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -82,6 +84,7 @@ function step(over: Partial<AutomationStepDto> = {}): AutomationStepDto {
     showNotes: true,
     showDecisions: true,
     showComments: true,
+    cleanRoom: false,
     // What core writes at birth: the unnamed way out, and the error one nobody can delete.
     exits: [{ id: 10, name: "完了", outputs: [] }, { id: 19, name: "*", outputs: [] }],
     inputs: [],
@@ -353,6 +356,76 @@ describe("how the step is carried out", () => {
     await render({ action: action({ steps: [step({ script })] }), stepId: 11, onRemoved: () => undefined });
     await act(async () => button(t("auto.step.byAi")).click());
     expect(hoisted.editStep).toHaveBeenCalledWith(11, { script: null });
+  });
+
+  describe("a clean room", () => {
+    const room = () => action({ steps: [step({ cleanRoom: true })] });
+    /** The kinds a row of choices offers, by their labels. */
+    const offered = (choices: Element) =>
+      [...choices.querySelectorAll<HTMLOptionElement | HTMLButtonElement>("option, [role=radio]")].map(
+        (one) => one.textContent,
+      );
+    const noTask = [t("auto.kind.value"), t("auto.kind.file")];
+
+    it("writes the switch onto an AI's step", async () => {
+      await render({ action: action(), stepId: 11, onRemoved: () => undefined });
+      const box = switchOf(t("auto.step.cleanRoom"));
+      expect(box.checked).toBe(false);
+      await act(async () => box.click());
+      expect(hoisted.editStep).toHaveBeenCalledWith(11, { cleanRoom: true });
+    });
+
+    it("stands beside the interactive switch, each on its own", async () => {
+      await render({
+        action: action({ steps: [step({ cleanRoom: true, interactive: true })] }),
+        stepId: 11,
+        onRemoved: () => undefined,
+      });
+      expect(switchOf(t("auto.step.cleanRoom")).checked).toBe(true);
+      expect(switchOf(t("auto.step.interactive")).checked).toBe(true);
+    });
+
+    it("is not offered on a script step", async () => {
+      await render({
+        action: action({ steps: [step({ script: { program: "/bin/sh", args: [], timeoutMinutes: 30 } })] }),
+        stepId: 11,
+        onRemoved: () => undefined,
+      });
+      expect(container.textContent).not.toContain(t("auto.step.cleanRoom"));
+    });
+
+    it("lets none of what the step is handed be pressed, and draws each off", async () => {
+      await render({ action: room(), stepId: 11, onRemoved: () => undefined });
+      for (const label of ["auto.give.history", "auto.give.taskNotes", "auto.give.taskDecisions", "auto.give.taskComments"] as const) {
+        const toggle = button(t(label));
+        expect(toggle.disabled).toBe(true);
+        expect(toggle.getAttribute("aria-pressed")).toBe("false");
+        await act(async () => toggle.click());
+      }
+      expect(hoisted.editStep).not.toHaveBeenCalled();
+    });
+
+    it("offers no task kind to an input declared", async () => {
+      await render({ action: room(), stepId: 11, onRemoved: () => undefined });
+      await act(async () => addOf(t("auto.decl.inputs")).click());
+      expect(offered(declareLine(t("auto.decl.inputName")).querySelector("select")!)).toEqual(noTask);
+    });
+
+    it("offers no task kind to an output declared on a way out", async () => {
+      await render({ action: room(), stepId: 11, onRemoved: () => undefined });
+      await act(async () => container.querySelector<HTMLButtonElement>(".autodecl__plus")!.click());
+      expect(offered(container.querySelector(".autoout__kinds")!)).toEqual(noTask);
+    });
+
+    it("still offers the task kinds on a step that is no clean room", async () => {
+      await render({ action: action(), stepId: 11, onRemoved: () => undefined });
+      await act(async () => addOf(t("auto.decl.inputs")).click());
+      expect(offered(declareLine(t("auto.decl.inputName")).querySelector("select")!)).toContain(
+        t("auto.kind.taskTake"),
+      );
+      await act(async () => container.querySelector<HTMLButtonElement>(".autodecl__plus")!.click());
+      expect(offered(container.querySelector(".autoout__kinds")!)).toContain(t("auto.kind.taskMake"));
+    });
   });
 
   it("shows no handoff on an AI's step", async () => {

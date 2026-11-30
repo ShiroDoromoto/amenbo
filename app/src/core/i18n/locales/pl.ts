@@ -1304,6 +1304,7 @@ export const pl: Translation = {
     "auto.actions.notePlaceholder": "Jedna linijka do listy",
     "auto.act.placedOn": "Umieszczona w",
     "auto.step.interactive": "Może czekać na odpowiedź człowieka",
+    "auto.step.cleanRoom": "Uruchom w czystym pomieszczeniu",
     "auto.step.byAi": "AI",
     "auto.step.byScript": "Skrypt",
     "auto.step.program": "Polecenie",

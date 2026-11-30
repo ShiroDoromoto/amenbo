@@ -1293,6 +1293,7 @@ export const ja: Translation = {
     "auto.actions.notePlaceholder": "一覧に出る一言",
     "auto.act.placedOn": "置いているオートメーション",
     "auto.step.interactive": "人の返事を待ってよい",
+    "auto.step.cleanRoom": "クリーンルームで動かす",
     "auto.step.byAi": "AI",
     "auto.step.byScript": "スクリプト",
     "auto.step.program": "コマンド",

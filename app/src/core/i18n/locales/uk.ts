@@ -1304,6 +1304,7 @@ export const uk: Translation = {
     "auto.actions.notePlaceholder": "Рядок для списку",
     "auto.act.placedOn": "Розміщено в",
     "auto.step.interactive": "Може чекати відповіді людини",
+    "auto.step.cleanRoom": "Запускати в чистій кімнаті",
     "auto.step.byAi": "ШІ",
     "auto.step.byScript": "Скрипт",
     "auto.step.program": "Команда",

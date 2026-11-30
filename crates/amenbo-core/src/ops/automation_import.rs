@@ -290,7 +290,12 @@ fn exits(tx: &WriteTx<'_>, owner: AutomationOwner, owner_id: i64, exits: &[ExitF
         };
         for port in &exit.outputs {
             let out = AutomationPortDirection::Out;
-            automation::port_add(tx, AutomationPortOwner::Exit, row.id, out, &port.name, port.kind, port.required)?;
+            let added =
+                automation::port_add(tx, AutomationPortOwner::Exit, row.id, out, &port.name, port.kind, port.required)?;
+            if port.place_at.is_some() || port.ext.is_some() {
+                let (place_at, ext) = (port.place_at.as_deref(), port.ext.as_deref());
+                automation::port_update(tx, added.id, None, None, None, Some(place_at), Some(ext))?;
+            }
         }
     }
     Ok(())
@@ -383,6 +388,10 @@ mod tests {
             (AutomationPortDirection::In, AutomationPortDirection::Out, AutomationPortKind::Value);
         let done = exit_id(tx, AutomationOwner::Action, action.id, None);
         automation::port_add(tx, AutomationPortOwner::Exit, done, out_of, "結果", value, false).expect("output");
+        let summary = automation::port_add(tx, AutomationPortOwner::Exit, done, out_of, "まとめ", AutomationPortKind::File, false)
+            .expect("a file output");
+        automation::port_update(tx, summary.id, None, None, None, Some(Some("docs/summary.md")), Some(Some(".md")))
+            .expect("put back, with an extension");
         automation::port_add(tx, AutomationPortOwner::Action, action.id, into, "前から", value, false).expect("input");
         automation::cfg_add(tx, action.id, "深さ", AutomationCfgKind::Number, false, None).expect("setting");
         automation::action_set_one_at_a_time(tx, action.id, true).expect("one run at a time");
@@ -484,7 +493,19 @@ mod tests {
                 [("lint", "lint-mcp", vec!["--stdio".to_string()], vec!["check".to_string()])],
                 "the MCP servers go out"
             );
+            let done = file.actions[0].exits.iter().find(|x| x.name == DONE_EXIT).expect("the done way out");
+            let outs: Vec<(&str, Option<&str>, Option<&str>)> = done
+                .outputs
+                .iter()
+                .map(|p| (p.name.as_str(), p.place_at.as_deref(), p.ext.as_deref()))
+                .collect();
+            assert_eq!(
+                outs,
+                [("結果", None, None), ("まとめ", Some("docs/summary.md"), Some(".md"))],
+                "where a file output is put back and its extension go out"
+            );
             let text = serde_json::to_string(&file).expect("serialize");
+            assert!(!text.contains("\"place_at\":null"), "a port that says none leaves them out");
 
             let into = mk_project(tx, "別のPJ");
             axis(tx, into, "職能", &["技術"]);

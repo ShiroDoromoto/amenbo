@@ -19,6 +19,10 @@
 //! removed once the step is closed, whichever way it ends: by its way out
 //! ([`super::automation_report::done`]), or by its run ending under it
 //! ([`super::automation_stop::ended`]).
+//!
+//! **What the agent wrote is read back out of the room before it is removed**, outside any
+//! transaction: the way-out file ([`exit_written`]) and each output's file ([`outs_written`]). What is
+//! handed on, attached and put back is [`super::automation_report::room_left`]'s to decide.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -26,6 +30,7 @@ use std::path::Path;
 use crate::blob::BlobStore;
 use crate::error::Result;
 use crate::model::RunDefFile;
+use crate::ops::automation_step::RoomOut;
 
 /// **The files a clean-room step is handed, each with the random name it is put down as** — decided
 /// when the step is opened, and put down by [`Room::place`].
@@ -184,6 +189,31 @@ pub fn exit_written(room: &Path, file: &str) -> std::io::Result<Option<String>> 
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+/// **What the agent wrote to one output's file**, read out of its room once it has ended — before the
+/// room is removed, and outside any transaction. Which of them is handed on, and how, is
+/// [`super::automation_report::room_left`]'s to say.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutWritten {
+    /// The way out and the output the file is for, and its name in the room.
+    pub out: RoomOut,
+    /// What the file held, or `None` where the agent wrote none.
+    pub written: Option<Vec<u8>>,
+}
+
+/// **Read each output's file out of the room**, in the order `outs` lists them.
+pub fn outs_written(room: &Path, outs: &[RoomOut]) -> std::io::Result<Vec<OutWritten>> {
+    outs.iter()
+        .map(|out| {
+            let written = match std::fs::read(room.join(&out.room)) {
+                Ok(bytes) => Some(bytes),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e),
+            };
+            Ok(OutWritten { out: out.clone(), written })
+        })
+        .collect()
 }
 
 /// The extension a value is put down with: it is text, and a `.md` is read as text by every agent.

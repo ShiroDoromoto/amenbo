@@ -1227,9 +1227,10 @@ function Pane({
             itself is: a terminal writes into every row it was told it has.
 
             **It stands under every running pane and keeps its height whatever is in it.** The press
-            that folds the box is here — or, on a clean-room step that waits for a person, the press
-            that ends its conversation in that place — and a band that shrank when there was no
-            model to name beside it would move that press from pane to pane (`AMB-D-889`). The model is the other thing on
+            that folds the box is here — or, on a clean-room step that waits for a person, the presses
+            that stop its agent's reply and end its conversation in that place — and a band that
+            shrank when there was no model to name beside it would move that press from pane to pane
+            (`AMB-D-889`). The model is the other thing on
             it and is drawn only where the host has a road (`./PaneModel`, `AMB-D-865`). */}
         {live !== null && (!script || typed) && (
           <div className="panerow">
@@ -1251,22 +1252,40 @@ function Pane({
                 which is why there is no row for this in the settings screen: the switch is here, in
                 front of whoever it is in effect for, and the way back is the same press. */}
             {typed ? (
-              // **Where a clean-room step's person ends the conversation** (`AMB-D-1227`), in the
-              // fold's place, since its box is never folded. The press is Ctrl-D, which closes the
-              // agent's input (`crate::pty`'s `Typed`): it ends after the turn it is in, and the run
-              // goes on — the way out its way-out file names, or done where it wrote none. Closing
-              // the pane would stop the run instead (`AMB-D-1154`).
-              <button
-                className="panerow__end"
-                type="button"
-                title={t("face.composeEnd")}
-                aria-label={t("face.composeEnd")}
-                onClick={() => {
-                  if (live !== null) void pressIntoTerminal(live, END_OF_INPUT).catch(() => {});
-                }}
-              >
-                <Icon name="check" />
-              </button>
+              <>
+                {/* **Where a clean-room step's person stops the reply its agent is writing**, without
+                    ending anything else. The press is Ctrl-C, which asks the agent to stop the turn
+                    it is in (`crate::pty`'s `Typed`): it waits for the next line from the box, and
+                    neither it nor the run is stopped. Closing the pane would stop the run
+                    (`AMB-D-1154`). */}
+                <button
+                  className="panerow__end"
+                  type="button"
+                  title={t("face.composeInterrupt")}
+                  aria-label={t("face.composeInterrupt")}
+                  onClick={() => {
+                    if (live !== null) void pressIntoTerminal(live, INTERRUPT).catch(() => {});
+                  }}
+                >
+                  <Icon name="stop" />
+                </button>
+                {/* **Where a clean-room step's person ends the conversation** (`AMB-D-1227`), in the
+                    fold's place, since its box is never folded. The press is Ctrl-D, which closes
+                    the agent's input (`crate::pty`'s `Typed`): it ends after the turn it is in, and
+                    the run goes on — the way out its way-out file names, or done where it wrote
+                    none. Closing the pane would stop the run instead (`AMB-D-1154`). */}
+                <button
+                  className="panerow__end"
+                  type="button"
+                  title={t("face.composeEnd")}
+                  aria-label={t("face.composeEnd")}
+                  onClick={() => {
+                    if (live !== null) void pressIntoTerminal(live, END_OF_INPUT).catch(() => {});
+                  }}
+                >
+                  <Icon name="check" />
+                </button>
+              </>
             ) : (
             <button
               className={`panerow__fold${written === "" ? "" : " panerow__fold--holding"}`}
@@ -1570,6 +1589,10 @@ function stoppedAt(exit: string, error: boolean) {
 /** Ctrl-D: what the press that ends a clean-room step's conversation writes, which closes its
  *  agent's input (`crate::pty`'s `Typed`). */
 const END_OF_INPUT = "\u0004";
+
+/** Ctrl-C: what the press that stops a clean-room step's agent's reply writes, which asks it to stop
+ *  the turn it is in (`crate::pty`'s `Typed`). */
+const INTERRUPT = "\u0003";
 
 /** Where the way out goes in {@link stoppedAt}'s sentence, until it is drawn in. */
 const EXIT = "\u0000";

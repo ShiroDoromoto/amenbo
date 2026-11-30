@@ -46,7 +46,7 @@ use amenbo_core::model::{
     ActorKind, AutomationCfg, AutomationCfgKind, AutomationCfgOwner, AutomationEdge,
     AutomationOwner, AutomationPictureOwner, AutomationPort, AutomationPortDirection,
     AutomationPortKind, AutomationPortOwner, AutomationRole, AutomationRunStatus,
-    AutomationWire, RoleStart,
+    AutomationStepMcp, AutomationWire, RoleStart,
 };
 use amenbo_core::ops::automation::{
     ActionShelf, EdgeTarget, NewAutomation, NewRole, NewScript, NewStep, RoleChange,
@@ -75,8 +75,8 @@ use crate::dto::{
     AutomationRunEndingsDto,
     AutomationRunHistoryDto, AutomationRunIncidentDto, AutomationRunPassDto, AutomationRunStartedDto,
     AutomationRunTaskDto,
-    AutomationSavedDto, AutomationStepDto, AutomationStepFileDto, AutomationTriggerConditionDto,
-    AutomationTriggerInputDto,
+    AutomationSavedDto, AutomationStepDto, AutomationStepFileDto, AutomationStepMcpDto,
+    AutomationTriggerConditionDto, AutomationTriggerInputDto,
     AutomationTriggerTriedDto,
     AutomationStepOpenDto, AutomationStepRunDto, AutomationTestRunDto, AutomationTestStepDto,
     AutomationWaitingTaskDto, AutomationWireDto, EveryAutomationActionCardDto, EveryAutomationCardDto,
@@ -498,7 +498,13 @@ pub fn automation_builtin_page() -> Result<Vec<AutomationBuiltinDto>, CmdError> 
 }
 
 fn builtin_port_dto(port: &automation_builtin::BuiltinPort) -> AutomationPortDto {
-    AutomationPortDto { name: port.name.to_string(), kind: port.kind.as_str(), required: port.required }
+    AutomationPortDto {
+        name: port.name.to_string(),
+        kind: port.kind.as_str(),
+        required: port.required,
+        place_at: None,
+        ext: None,
+    }
 }
 
 /// **Put a built-in in on a line** ([`automation_step_insert`] for a built-in) — the way out that was
@@ -1768,6 +1774,99 @@ pub fn automation_output_add(
             kind,
             required,
         )?;
+        Ok(())
+    })?;
+    Ok(WriteAck::new(&["automations", "automationActions"]))
+}
+
+/// **Change where a file output is copied to and the extension it is named with** — a clean room
+/// step's file output alone ([`amenbo_core::ops::automation::port_update`]). Core refuses a path that
+/// is absolute or climbs out with `..`, and an extension without its dot.
+///
+/// Each is written, or taken away by its `clear_*`, for [`automation_step_edit`]'s reason; what
+/// neither names is left as it is.
+#[tauri::command]
+pub fn automation_output_edit(
+    exit_id: i64,
+    name: String,
+    place_at: Option<String>,
+    clear_place_at: Option<bool>,
+    ext: Option<String>,
+    clear_ext: Option<bool>,
+) -> Result<WriteAck, CmdError> {
+    let place_at = written_or_cleared(place_at.as_deref(), clear_place_at);
+    let ext = written_or_cleared(ext.as_deref(), clear_ext);
+    with_store_mut(|store| {
+        let found = read::automation_port_by_name(
+            store.read_model().conn(),
+            AutomationPortOwner::Exit,
+            exit_id,
+            AutomationPortDirection::Out,
+            &name,
+        )?;
+        let id = found.map(|one| one.id).ok_or_else(|| {
+            amenbo_core::Error::not_found(format!("way out {exit_id} hands on no output '{name}'"))
+        })?;
+        store.automation_port_update(id, None, None, None, place_at, ext)?;
+        Ok(())
+    })?;
+    Ok(WriteAck::new(&["automations", "automationActions"]))
+}
+
+/// A value written, or taken away by its clear — the clear beats a value beside it.
+fn written_or_cleared(value: Option<&str>, clear: Option<bool>) -> Option<Option<&str>> {
+    match (clear, value) {
+        (Some(true), _) => Some(None),
+        (_, Some(value)) => Some(Some(value)),
+        _ => None,
+    }
+}
+
+/// **Hand a clean room step an MCP server** ([`amenbo_core::ops::automation::step_mcp_add`]). Core
+/// refuses it on a step that is not in a clean room, a name the step already hands, and `amenbo`.
+#[tauri::command]
+pub fn automation_step_mcp_add(
+    step_id: i64,
+    name: String,
+    command: String,
+    args: Vec<String>,
+    tools: Vec<String>,
+) -> Result<WriteAck, CmdError> {
+    with_store_mut(|store| {
+        store.automation_step_mcp_add(step_id, &name, &command, &args, &tools)?;
+        Ok(())
+    })?;
+    Ok(WriteAck::new(&["automations", "automationActions"]))
+}
+
+/// **Change an MCP server a step is handed.** Only what is `Some` is written, and `args` and `tools`
+/// are written whole.
+#[tauri::command]
+pub fn automation_step_mcp_edit(
+    id: i64,
+    name: Option<String>,
+    command: Option<String>,
+    args: Option<Vec<String>>,
+    tools: Option<Vec<String>>,
+) -> Result<WriteAck, CmdError> {
+    with_store_mut(|store| {
+        store.automation_step_mcp_update(
+            id,
+            name.as_deref(),
+            command.as_deref(),
+            args.as_deref(),
+            tools.as_deref(),
+        )?;
+        Ok(())
+    })?;
+    Ok(WriteAck::new(&["automations", "automationActions"]))
+}
+
+/// **Stop handing a step an MCP server.**
+#[tauri::command]
+pub fn automation_step_mcp_remove(id: i64) -> Result<WriteAck, CmdError> {
+    with_store_mut(|store| {
+        store.automation_step_mcp_delete(id)?;
         Ok(())
     })?;
     Ok(WriteAck::new(&["automations", "automationActions"]))
@@ -3334,15 +3433,16 @@ enum RoomStart {
 
 /// **Start a clean-room step's agent** (`AMB-D-1226`): make its room, put its files down in it and write
 /// down what came of that, then start the agent in it on its provider's line, handing it what it is
-/// told on its standard input. What it prints is drawn in a terminal of its own
-/// (`crate::pty::open_piped`), whose session goes out with the step for the run's pane to take up, as
-/// a script's does.
+/// told on its standard input. What it prints is drawn in a terminal of its own, put into the lines a
+/// person reads (`crate::pty::open_piped`), whose session goes out with the step for the run's pane to
+/// take up, as a script's does.
 ///
 /// **A step that may wait for a person keeps its agent's standard input open** (`AMB-D-1227`,
 /// [`amenbo_core::ops::automation_clean_room::Talk::Turns`]): what the person sends from the pane goes
-/// to the agent as its next message (`crate::pty::PipedTerminal::typed_into`), and the input is closed
-/// at the end of a turn with the way-out file written. A step that does not is handed its prompt, and
-/// nobody writes into its terminal.
+/// to the agent as its next message (`crate::pty::PipedTerminal::typed_into`), the pane's press that
+/// stops the reply stops the turn it is in, and the input is closed at the end of a turn with the
+/// way-out file written. A step that does not is handed its prompt, and nobody writes into its
+/// terminal.
 fn start_clean_room(
     app: &tauri::AppHandle,
     run_id: i64,
@@ -3387,7 +3487,8 @@ fn start_clean_room(
         true => clean_room::Talk::Turns { exit_file },
         false => clean_room::Talk::Once,
     };
-    let terminal = crate::pty::open_piped(app, run_id);
+    // What the agent prints is drawn in the words of the language the settings name as it starts.
+    let terminal = crate::pty::open_piped(app, run_id, store.config.language.as_deref().unwrap_or("en"));
     match clean_room::start(&program, &args, &dir, &ready.text, talk, terminal.echo()) {
         Ok(started) => {
             if let Some(input) = started.input() {
@@ -4016,6 +4117,7 @@ fn step_dto(view: automation_view::StepView) -> AutomationStepDto {
                 optional: file.optional,
             })
             .collect(),
+        mcp: view.mcp.into_iter().map(step_mcp_dto).collect(),
     }
 }
 
@@ -4176,7 +4278,23 @@ fn exit_dto(view: automation_view::ExitView) -> AutomationExitDto {
 }
 
 fn port_dto(port: AutomationPort) -> AutomationPortDto {
-    AutomationPortDto { name: port.name, kind: port.kind.as_str(), required: port.required }
+    AutomationPortDto {
+        name: port.name,
+        kind: port.kind.as_str(),
+        required: port.required,
+        place_at: port.place_at,
+        ext: port.ext,
+    }
+}
+
+fn step_mcp_dto(server: AutomationStepMcp) -> AutomationStepMcpDto {
+    AutomationStepMcpDto {
+        id: server.id,
+        name: server.name,
+        command: server.command,
+        args: server.args,
+        tools: server.tools,
+    }
 }
 
 fn cfg_dto(cfg: AutomationCfg) -> AutomationCfgDto {
@@ -5400,6 +5518,83 @@ mod tests {
         let left: Vec<i64> = triggers().iter().map(|t| t.id).collect();
         assert_eq!(left, [check], "the other stays");
         assert!(automation_trigger_delete(inbox).is_err(), "a trigger that is gone is not found");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// **A clean room step's file output takes where it is copied to and its extension, and the step
+    /// takes MCP servers**, each written, read back and taken away through the doors the action's
+    /// build screen presses. What core refuses comes back as a refusal.
+    #[test]
+    fn a_clean_room_steps_outputs_and_mcp_servers_are_written_and_read_back() {
+        let _env = env_guard();
+        let tmp = amenbo_scratch::scratch("automation-clean-room-parts");
+        std::env::set_var("AMENBO_HOME", &tmp);
+        let action_id = {
+            let mut store = amenbo_core::Store::open().unwrap();
+            store.automation_action_add(None, "Review", "").unwrap().id
+        };
+        automation_step_add(action_id, "Read".into(), "Read it.".into(), false, None, None, None, vec!["read".into()], vec![])
+            .unwrap();
+        let step = || {
+            automation_action_detail(action_id).unwrap().expect("the action").steps.into_iter().next().expect("the step")
+        };
+        let step_id = step().id;
+        automation_step_edit(
+            step_id, None, None, None, None, None, None, None, None, None, None, None, None, None, None, Some(true),
+        )
+        .unwrap();
+        let exit_id = step().exits.iter().find(|e| e.name == "read").expect("the way out").id;
+        automation_output_add(exit_id, "report".into(), "file".into(), true).unwrap();
+        automation_output_add(exit_id, "verdict".into(), "value".into(), true).unwrap();
+        let output = |name: &str| {
+            let exit = step().exits.into_iter().find(|e| e.id == exit_id).expect("the way out");
+            let port = exit.outputs.into_iter().find(|p| p.name == name).expect("the output");
+            (port.place_at, port.ext)
+        };
+
+        automation_output_edit(exit_id, "report".into(), Some("docs/review.md".into()), None, Some(".json".into()), None)
+            .unwrap();
+        assert_eq!(output("report"), (Some("docs/review.md".into()), Some(".json".into())));
+        automation_output_edit(exit_id, "report".into(), None, Some(true), None, None).unwrap();
+        assert_eq!(output("report"), (None, Some(".json".into())), "a clear takes one away and leaves the other");
+        assert!(
+            automation_output_edit(exit_id, "report".into(), Some("/etc/review.md".into()), None, None, None).is_err(),
+            "an absolute path is refused"
+        );
+        assert!(
+            automation_output_edit(exit_id, "verdict".into(), Some("verdict.md".into()), None, None, None).is_err(),
+            "a value output is copied nowhere"
+        );
+        assert!(
+            automation_output_edit(exit_id, "missing".into(), None, None, Some(".md".into()), None).is_err(),
+            "an output not declared is not found"
+        );
+
+        let servers = || step().mcp;
+        automation_step_mcp_add(step_id, "search".into(), "/usr/bin/search".into(), vec!["--stdio".into()], vec![])
+            .unwrap();
+        assert!(
+            automation_step_mcp_add(step_id, "amenbo".into(), "amenbo".into(), vec![], vec![]).is_err(),
+            "Amenbo's own server is never handed to a clean room"
+        );
+        let listed = servers();
+        assert_eq!(listed.len(), 1);
+        assert_eq!((listed[0].name.as_str(), listed[0].command.as_str()), ("search", "/usr/bin/search"));
+        assert_eq!(listed[0].args, ["--stdio"]);
+        assert!(listed[0].tools.is_empty(), "no tool named lets the agent use them all");
+
+        automation_step_mcp_edit(listed[0].id, Some("lookup".into()), None, Some(vec![]), Some(vec!["find".into()]))
+            .unwrap();
+        let listed = servers();
+        assert_eq!(listed[0].name, "lookup");
+        assert_eq!(listed[0].command, "/usr/bin/search", "what is not named is kept");
+        assert!(listed[0].args.is_empty(), "the arguments are written whole");
+        assert_eq!(listed[0].tools, ["find"]);
+
+        automation_step_mcp_remove(listed[0].id).unwrap();
+        assert!(servers().is_empty());
+        assert!(automation_step_mcp_remove(listed[0].id).is_err(), "a server that is gone is not found");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

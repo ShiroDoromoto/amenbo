@@ -1146,7 +1146,17 @@ carrier?: AutomationCarrierDto, };
 /**
  * **What a spot takes, or what a way out of it hands on.**
  */
-export type AutomationPortDto = { name: string, kind: "value" | "file" | "task_take" | "task_make", required: boolean, };
+export type AutomationPortDto = { name: string, kind: "value" | "file" | "task_take" | "task_make", required: boolean, 
+/**
+ * Where a clean room step's file output is copied to, relative to the working folder. Absent
+ * where it is not copied anywhere.
+ */
+placeAt?: string, 
+/**
+ * The extension a file output's file is named with, its dot included (`.json`). Absent where it
+ * is not written: the extension of `place_at` is used then, and `.md` without one.
+ */
+ext?: string, };
 
 /**
  * **One role of an automation**: who works the placements its round reaches, and the agent their
@@ -1571,13 +1581,24 @@ inputs: Array<AutomationPortDto>,
  * The files a clean room step is handed to read, in their order. A step switched out of a clean
  * room keeps them.
  */
-files: Array<AutomationStepFileDto>, };
+files: Array<AutomationStepFileDto>, 
+/**
+ * The MCP servers a clean room step is handed, in declaration order. Empty on any other step.
+ */
+mcp: Array<AutomationStepMcpDto>, };
 
 /**
  * **One file a clean room step is handed to read**: the name it is defined by, where it is, relative
  * to the step's working folder, and whether the step runs without it when it is not there.
  */
 export type AutomationStepFileDto = { id: number, name: string, path: string, optional: boolean, };
+
+/**
+ * **An MCP server a clean room step is handed**: the name its tools are called by, the program it is
+ * started as with that program's arguments, and the tools the agent is let use — all of them where
+ * none is named.
+ */
+export type AutomationStepMcpDto = { id: number, name: string, command: string, args: Array<string>, tools: Array<string>, };
 
 /**
  * **A step of a run, opened** — what the workspace stands a terminal on

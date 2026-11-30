@@ -806,6 +806,38 @@ export async function editAutomationStep(
 }
 
 /**
+ * **Hand a step one more file to read**, at the bottom of its list. The path is relative to the
+ * step's working folder; core says whether it is one it takes.
+ */
+export async function addAutomationStepFile(
+  stepId: number,
+  file: { name: string; path: string; optional: boolean },
+): Promise<void> {
+  if (!inTauri()) return;
+  return ack("automation_step_file_add", { stepId, ...file });
+}
+
+/** **Change a file a step reads.** Only what is passed is written. */
+export async function editAutomationStepFile(
+  id: number,
+  patch: { name?: string; path?: string; optional?: boolean },
+): Promise<void> {
+  if (!inTauri()) return;
+  return ack("automation_step_file_edit", {
+    id,
+    name: patch.name ?? null,
+    path: patch.path ?? null,
+    optional: patch.optional ?? null,
+  });
+}
+
+/** **Stop handing a step a file to read.** */
+export async function removeAutomationStepFile(id: number): Promise<void> {
+  if (!inTauri()) return;
+  return ack("automation_step_file_remove", { id });
+}
+
+/**
  * **Answer one setting on one placement**, or leave it unanswered with `null`.
  *
  * The answer is already in the shape its kind takes — the screen's control built it

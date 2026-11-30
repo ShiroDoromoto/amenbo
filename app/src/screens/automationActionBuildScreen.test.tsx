@@ -88,6 +88,7 @@ function step(over: Partial<AutomationStepDto> = {}): AutomationStepDto {
     mcp: [],
     exits: [{ id: 10, name: "完了", outputs: [] }, { id: 19, name: "*", outputs: [] }],
     inputs: [],
+    files: [],
     ...over,
   };
 }

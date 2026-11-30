@@ -5259,10 +5259,12 @@ fn step_def(
         interactive: step.interactive,
         work_dir_ref: step.work_dir_ref.clone(),
         report_to_task: step.report_to_task,
-        show_history: step.show_history,
-        show_notes: step.show_notes,
-        show_decisions: step.show_decisions,
-        show_comments: step.show_comments,
+        // A step run in a clean room is handed none of what these switches hand, whatever they were
+        // left at (`AMB-D-1229`): the run says so, for whoever reads the step back.
+        show_history: step.show_history && !step.clean_room,
+        show_notes: step.show_notes && !step.clean_room,
+        show_decisions: step.show_decisions && !step.clean_room,
+        show_comments: step.show_comments && !step.clean_room,
         // With the default already put in, so the step says what was expected even where a step names
         // nothing.
         expected_minutes: Some(step.expected_minutes.unwrap_or(DEFAULT_EXPECTED_MINUTES)),

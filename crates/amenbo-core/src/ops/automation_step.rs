@@ -3144,6 +3144,16 @@ mod tests {
 
     /// [`a_clean_room_step`], its step given more by `more` before the run is launched.
     fn a_clean_room_step_with(tx: &WriteTx<'_>, more: impl FnOnce(&WriteTx<'_>, &Picture)) -> (Picture, AutomationRun) {
+        let (p, run, _) = a_clean_room_step_on_a_task(tx, more);
+        (p, run)
+    }
+
+    /// [`a_clean_room_step_with`], the run on a task that carries notes, a decision, a comment and a
+    /// file — [`a_task_with_its_context`], whose ids it answers — so a test can look for each of them.
+    fn a_clean_room_step_on_a_task(
+        tx: &WriteTx<'_>,
+        more: impl FnOnce(&WriteTx<'_>, &Picture),
+    ) -> (Picture, AutomationRun, (i64, i64, i64, i64)) {
         let p = picture(tx, true, true);
         more(tx, &p);
         let step = crate::ops::test_support::only_step(tx, &p.second_action);
@@ -3153,13 +3163,13 @@ mod tests {
         automation::placement_step_set(tx, p.second.id, step.id, "claude-code", None).expect("its agent");
         automation::step_file_add(tx, step.id, "仕様", "docs/spec.md", false).expect("a file to read");
         automation::step_file_add(tx, step.id, "メモ", "memo.md", true).expect("one it may go without");
-        let task = crate::ops::test_support::mk_task_in(tx, "部屋で見る", Some(p.automation.project_id));
+        let context = a_task_with_its_context(tx, &p);
         let run = a_run(tx, &p.automation);
         let first = ready(open(tx, run.id, def_of(tx, &run, &p.first).key(), None).expect("open"));
         assert!(first.room.is_none(), "a step not run in a clean room has no room");
-        crate::ops::automation_report::take(tx, first.run_step.id, task).expect("take");
+        crate::ops::automation_report::take(tx, first.run_step.id, context.0).expect("take");
         reported(tx, &first.run_step, "found", "Found one thing.", "the note");
-        (p, run)
+        (p, run, context)
     }
 
     /// **A clean-room step is told its own prompt and where its files lie, and nothing else**
@@ -3227,6 +3237,101 @@ mod tests {
             told
         };
         assert_eq!(rehearsed(), rehearsed(), "the same each time");
+    }
+
+    /// **A clean-room step is handed nothing it was not handed as a file or written into its prompt**,
+    /// even switched to be handed everything (`AMB-D-1225`, `AMB-D-1229`): no preamble, none of its
+    /// settings' answers, nothing of the task — its notes, decisions, comments and files — nothing of
+    /// the run so far, and no list of what it was handed. Its run definition carries the switches off,
+    /// and the task's file is not put down in its room.
+    #[test]
+    fn a_clean_room_step_is_handed_nothing_of_the_task_the_run_or_its_settings() {
+        with_tx(|tx| {
+            let (p, run, (task, decision, comment, file)) = a_clean_room_step_on_a_task(tx, |tx, p| {
+                let step = crate::ops::test_support::only_step(tx, &p.second_action);
+                let on = Some(true);
+                automation::step_update(tx, step.id, None, None, None, None, None, on, on, on, on, None, None, None)
+                    .expect("switch everything on");
+                let kind = crate::model::AutomationCfgKind::Text;
+                automation::cfg_add(tx, p.second_action.id, "観点", kind, true, None).expect("a setting");
+                automation::cfg_set(tx, p.second.id, "観点", Some("\"速さ\"")).expect("answer it");
+            });
+            let def = def_of(tx, &run, &p.second);
+            assert_eq!(
+                (def.show_history, def.show_notes, def.show_decisions, def.show_comments),
+                (false, false, false, false),
+                "a clean room goes without what the switches hand"
+            );
+            let opening = ready(open(tx, run.id, def.key(), None).expect("open"));
+            let text = &opening.text;
+
+            assert!(text.contains("fix what the note says"), "its own prompt: {text}");
+            let preamble = crate::agents::preamble(crate::config::Paths::command_name());
+            for left_out in [
+                preamble.trim(),
+                UNWATCHED,
+                "## Your settings",
+                "観点",
+                "速さ",
+                "## The task this run is on",
+                format!("AMB-T-{task}").as_str(),
+                "直すもの",
+                "壊れた所を直す",
+                format!("AMB-D-{decision}").as_str(),
+                "直し方を決めた",
+                "こう直す",
+                format!("AMB-TC-{comment}").as_str(),
+                "ここも見て",
+                format!("AMB-ATT-{file}").as_str(),
+                "明細.csv",
+                "## What has happened so far",
+                "Found one thing.",
+                "## What you have been handed",
+                "- note: the note",
+                "## What to do",
+            ] {
+                assert!(!text.contains(left_out), "{left_out:?} is not handed: {text}");
+            }
+            let room = opening.room.as_ref().expect("a room");
+            let names: Vec<&str> = room.files.iter().map(|f| f.name.as_str()).collect();
+            assert_eq!(names, ["note", "仕様", "メモ"], "its input and its files to read, and nothing of the task");
+        });
+    }
+
+    /// **A clean-room step the run starts at is not handed what the trigger handed on** (`AMB-D-1229`):
+    /// not its title, notes, data or files, in the text or in the room.
+    #[test]
+    fn a_clean_room_step_the_run_starts_at_is_not_handed_what_the_trigger_handed_on() {
+        with_tx(|tx| {
+            let p = picture(tx, false, true);
+            let step = crate::ops::test_support::only_step(tx, &p.second_action);
+            automation::step_update(tx, step.id, None, None, None, None, None, None, None, None, None, None, None, Some(true))
+                .expect("run it in a clean room");
+            automation::placement_step_set(tx, p.second.id, step.id, "claude-code", None).expect("its agent");
+            crate::ops::test_support::start_at(tx, p.automation.id, p.second.id);
+            let run = a_run(tx, &p.automation);
+            let file = handed_by_a_trigger(tx, &run);
+
+            let opening = ready(open(tx, run.id, def_of(tx, &run, &p.second).key(), None).expect("open"));
+            let text = &opening.text;
+            assert!(text.contains("fix what the note says"), "its own prompt: {text}");
+            for left_out in [
+                START_HEADING,
+                "issue #123",
+                "落ちるテストを直す",
+                "\"issue\"",
+                format!("AMB-ATT-{}", file.id).as_str(),
+                "issue.md",
+            ] {
+                assert!(!text.contains(left_out), "{left_out:?} is not handed: {text}");
+            }
+            let room = opening.room.as_ref().expect("a room");
+            assert!(
+                room.files.iter().all(|f| f.name == "note"),
+                "nothing the trigger handed on is put down: {:?}",
+                room.files
+            );
+        });
     }
 
     /// The working folder with `docs/spec.md` in it, and a blob store.

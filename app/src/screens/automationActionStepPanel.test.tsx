@@ -65,7 +65,7 @@ vi.mock("../core/boundFolders", () => ({
 // draws is the step's own value.
 vi.mock("../core/ipc", () => ({ invoke: () => Promise.resolve(null) }));
 
-import { t, tf } from "../core/i18n";
+import { DICTIONARIES, t, tf } from "../core/i18n";
 import { AutomationActionStepPanel } from "./AutomationActionStepPanel";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -392,6 +392,26 @@ describe("how the step is carried out", () => {
         onRemoved: () => undefined,
       });
       expect(container.textContent).not.toContain(t("auto.step.cleanRoom"));
+      expect(container.textContent).not.toContain(t("auto.step.cleanRoomHint"));
+    });
+
+    it("says under the switch what it keeps out and what it does not, before it is pressed", async () => {
+      await render({ action: action(), stepId: 11, onRemoved: () => undefined });
+      const hint = [...container.querySelectorAll(".autostep__hint")].find(
+        (one) => one.textContent === t("auto.step.cleanRoomHint"),
+      );
+      expect(hint).toBeDefined();
+      expect(hint!.textContent).toContain("Claude Code");
+    });
+
+    it("never words a clean room as a safeguard, in any language", () => {
+      const words = /safe|secur|sandbox|isolat|安全|隔離|サンドボックス|守/i;
+      for (const [lang, one] of Object.entries(DICTIONARIES)) {
+        const text = one?.ui["auto.step.cleanRoomHint"];
+        expect(text, lang).toBeDefined();
+        expect(text, lang).toContain("Claude Code");
+        expect(text, lang).not.toMatch(words);
+      }
     });
 
     it("lets none of what the step is handed be pressed, and draws each off", async () => {

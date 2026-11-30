@@ -1289,6 +1289,7 @@ export const tr: Translation = {
     "auto.act.placedOn": "Yerleştirildiği yer",
     "auto.step.interactive": "Bir insanın yanıtını bekleyebilir",
     "auto.step.cleanRoom": "Temiz odada çalıştır",
+    "auto.step.cleanRoomHint": "Yapay zekâ geçici bir klasörde yalnızca kendi prompt'u ve verdiğin dosyalarla çalışır. Görevin notları, kararları ve yorumları, çalıştırmanın şimdiye kadar yaptıkları, ayarların yanıtları ve Amenbo'nun girişi ona ulaşmaz; böylece vermediğin hiçbir şey işini yoldan çıkarmaz. Şimdilik yalnızca Claude Code bunu çalıştırabilir. Claude Code yine de oturum açmış hesabın e-posta adresini ona verir ve Amenbo bunu engelleyemez. Amenbo, başka klasörlere dokunmayacağını ya da hiçbir bilginin dışarı çıkmayacağını vaat etmez.",
     "auto.step.byAi": "Yapay zekâ",
     "auto.step.byScript": "Betik",
     "auto.step.program": "Komut",

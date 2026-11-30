@@ -1291,6 +1291,7 @@ export const zhHans: Translation = {
     "auto.act.placedOn": "放置在",
     "auto.step.interactive": "可以等人回复",
     "auto.step.cleanRoom": "在洁净室中运行",
+    "auto.step.cleanRoomHint": "AI 在临时文件夹中，只用提示词和你交给它的文件来工作。任务的笔记、决策和评论、这次运行到目前为止的经过、设置的回答，以及 Amenbo 的前言都不会交给 AI，因此没交给它的东西不会把工作带偏。目前只有 Claude Code 能在洁净室中运行。Claude Code 仍会把已登录账号的电子邮件地址交给 AI，Amenbo 无法阻止。Amenbo 不承诺 AI 不碰其他文件夹，也不承诺信息不会外泄。",
     "auto.step.byAi": "AI",
     "auto.step.byScript": "脚本",
     "auto.step.program": "命令",

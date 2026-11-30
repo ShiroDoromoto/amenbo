@@ -1290,6 +1290,7 @@ export const vi: Translation = {
     "auto.act.placedOn": "Đặt trong",
     "auto.step.interactive": "Có thể chờ người trả lời",
     "auto.step.cleanRoom": "Chạy trong phòng sạch",
+    "auto.step.cleanRoomHint": "AI làm việc trong một thư mục tạm, chỉ với prompt và các tệp bạn đưa cho nó. Ghi chú, quyết định và bình luận của tác vụ, những gì lần chạy đã làm đến giờ, câu trả lời của phần cài đặt và lời mở đầu của Amenbo không đến được AI, nên những gì bạn không đưa sẽ không kéo công việc lệch hướng. Hiện chỉ Claude Code chạy được chế độ này. Claude Code vẫn đưa cho AI địa chỉ email của tài khoản đang đăng nhập, và Amenbo không ngăn được việc đó. Amenbo không hứa rằng AI sẽ không chạm vào thư mục khác hay không có thông tin nào ra ngoài.",
     "auto.step.byAi": "AI",
     "auto.step.byScript": "Script",
     "auto.step.program": "Lệnh",

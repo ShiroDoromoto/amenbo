@@ -1289,6 +1289,7 @@ export const nl: Translation = {
     "auto.act.placedOn": "Geplaatst in",
     "auto.step.interactive": "Hij mag op het antwoord van een mens wachten",
     "auto.step.cleanRoom": "In een cleanroom uitvoeren",
+    "auto.step.cleanRoomHint": "De AI werkt in een tijdelijke map met alleen zijn prompt en de bestanden die je meegeeft. De notities, besluiten en opmerkingen van de taak, wat de run tot nu toe deed, de antwoorden van de instellingen en de inleiding van Amenbo komen niet bij de AI, zodat niets wat je niet meegaf het werk een kant op trekt. Voorlopig kan alleen Claude Code het uitvoeren. Claude Code geeft de AI toch het e-mailadres van het aangemelde account, en Amenbo kan dat niet tegenhouden. Amenbo belooft niet dat de AI van andere mappen afblijft of dat er niets naar buiten gaat.",
     "auto.step.byAi": "AI",
     "auto.step.byScript": "Script",
     "auto.step.program": "Opdracht",

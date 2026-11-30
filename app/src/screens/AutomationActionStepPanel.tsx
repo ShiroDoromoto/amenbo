@@ -38,6 +38,13 @@
 // them all off when it runs, and keeps what they said for a step switched back. A step that already
 // has a task port is refused by core, and the refusal lands at the top like any other.
 //
+// **What a clean room keeps out, and what it does not, is said under its switch**, whether it is on
+// or off, since the reader decides on it before pressing: what the AI is not handed, that only
+// Claude Code runs one for now, and that the email address of the account signed in still reaches
+// it. It is worded as keeping the work from being pulled by what was not handed, never as a promise
+// that other folders are kept from the AI (`AMB-D-1225`). An agent other than Claude Code is chosen
+// where the action is placed, and core refuses it there.
+//
 // **A refusal is drawn, once, at the top**, for `./AutomationStepPanel`'s reason: every press here
 // can be refused by core — a name already taken, the error way out, a line that leaves the picture —
 // and the last refusal stands where the reader is looking.
@@ -524,6 +531,7 @@ export function AutomationActionStepPanel({
             onChange={(to) => void run(editAutomationStep(step.id, { cleanRoom: to }))}
           />
         )}
+        {!byScript && <span className="autostep__hint">{t("auto.step.cleanRoomHint")}</span>}
         {/* What a closed task gets instead is said where it happens — the run's history — rather
             than under this switch (`AMB-D-963`). */}
         <Switch

@@ -1290,6 +1290,7 @@ export const id: Translation = {
     "auto.act.placedOn": "Ditempatkan di",
     "auto.step.interactive": "Boleh menunggu balasan orang",
     "auto.step.cleanRoom": "Jalankan di ruang bersih",
+    "auto.step.cleanRoomHint": "AI bekerja di folder sementara hanya dengan prompt-nya dan file yang kamu berikan. Catatan, keputusan, dan komentar tugas, apa yang sudah dilakukan run sejauh ini, jawaban pengaturan, dan pembuka dari Amenbo tidak sampai ke AI, sehingga hal yang tidak kamu berikan tidak menyeret pekerjaannya. Untuk saat ini hanya Claude Code yang bisa menjalankannya. Claude Code tetap memberikan alamat email akun yang sedang masuk, dan Amenbo tidak bisa mencegahnya. Amenbo tidak menjanjikan AI tidak menyentuh folder lain atau tidak ada informasi yang keluar.",
     "auto.step.byAi": "AI",
     "auto.step.byScript": "Skrip",
     "auto.step.program": "Perintah",

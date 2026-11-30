@@ -1306,6 +1306,7 @@ export const pl: Translation = {
     "auto.act.placedOn": "Umieszczona w",
     "auto.step.interactive": "Może czekać na odpowiedź człowieka",
     "auto.step.cleanRoom": "Uruchom w czystym pomieszczeniu",
+    "auto.step.cleanRoomHint": "AI pracuje w tymczasowym folderze wyłącznie na swoim prompcie i przekazanych plikach. Notatki, decyzje i komentarze zadania, dotychczasowy przebieg uruchomienia, odpowiedzi z ustawień i wstęp Amenbo do niej nie trafiają, więc nic, czego nie przekazano, nie zbija jej pracy z kursu. Na razie uruchomić to może tylko Claude Code. Claude Code i tak przekazuje jej adres e-mail zalogowanego konta, a Amenbo nie może temu zapobiec. Amenbo nie obiecuje, że AI nie sięgnie do innych folderów ani że nic nie wyjdzie na zewnątrz.",
     "auto.step.byAi": "AI",
     "auto.step.byScript": "Skrypt",
     "auto.step.program": "Polecenie",

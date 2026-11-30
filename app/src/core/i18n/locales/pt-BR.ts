@@ -1302,6 +1302,7 @@ export const ptBR: Translation = {
     "auto.act.placedOn": "Colocada em",
     "auto.step.interactive": "Pode esperar a resposta de uma pessoa",
     "auto.step.cleanRoom": "Executar em uma sala limpa",
+    "auto.step.cleanRoomHint": "A IA trabalha numa pasta temporária só com o prompt e os arquivos que você entrega a ela. As notas, decisões e comentários da tarefa, o que a execução já fez, as respostas das configurações e o preâmbulo do Amenbo não chegam a ela, então nada que você não entregou desvia o trabalho. Por enquanto, só o Claude Code consegue executar assim. O Claude Code ainda passa a ela o endereço de e-mail da conta conectada, e o Amenbo não consegue impedir isso. O Amenbo não promete mantê-la longe de outras pastas nem evitar que informações saiam.",
     "auto.step.byAi": "IA",
     "auto.step.byScript": "Script",
     "auto.step.program": "Comando",

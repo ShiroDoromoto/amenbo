@@ -16,9 +16,11 @@
 // is written with a command, arguments and a timeout in place of the prompt, and switching back to an
 // AI clears it** (`AMB-D-1016`), **showing the `input.json` and each way out's `output.json` it
 // declares, each copied by its press**; **a clean room is an AI's step's switch, under which no task
-// kind is offered and nothing besides the prompt can be handed**, **where each file output writes the
-// path it is copied to and its extension, and MCP servers are added, changed and taken away**; and
-// **deleting asks first**, taking the panel's selection with it.
+// kind is offered and nothing besides the prompt can be handed**; **the files a clean room step
+// reads are listed while the switch is on alone, each name and path written as the caret leaves its
+// box**, **where each file output writes the path it is copied to and its extension, and MCP servers
+// are added, changed and taken away**; and **deleting asks first**, taking the panel's selection
+// with it.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -39,6 +41,9 @@ const hoisted = vi.hoisted(() => ({
   removeInput: vi.fn(),
   removeStep: vi.fn(),
   setEntry: vi.fn(),
+  addFile: vi.fn(),
+  editFile: vi.fn(),
+  removeFile: vi.fn(),
   editOutput: vi.fn(),
   addMcp: vi.fn(),
   editMcp: vi.fn(),
@@ -61,6 +66,9 @@ vi.mock("../core/automations", () => ({
   removeAutomationInput: hoisted.removeInput,
   removeAutomationStep: hoisted.removeStep,
   setAutomationActionEntry: hoisted.setEntry,
+  addAutomationStepFile: hoisted.addFile,
+  editAutomationStepFile: hoisted.editFile,
+  removeAutomationStepFile: hoisted.removeFile,
   editAutomationOutput: hoisted.editOutput,
   addAutomationStepMcp: hoisted.addMcp,
   editAutomationStepMcp: hoisted.editMcp,
@@ -98,6 +106,7 @@ function step(over: Partial<AutomationStepDto> = {}): AutomationStepDto {
     // What core writes at birth: the unnamed way out, and the error one nobody can delete.
     exits: [{ id: 10, name: "完了", outputs: [] }, { id: 19, name: "*", outputs: [] }],
     inputs: [],
+    files: [],
     ...over,
   };
 }
@@ -426,6 +435,89 @@ describe("how the step is carried out", () => {
       await act(async () => container.querySelector<HTMLButtonElement>(".autodecl__plus")!.click());
       expect(offered(container.querySelector(".autoout__kinds")!)).toEqual(noTask);
     });
+
+    describe("the files it reads", () => {
+      const file = { id: 31, name: "spec", path: "docs/spec.md", optional: false };
+      const withFile = () => action({ steps: [step({ cleanRoom: true, files: [file] })] });
+      const rowOf = () => container.querySelector<HTMLDivElement>(".autostep__file")!;
+      const boxOf = (row: Element, label: string) =>
+        row.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+      const leave = (box: HTMLInputElement) =>
+        act(async () => box.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+
+      it("are listed on a clean room step alone", async () => {
+        await render({
+          action: action({ steps: [step({ files: [file] })] }),
+          stepId: 11,
+          onRemoved: () => undefined,
+        });
+        expect(container.textContent).not.toContain(t("auto.step.files"));
+        expect(container.querySelector(".autostep__file")).toBeNull();
+        await render({ action: withFile(), stepId: 11, onRemoved: () => undefined });
+        expect(container.textContent).toContain(t("auto.step.files"));
+        expect(boxOf(rowOf(), t("auto.step.fileName")).value).toBe("spec");
+        expect(boxOf(rowOf(), t("auto.step.filePath")).value).toBe("docs/spec.md");
+        expect(switchOf(t("auto.step.fileOptional")).checked).toBe(false);
+      });
+
+      it("adds one with its name, its path and whether it may be missing", async () => {
+        await render({ action: room(), stepId: 11, onRemoved: () => undefined });
+        expect(container.querySelector(".autostep__file")).toBeNull();
+        await act(async () => addOf(t("auto.step.files")).click());
+        const row = rowOf();
+        const add = [...row.querySelectorAll("button")].find((one) => one.textContent === t("auto.step.add"))!;
+        await typeInto(boxOf(row, t("auto.step.fileName")), " spec ");
+        expect(add.disabled).toBe(true);
+        await typeInto(boxOf(row, t("auto.step.filePath")), "docs/spec.md");
+        await act(async () => switchOf(t("auto.step.fileOptional")).click());
+        await act(async () => add.click());
+        expect(hoisted.addFile).toHaveBeenCalledWith(11, { name: "spec", path: "docs/spec.md", optional: true });
+        expect(container.querySelector(".autostep__file")).toBeNull();
+      });
+
+      it("keeps what was typed where core refuses it", async () => {
+        hoisted.addFile.mockRejectedValue(new Error("taken"));
+        await render({ action: room(), stepId: 11, onRemoved: () => undefined });
+        await act(async () => addOf(t("auto.step.files")).click());
+        await typeInto(boxOf(rowOf(), t("auto.step.fileName")), "spec");
+        await typeInto(boxOf(rowOf(), t("auto.step.filePath")), "../spec.md");
+        await act(async () => button(t("auto.step.add")).click());
+        expect(boxOf(rowOf(), t("auto.step.filePath")).value).toBe("../spec.md");
+        expect(container.textContent).toContain("taken");
+      });
+
+      it("writes a name and a path when the caret leaves the box, and nothing for one unchanged", async () => {
+        await render({ action: withFile(), stepId: 11, onRemoved: () => undefined });
+        const name = boxOf(rowOf(), t("auto.step.fileName"));
+        await leave(name);
+        expect(hoisted.editFile).not.toHaveBeenCalled();
+        await typeInto(name, "brief");
+        expect(hoisted.editFile).not.toHaveBeenCalled();
+        await leave(name);
+        expect(hoisted.editFile).toHaveBeenCalledWith(31, { name: "brief" });
+        const path = boxOf(rowOf(), t("auto.step.filePath"));
+        await typeInto(path, "docs/brief.md");
+        await leave(path);
+        expect(hoisted.editFile).toHaveBeenCalledWith(31, { path: "docs/brief.md" });
+      });
+
+      it("puts back a box left empty rather than writing it", async () => {
+        await render({ action: withFile(), stepId: 11, onRemoved: () => undefined });
+        const path = boxOf(rowOf(), t("auto.step.filePath"));
+        await typeInto(path, "  ");
+        await leave(path);
+        expect(hoisted.editFile).not.toHaveBeenCalled();
+        expect(path.value).toBe("docs/spec.md");
+      });
+
+      it("writes whether it may be missing, and takes it off the list", async () => {
+        await render({ action: withFile(), stepId: 11, onRemoved: () => undefined });
+        await act(async () => switchOf(t("auto.step.fileOptional")).click());
+        expect(hoisted.editFile).toHaveBeenCalledWith(31, { optional: true });
+        await act(async () => [...rowOf().querySelectorAll("button")].find((one) => one.textContent === t("auto.step.remove"))!.click());
+        expect(hoisted.removeFile).toHaveBeenCalledWith(31);
+        });
+      });
 
     describe("a file output", () => {
       const report = { name: "report", kind: "file" as const, required: true, placeAt: "docs/review.md" };

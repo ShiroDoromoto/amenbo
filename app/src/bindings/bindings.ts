@@ -1578,9 +1578,20 @@ cleanRoom: boolean, exits: Array<AutomationExitDto>,
  */
 inputs: Array<AutomationPortDto>, 
 /**
+ * The files a clean room step is handed to read, in their order. A step switched out of a clean
+ * room keeps them.
+ */
+files: Array<AutomationStepFileDto>, 
+/**
  * The MCP servers a clean room step is handed, in declaration order. Empty on any other step.
  */
 mcp: Array<AutomationStepMcpDto>, };
+
+/**
+ * **One file a clean room step is handed to read**: the name it is defined by, where it is, relative
+ * to the step's working folder, and whether the step runs without it when it is not there.
+ */
+export type AutomationStepFileDto = { id: number, name: string, path: string, optional: boolean, };
 
 /**
  * **An MCP server a clean room step is handed**: the name its tools are called by, the program it is

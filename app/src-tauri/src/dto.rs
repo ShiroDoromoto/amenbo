@@ -3976,8 +3976,24 @@ pub struct AutomationStepDto {
     pub(crate) exits: Vec<AutomationExitDto>,
     /// What this step takes in, in declaration order.
     pub(crate) inputs: Vec<AutomationPortDto>,
+    /// The files a clean room step is handed to read, in their order. A step switched out of a clean
+    /// room keeps them.
+    pub(crate) files: Vec<AutomationStepFileDto>,
     /// The MCP servers a clean room step is handed, in declaration order. Empty on any other step.
     pub(crate) mcp: Vec<AutomationStepMcpDto>,
+}
+
+/// **One file a clean room step is handed to read**: the name it is defined by, where it is, relative
+/// to the step's working folder, and whether the step runs without it when it is not there.
+#[derive(Serialize, TS)]
+#[ts(export, export_to = "../../src/bindings/bindings.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationStepFileDto {
+    #[ts(type = "number")]
+    pub(crate) id: i64,
+    pub(crate) name: String,
+    pub(crate) path: String,
+    pub(crate) optional: bool,
 }
 
 /// **An MCP server a clean room step is handed**: the name its tools are called by, the program it is

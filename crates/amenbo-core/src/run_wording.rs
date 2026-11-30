@@ -136,6 +136,16 @@ pub fn rehearsal(language: &str, key: &str, slots: &[(&str, &str)]) -> String {
     })
 }
 
+/// **What a clean-room step's pane says of what its agent is doing**
+/// ([`crate::ops::automation_clean_room_view`]) — the word under `auto.say.room.<key>`, with each
+/// `{slot}` filled from `slots` as [`builtin`] fills its.
+pub fn room(language: &str, key: &str, slots: &[(&str, &str)]) -> String {
+    let key = format!("room.{key}");
+    slots.iter().fold(say(language, &key).to_string(), |said, (slot, value)| {
+        said.replace(&format!("{{{slot}}}"), value)
+    })
+}
+
 /// **A refusal a built-in was turned away by, in the reader's language** — the screen's template for its
 /// code (`err`, the one `errLabel` writes a refusal from) with its fields filled, and its parts, where it
 /// was composed of some, each from its own template and joined with `reasonSep`. A refusal whose code
@@ -190,13 +200,17 @@ mod tests {
     use super::*;
     use crate::config::LANGUAGES;
 
-    /// Every key the line is built from. The ending keys are the ones [`crate::ops::automation_stop`]
-    /// names; a key missing here would print itself at the reader.
+    /// Every key the line is built from, and every word a clean-room step's pane is drawn in
+    /// ([`crate::ops::automation_clean_room_view`]). The ending keys are the ones
+    /// [`crate::ops::automation_stop`] names; a key missing here would print itself at the reader.
     const KEYS: &[&str] = &[
         "crashed", "maxTimes", "noAgent", "noInput", "noWayOn", "leftTaskOpen", "failedCheck", "halted",
         "canceled", "completed", "reached", "reachedGone", "reachedNothing", "line", "fail.heading",
         "fail.item", "fail.why", "fail.exitCode", "fail.step", "fail.stepAt", "fail.report", "fail.noReport",
-        "fail.run", "fail.runId", "fail.task", "fail.streak", "fail.times",
+        "fail.run", "fail.runId", "fail.task", "fail.streak", "fail.times", "room.started", "room.tools",
+        "room.thinking", "room.writeLines", "room.lines", "room.created", "room.updated", "room.failed",
+        "room.denied", "room.done", "room.interrupted", "room.error", "room.seconds", "room.turns",
+        "room.denials",
     ];
 
     /// Every language Amenbo is read in says every sentence of the line — a language added to the

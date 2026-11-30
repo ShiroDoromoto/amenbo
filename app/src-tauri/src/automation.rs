@@ -3289,15 +3289,16 @@ enum RoomStart {
 
 /// **Start a clean-room step's agent** (`AMB-D-1226`): make its room, put its files down in it and write
 /// down what came of that, then start the agent in it on its provider's line, handing it what it is
-/// told on its standard input. What it prints is drawn in a terminal of its own
-/// (`crate::pty::open_piped`), whose session goes out with the step for the run's pane to take up, as
-/// a script's does.
+/// told on its standard input. What it prints is drawn in a terminal of its own, put into the lines a
+/// person reads (`crate::pty::open_piped`), whose session goes out with the step for the run's pane to
+/// take up, as a script's does.
 ///
 /// **A step that may wait for a person keeps its agent's standard input open** (`AMB-D-1227`,
 /// [`amenbo_core::ops::automation_clean_room::Talk::Turns`]): what the person sends from the pane goes
-/// to the agent as its next message (`crate::pty::PipedTerminal::typed_into`), and the input is closed
-/// at the end of a turn with the way-out file written. A step that does not is handed its prompt, and
-/// nobody writes into its terminal.
+/// to the agent as its next message (`crate::pty::PipedTerminal::typed_into`), the pane's press that
+/// stops the reply stops the turn it is in, and the input is closed at the end of a turn with the
+/// way-out file written. A step that does not is handed its prompt, and nobody writes into its
+/// terminal.
 fn start_clean_room(
     app: &tauri::AppHandle,
     run_id: i64,
@@ -3342,7 +3343,8 @@ fn start_clean_room(
         true => clean_room::Talk::Turns { exit_file },
         false => clean_room::Talk::Once,
     };
-    let terminal = crate::pty::open_piped(app, run_id);
+    // What the agent prints is drawn in the words of the language the settings name as it starts.
+    let terminal = crate::pty::open_piped(app, run_id, store.config.language.as_deref().unwrap_or("en"));
     match clean_room::start(&program, &args, &dir, &ready.text, talk, terminal.echo()) {
         Ok(started) => {
             if let Some(input) = started.input() {

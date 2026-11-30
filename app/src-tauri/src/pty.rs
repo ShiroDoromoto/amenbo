@@ -48,6 +48,7 @@ use portable_pty::{native_pty_system, ChildKiller, MasterPty, PtySize};
 use tauri::{Emitter, Manager};
 
 use amenbo_core::harness::Handle;
+use amenbo_core::ops::automation_clean_room_view::View;
 
 use crate::dto::{
     PtyAdoptDto, PtyChunkDto, PtyClosedDto, PtyReplayDto, PtySessionDto, SessionMadeDto,
@@ -2585,13 +2586,14 @@ pub fn open_script(
 /// **A terminal for a program that was not started on it** — a clean-room step's agent (`AMB-D-1226`),
 /// which is handed its prompt on a pipe and so cannot be started on a pty
 /// (`amenbo_core::ops::automation_clean_room::start`). What the program prints is drawn here as it is
-/// read ([`PipedTerminal::echo`]), on the road a script's terminal takes ([`open_script`]): the run's
-/// frame, the same size, the same window, kept once it ends for the run's pane to read. Nobody writes
-/// into it, unless its step waits for a person ([`PipedTerminal::typed_into`]).
+/// read, put into lines a person reads in `language` ([`PipedTerminal::echo`]), on the road a script's
+/// terminal takes ([`open_script`]): the run's frame, the same size, the same window, kept once it ends
+/// for the run's pane to read. Nobody writes into it, unless its step waits for a person
+/// ([`PipedTerminal::typed_into`]).
 ///
 /// Ending it — the run's next step, the run being over, its pane being closed — does not kill anything
 /// itself: it asks the caller to stop the program ([`PipedTerminal::stop_asked`]), which holds it.
-pub fn open_piped(app: &tauri::AppHandle, run: i64) -> PipedTerminal {
+pub fn open_piped(app: &tauri::AppHandle, run: i64, language: &str) -> PipedTerminal {
     let target = if app.get_webview_window(crate::windows::TALK).is_some() {
         crate::windows::TALK
     } else {
@@ -2605,7 +2607,8 @@ pub fn open_piped(app: &tauri::AppHandle, run: i64) -> PipedTerminal {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .insert(session.clone(), piped(run, Arc::clone(&pane), Arc::clone(&stop)));
-    PipedTerminal { app: app.clone(), session, pane, stop }
+    let view = Arc::new(Mutex::new(View::new(language)));
+    PipedTerminal { app: app.clone(), session, pane, stop, view }
 }
 
 /// The registry's entry for a terminal [`open_piped`] opens: nobody writes into it until a person is
@@ -2629,21 +2632,6 @@ fn piped(run: i64, pane: Arc<Pane>, stop: Arc<AtomicBool>) -> Terminal {
     }
 }
 
-/// **A chunk read off a pipe, as a terminal draws it**: a line feed that does not follow a carriage
-/// return is given one, as a pty's line discipline would. `after_cr` says whether the chunk before
-/// ended in a carriage return, and is left saying whether this one did.
-fn as_drawn(after_cr: &mut bool, read: &[u8]) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(read.len() + read.len() / 32);
-    for &b in read {
-        if b == b'\n' && !*after_cr {
-            bytes.push(b'\r');
-        }
-        bytes.push(b);
-        *after_cr = b == b'\r';
-    }
-    bytes
-}
-
 /// **What a person writes into a clean-room step's terminal, read as the lines they send**
 /// ([`PipedTerminal::typed_into`]) — kept from one write to the next, since a line is typed over many.
 ///
@@ -2658,6 +2646,10 @@ fn as_drawn(after_cr: &mut bool, read: &[u8]) -> Vec<u8> {
 /// **Ctrl-D outside a paste is the person ending the conversation**, as it ends what a terminal is
 /// given: the line being written is sent, and nothing after it is read ([`Typed::ended`]). The pane's
 /// press that ends the conversation writes it (`app/src/shell/TerminalPane.tsx`).
+///
+/// **Ctrl-C outside a paste is the person stopping the reply being written**, as it stops what runs in
+/// a terminal ([`Typed::interrupted`]); the line being written is kept. The pane's press that stops
+/// the reply writes it.
 #[derive(Default)]
 struct Typed {
     /// The line being written, as bytes — a character may be cut across two writes.
@@ -2671,6 +2663,9 @@ struct Typed {
     escape: Vec<u8>,
     /// Whether the person has ended the conversation (Ctrl-D): the agent's input is to be closed.
     ended: bool,
+    /// Whether the person has asked, since this was last taken, for the reply being written to be
+    /// stopped (Ctrl-C).
+    interrupted: bool,
 }
 
 impl Typed {
@@ -2707,6 +2702,7 @@ impl Typed {
                     }
                     self.ended = b == 0x04;
                 }
+                0x03 if !self.pasting => self.interrupted = true,
                 0x7f | 0x08 if !self.pasting => {
                     let text = String::from_utf8_lossy(&self.line).into_owned();
                     let mut chars = text.chars();
@@ -2766,26 +2762,35 @@ pub struct PipedTerminal {
     pub session: String,
     pane: Arc<Pane>,
     stop: Arc<AtomicBool>,
+    /// What has been read of the program's output, for what it printed last to be drawn once it ends.
+    view: Arc<Mutex<View>>,
+}
+
+/// Draw `bytes` in the terminal `session` shows in `pane`.
+fn draw_piped(app: &tauri::AppHandle, session: &str, pane: &Pane, bytes: &[u8]) {
+    if bytes.is_empty() {
+        return;
+    }
+    let target = pane.keep(bytes);
+    let chunk = PtyChunkDto {
+        session: session.to_string(),
+        base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+    };
+    let _ = app.emit_to(target.as_str(), OUTPUT_EVENT, chunk);
 }
 
 impl PipedTerminal {
-    /// **What draws a chunk of the program's output in the terminal**, as it is read ([`as_drawn`]):
-    /// what a pipe carries is lines, and a terminal that is only fed line feeds draws each line further
-    /// right than the last.
+    /// **What draws a chunk of the program's output in the terminal**, as it is read: the agent's
+    /// stream-json lines put into the lines a person reads — the sentence it is writing as it is
+    /// written, each tool with what it was handed and how it came out, what it was refused and why, and
+    /// what the turn cost ([`View`]). Each line drawn ends in a carriage return and a line feed, as a
+    /// pty's line discipline would end it.
     pub fn echo(&self) -> impl FnMut(&[u8]) + Send + 'static {
         let (app, session, pane) = (self.app.clone(), self.session.clone(), Arc::clone(&self.pane));
-        let mut after_cr = false;
+        let view = Arc::clone(&self.view);
         move |read: &[u8]| {
-            let bytes = as_drawn(&mut after_cr, read);
-            if bytes.is_empty() {
-                return;
-            }
-            let target = pane.keep(&bytes);
-            let chunk = PtyChunkDto {
-                session: session.clone(),
-                base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
-            };
-            let _ = app.emit_to(target.as_str(), OUTPUT_EVENT, chunk);
+            let bytes = view.lock().unwrap_or_else(PoisonError::into_inner).read(read);
+            draw_piped(&app, &session, &pane, &bytes);
         }
     }
 
@@ -2800,7 +2805,10 @@ impl PipedTerminal {
     /// ([`Typed`]), and each line sent goes to
     /// [`Input::say`](amenbo_core::ops::automation_clean_room::Input::say). The person ending the
     /// conversation ([`Typed::ended`]) closes the input, and the agent ends after the turn it is in —
-    /// the run going on. Once the program ends, nobody writes into it again ([`PipedTerminal::ended`]).
+    /// the run going on. The person stopping the reply ([`Typed::interrupted`]) asks the agent to stop
+    /// the turn it is in ([`Input::interrupt`](amenbo_core::ops::automation_clean_room::Input::interrupt)),
+    /// and it waits for the next line — neither the program nor the run is stopped (`AMB-D-1154`).
+    /// Once the program ends, nobody writes into it again ([`PipedTerminal::ended`]).
     pub fn typed_into(&self, input: amenbo_core::ops::automation_clean_room::Input) {
         let (keys, typed) = mpsc::channel::<Vec<u8>>();
         std::thread::spawn(move || {
@@ -2810,6 +2818,9 @@ impl PipedTerminal {
                     if !input.say(&line) {
                         return;
                     }
+                }
+                if std::mem::take(&mut read.interrupted) && !input.interrupt() {
+                    return;
                 }
                 if read.ended {
                     input.close();
@@ -2830,6 +2841,8 @@ impl PipedTerminal {
     /// for the run's pane to read what it wrote, and the pane is told it closed. Nobody writes into it
     /// from here on, the person of a step that waited for one among them.
     pub fn ended(self, code: Option<i32>) {
+        let rest = self.view.lock().unwrap_or_else(PoisonError::into_inner).finish();
+        draw_piped(&self.app, &self.session, &self.pane, &rest);
         self.app.state::<Terminals>().piped_ended(&self.session);
         let ending = PtyClosedDto { session: self.session, code, no_way_back: false };
         let _ = self.app.emit_to(self.pane.target().as_str(), CLOSED_EVENT, ending);
@@ -3996,7 +4009,7 @@ mod tests {
         assert_eq!(typed.sent(b"\x1b[200~first line\nsecond\r\nthird\x1b[201~"), Vec::<String>::new());
         assert_eq!(typed.sent(b"\r"), ["first line\nsecond\nthird"]);
 
-        assert_eq!(typed.sent("こんにちわ\x7fは\x1b[A\x1b[1;5C\x03!\r".as_bytes()), ["こんにちは!"]);
+        assert_eq!(typed.sent("こんにちわ\x7fは\x1b[A\x1b[1;5C\x01!\r".as_bytes()), ["こんにちは!"]);
         assert!(typed.sent(b"\r   \r").is_empty(), "nothing but spaces is not sent");
         assert_eq!(typed.sent(b"\x1b\x1b[200~a\x1b[201~\r"), ["a"], "an Escape pressed alone before a paste");
 
@@ -4024,15 +4037,18 @@ mod tests {
         assert!(typed.sent(b"more\r").is_empty(), "nothing is read once it has ended");
     }
 
-    /// What a pipe carries is drawn as a pty would draw it: each line feed after a carriage return,
-    /// one already there left alone — across chunks too.
+    /// **Ctrl-C outside a paste asks for the reply being written to be stopped**, and keeps the line
+    /// being written; inside a paste it is dropped as any control character is.
     #[test]
-    fn a_line_feed_off_a_pipe_is_drawn_after_a_carriage_return() {
-        let mut after_cr = false;
-        assert_eq!(as_drawn(&mut after_cr, b"{\"a\":1}\n{\"b\":2}\n"), b"{\"a\":1}\r\n{\"b\":2}\r\n");
-        assert_eq!(as_drawn(&mut after_cr, b"one\r"), b"one\r");
-        assert_eq!(as_drawn(&mut after_cr, b"\ntwo\r\n"), b"\ntwo\r\n", "a carriage return in the chunk before");
-        assert!(as_drawn(&mut after_cr, b"").is_empty());
+    fn ctrl_c_outside_a_paste_stops_the_reply() {
+        let mut typed = Typed::default();
+        assert!(typed.sent(b"\x1b[200~a\x03b\x1b[201~").is_empty());
+        assert!(!typed.interrupted, "not inside a paste");
+
+        assert!(typed.sent(b"\x03").is_empty());
+        assert!(std::mem::take(&mut typed.interrupted));
+        assert_eq!(typed.sent(b"\r"), ["ab"], "the line being written is kept");
+        assert!(!typed.interrupted && !typed.ended);
     }
 
     /// End each program a test started, and wait for it.

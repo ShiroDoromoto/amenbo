@@ -804,7 +804,8 @@ input[type="color"] {
   color: var(--c-text-muted);
 }
 .panerow__fold:hover { color: var(--c-text); }
-/* Ends a clean-room step's conversation, in the fold's place and drawn as it is. */
+/* Stops a clean-room step's agent's reply, or ends its conversation, in the fold's place and drawn as
+   it is. */
 .panerow__end {
   flex: 0 0 auto;
   display: inline-flex; align-items: center;

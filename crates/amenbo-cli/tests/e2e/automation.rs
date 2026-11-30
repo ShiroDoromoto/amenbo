@@ -2731,7 +2731,22 @@ fn a_step_is_put_in_a_clean_room_and_taken_out_of_it() {
     let step = id_of(&added, "automation_step");
 
     let (shown, _) = cli.run(&["automation", "action-show", &action]);
-    assert!(shown.contains("clean room"), "{shown}");
+    assert!(shown.contains("clean room — hands it none of the task, the run or its settings"), "{shown}");
+
+    // What the step says of `show_*` is not shown in a clean room: it is handed none of them anyway.
+    let quiet = cli.json(&[
+        "automation", "step-add", &action, "--name", "quiet", "--prompt", "say nothing", "--clean-room", "--no-history",
+        "--no-task-notes", "--json",
+    ]);
+    assert_eq!(quiet["automation_step"]["show_history"].as_bool(), Some(false), "{quiet}");
+    let (shown, _) = cli.run(&["automation", "action-show", &action]);
+    assert!(!shown.contains("no history"), "{shown}");
+    assert!(!shown.contains("no task notes"), "{shown}");
+    // Out of the room, what it says of `show_*` is shown again.
+    cli.json(&["automation", "step-update", &id_of(&quiet, "automation_step"), "--clean-room", "false", "--json"]);
+    let (shown, _) = cli.run(&["automation", "action-show", &action]);
+    assert!(shown.contains("no history"), "{shown}");
+    assert!(shown.contains("no task notes"), "{shown}");
 
     let off = cli.json(&["automation", "step-update", &step, "--clean-room", "false", "--json"]);
     assert_ne!(off["automation_step"]["clean_room"].as_bool(), Some(true), "{off}");

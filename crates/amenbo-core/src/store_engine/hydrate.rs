@@ -38,7 +38,7 @@ use crate::model::{
     AutomationExit, AutomationOwner, AutomationPictureOwner, AutomationPlacement,
     AutomationLaunch, AutomationLaunchRole, AutomationLaunchStatus, AutomationPauseKind, AutomationPlacementStep,
     AutomationRole,
-    AutomationPort, AutomationPortDirection, AutomationPortKind,
+    AutomationPort, AutomationPortDirection, AutomationPortFill, AutomationPortKind,
     AutomationPortOwner, AutomationRun, AutomationRunStatus,
     AutomationRunPass, AutomationRunStep, AutomationRunStepStatus, AutomationRunTask, AutomationRunValue,
     AutomationFailureValue, AutomationStep, AutomationStepFile, AutomationStepMcp, AutomationStoppedReason, AutomationTrigger, AutomationTriggerValue,
@@ -811,6 +811,7 @@ pub(super) fn automation_port_row(r: &Row) -> rusqlite::Result<AutomationPort> {
         order_key: get(r, C.order_key)?,
         place_at: get(r, C.place_at)?,
         ext: get(r, C.ext)?,
+        fills: enum_opt(r, C.fills, AutomationPortFill::parse)?,
         created_at,
         updated_at,
     })

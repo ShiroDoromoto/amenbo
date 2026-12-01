@@ -22,10 +22,11 @@
 use crate::error::{Error, Result};
 use crate::model::{
     ActorKind, AttachmentTarget, AutomationPauseKind, AutomationPictureOwner, AutomationPortDirection,
-    AutomationPortKind, AutomationRun, AutomationRunDef, AutomationRunStep,
+    AutomationPortFill, AutomationPortKind, AutomationRun, AutomationRunDef, AutomationRunStep,
     AutomationRunStepStatus, AutomationRunTask, AutomationRunValue, AutomationStoppedReason,
     RunDefExit, RunDefLine, RunDefPort, Task, TaskStatus, DONE_EXIT, ERROR_EXIT,
 };
+use crate::ops::automation_failure::{Failure, FailureKind};
 use crate::ops::automation_run::{self, Onward};
 use crate::ops::automation_stop::{self, Ended, Ending};
 use crate::ops::emit_create;
@@ -196,6 +197,9 @@ pub fn take(tx: &WriteTx<'_>, run_step_id: i64, task_id: i64) -> Result<Task> {
 ///
 /// Putting the same output down twice replaces the first: a step that corrects itself before reporting
 /// is saying the later one is the answer, and two rows on one port would leave a wire choosing.
+///
+/// **An output Amenbo fills on the error way out is refused** (`AMB-D-1234`): it says how the step fell
+/// over, which is the run's to write ([`failed`]), not the step's.
 pub fn out(
     tx: &WriteTx<'_>,
     run_step_id: i64,
@@ -209,6 +213,7 @@ pub fn out(
         let declared = exits
             .iter()
             .flat_map(|e| e.outs.iter())
+            .filter(|p| p.fills.is_none())
             .map(|p| format!("{} ({})", p.id, p.name))
             .collect::<Vec<_>>();
         Error::invalid(match declared.is_empty() {
@@ -220,10 +225,53 @@ pub fn out(
             ),
         })
     })?;
+    if port.fills.is_some() {
+        return Err(Error::invalid(format!(
+            "output '{}' ({port_id}) is one Amenbo fills when the step falls over — a step does not put it \
+             down",
+            port.name
+        )));
+    }
     if let Produced::Task(task_id) = produced {
         in_the_runs_project(tx, &run_step, task_id)?;
     }
     put(tx, &run_step, port, exit, produced)
+}
+
+/// **Write down how the step fell over** on the outputs Amenbo fills on its error way out
+/// (`AMB-D-1234`): the kind's word, the reason, and the time it can be tried again from as RFC 3339 in
+/// UTC — the shape the built-in "wait" reads. One the failure says nothing for is left empty, as is
+/// every one the step's version does not declare: a version saved before error ways out carried them
+/// has none to write.
+pub(crate) fn failed(
+    tx: &WriteTx<'_>,
+    run_step: &AutomationRunStep,
+    exits: &[RunDefExit],
+    failure: &Failure,
+) -> Result<()> {
+    let error = error_exit(exits)?;
+    let time = failure.until.as_ref().map(Timestamp::to_rfc3339_z);
+    for port in &error.outs {
+        let value = match port.fills {
+            None => continue,
+            Some(AutomationPortFill::Kind) => Some(failure.kind.word()),
+            Some(AutomationPortFill::Reason) => Some(failure.reason.as_str()),
+            Some(AutomationPortFill::Time) => time.as_deref(),
+        };
+        if let Some(value) = value.filter(|v| !v.trim().is_empty()) {
+            put(tx, run_step, port, error, Produced::Value(value))?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether the step has already written down how it fell over ([`failed`]) — so [`done`] says it only
+/// for a step nothing said it for.
+fn said_how_it_failed(tx: &WriteTx<'_>, run_step_id: i64, error: &RunDefExit) -> Result<bool> {
+    let filled: Vec<i64> = error.outs.iter().filter(|p| p.fills.is_some()).map(|p| p.id).collect();
+    Ok(read::automation_run_values_of(tx.conn(), run_step_id)?
+        .iter()
+        .any(|v| v.direction == AutomationPortDirection::Out && filled.contains(&v.port_id)))
 }
 
 /// Write one produced value down on its output, replacing whatever stood on the same one.
@@ -321,7 +369,12 @@ fn in_the_runs_project(tx: &WriteTx<'_>, run_step: &AutomationRunStep, task_id: 
 ///
 /// **What is refused is a missing required output**, named, before anything is written — a step that
 /// said it was done while the thing it was built to hand on is absent has not finished, and letting the
-/// run walk on would starve the next step at a distance from the cause.
+/// run walk on would starve the next step at a distance from the cause. The outputs Amenbo fills on the
+/// error way out are never required, so a failure that leaves one empty is not held up by it.
+///
+/// **A step that leaves by the error way out hands on how it fell over** (`AMB-D-1234`): where the
+/// caller has not put it down already ([`failed`]), it is [`FailureKind::Other`], for the reason the
+/// report gives.
 pub fn done(
     tx: &WriteTx<'_>,
     run_step_id: i64,
@@ -371,6 +424,13 @@ pub fn done(
             named(&taken.name),
             missing.join(", "),
         )));
+    }
+
+    // **A step that leaves by the error way out hands on how it fell over** (`AMB-D-1234`). Where the
+    // caller has not said it more closely — an agent that chose the error way out, a test run, a stop — it
+    // is the other kind, for the reason the report gives.
+    if taken.name == ERROR_EXIT && !said_how_it_failed(tx, run_step.id, taken)? {
+        failed(tx, &run_step, &exits, &Failure::new(FailureKind::Other, report.trim()))?;
     }
 
     // A step or a person can close the task while the run is on it; a closed task is read by nobody,
@@ -500,14 +560,14 @@ fn whats_next(
         },
         // The way out halts the run, and the round is filed as a failure: an ending the author of the
         // picture chose, or an error way out nobody drew a line from.
-        Onward::Halt => Ok(Next::Halted(failed(tx, run, AutomationStoppedReason::Halted)?)),
+        Onward::Halt => Ok(Next::Halted(run_failed(tx, run, AutomationStoppedReason::Halted)?)),
         // Nothing says what follows the way out — or it leads somewhere the version the run points at
         // does not hold, such as a placement added after the launch. The run will not read the draft,
         // so there is nowhere to go.
-        Onward::Nowhere => Ok(Next::Halted(failed(tx, run, AutomationStoppedReason::NoWayOn)?)),
+        Onward::Nowhere => Ok(Next::Halted(run_failed(tx, run, AutomationStoppedReason::NoWayOn)?)),
         Onward::Go { def: next, line } => {
             if over_its_turns(tx, def, ended, &line)? {
-                return Ok(Next::Halted(failed(tx, run, AutomationStoppedReason::MaxTimes)?));
+                return Ok(Next::Halted(run_failed(tx, run, AutomationStoppedReason::MaxTimes)?));
             }
             if run.pause_requested && leaves_the_action(&line) {
                 return Ok(Next::Paused(automation_stop::settle(tx, run, AutomationPauseKind::EndOfAction)?));
@@ -541,7 +601,7 @@ fn round_over(tx: &WriteTx<'_>, run: AutomationRun) -> Result<Next> {
     }
     match automation_run::entry_def(conn, run.id)? {
         Some(entry) => Ok(Next::Step(Box::new(entry))),
-        None => Ok(Next::Halted(failed(tx, run, AutomationStoppedReason::NoWayOn)?)),
+        None => Ok(Next::Halted(run_failed(tx, run, AutomationStoppedReason::NoWayOn)?)),
     }
 }
 
@@ -555,7 +615,7 @@ fn leaves_the_action(line: &RunDefLine) -> bool {
 
 /// Fail the run, through the one cleanup every ending goes through
 /// ([`super::automation_stop::ended`]).
-fn failed(tx: &WriteTx<'_>, run: AutomationRun, reason: AutomationStoppedReason) -> Result<Ended> {
+fn run_failed(tx: &WriteTx<'_>, run: AutomationRun, reason: AutomationStoppedReason) -> Result<Ended> {
     automation_stop::ended(tx, run, Ending::Failed(reason))
 }
 
@@ -639,7 +699,8 @@ fn named(exit: &str) -> String {
 ///
 /// **Where a file the step reads was not there, the step leaves by the error way out**, and no agent is
 /// started on it: the report names each file that was not, by its name and where it was looked for, and
-/// the answer is what the run does next, as [`done`]'s is. A file marked optional is never missed.
+/// the answer is what the run does next, as [`done`]'s is. A file marked optional is never missed. It is
+/// handed on as [`FailureKind::NotStarted`] on the outputs Amenbo fills ([`failed`], `AMB-D-1234`).
 ///
 /// **Otherwise each file put down is kept on the execution** ([`AutomationRunStep::placed`]): the name
 /// the step declared it under and the random name it was put down as, and for a file to read, where it
@@ -661,16 +722,15 @@ pub fn room_placed(
     let run_step = live_execution(tx, run_step_id)?;
     if !placing.missing.is_empty() {
         let def = def_of(tx, &run_step)?;
-        let error = exits_of(&def)?
-            .into_iter()
-            .find(|e| e.name == ERROR_EXIT)
-            .ok_or_else(|| Error::invalid("the step carries no error way out"))?;
+        let exits = exits_of(&def)?;
+        let error = error_exit(&exits)?;
         let missed: Vec<String> = placing
             .missing
             .iter()
             .map(|m| format!("\"{}\" ({}: {})", m.name, m.path, m.why))
             .collect();
         let report = format!("a file the step reads is not there, so no agent was started: {}", missed.join(", "));
+        failed(tx, &run_step, &exits, &Failure::new(FailureKind::NotStarted, report.as_str()))?;
         return done(tx, run_step_id, Some(error.id), &report).map(Some);
     }
     let mut placed = Vec::with_capacity(placing.placed.len());
@@ -731,7 +791,10 @@ const OUTPUT_VERSION: u64 = 1;
 /// could not be started, ran past its timeout, ended other than with exit code 0, wrote no
 /// `output.json` or one that is not JSON in the shape `{"version":1,"exit":…,"outs":{…},"report":…}`,
 /// named a way out the step does not declare, or left out an output that way out requires. Nothing it
-/// listed is put down then: an output is checked whole before any is written.
+/// listed is put down then: an output is checked whole before any is written. What is put down is how it
+/// fell over, on the outputs Amenbo fills on the error way out ([`failed`], `AMB-D-1234`): one of
+/// [`FailureKind::NotStarted`], [`FailureKind::TimedOut`], [`FailureKind::ExitCode`] and
+/// [`FailureKind::BadOutput`], or [`FailureKind::Other`] for a program stopped before it ended.
 ///
 /// `output.json` names a way out and its outputs by name, the way the step was built, and they are
 /// matched to the step as the run reads it here (`AMB-D-961`). A value is a string; a file is the name of
@@ -760,7 +823,10 @@ pub fn script_ran(
             hand_on(tx, &tailed, left.exit, &left.outs)?;
             (left.exit.id, left.report)
         }
-        Err(why) => (error_exit(&exits)?.id, why),
+        Err(failure) => {
+            failed(tx, &tailed, &exits, &failure)?;
+            (error_exit(&exits)?.id, failure.reason)
+        }
     };
     done(tx, run_step_id, Some(exit_id), &report)
 }
@@ -811,8 +877,11 @@ enum Listed {
     Task(i64),
 }
 
-/// **Read what the program came to against the step**, or say why it does not hold — the sentence
-/// the error way out is reported with.
+/// **Read what the program came to against the step**, or say how it does not hold — the kind of
+/// failure the error way out hands on, and the sentence it is reported with.
+///
+/// An output Amenbo fills on the error way out is not read from `output.json`: it is the run's to write
+/// ([`failed`]).
 fn left_by<'a>(
     tx: &WriteTx<'_>,
     run_step: &AutomationRunStep,
@@ -820,25 +889,49 @@ fn left_by<'a>(
     exits: &'a [RunDefExit],
     ran: &crate::ops::automation_script::Ran,
     kept: &[(String, crate::blob::BlobRef)],
-) -> std::result::Result<Left<'a>, String> {
+) -> std::result::Result<Left<'a>, Failure> {
     use crate::ops::automation_script::Ended as Came;
     let output = match &ran.ended {
-        Came::NotStarted(why) => return Err(format!("the program could not be started: {why}")),
+        Came::NotStarted(why) => {
+            return Err(Failure::new(FailureKind::NotStarted, format!("the program could not be started: {why}")))
+        }
         Came::TimedOut => {
             let minutes = def.script.as_ref().map_or(0, |s| s.timeout_minutes);
-            return Err(format!("the program was still running after {minutes} minutes, and was stopped"));
+            return Err(Failure::new(
+                FailureKind::TimedOut,
+                format!("the program was still running after {minutes} minutes, and was stopped"),
+            ));
         }
-        Came::Stopped => return Err("the program was stopped before it ended".to_string()),
+        Came::Stopped => return Err(Failure::new(FailureKind::Other, "the program was stopped before it ended")),
         Came::Failed(status) => {
-            return Err(match status.code() {
-                Some(code) => format!("the program ended with exit code {code}"),
-                None => format!("the program ended without an exit code ({status})"),
-            })
+            return Err(Failure::new(
+                FailureKind::ExitCode,
+                match status.code() {
+                    Some(code) => format!("the program ended with exit code {code}"),
+                    None => format!("the program ended without an exit code ({status})"),
+                },
+            ))
         }
-        Came::NoOutput => return Err("the program ended with exit code 0 and wrote no output.json".to_string()),
-        Came::NotJson(why) => return Err(format!("output.json is not JSON: {why}")),
+        Came::NoOutput => {
+            return Err(Failure::new(
+                FailureKind::BadOutput,
+                "the program ended with exit code 0 and wrote no output.json",
+            ))
+        }
+        Came::NotJson(why) => return Err(Failure::new(FailureKind::BadOutput, format!("output.json is not JSON: {why}"))),
         Came::Wrote { output, .. } => output,
     };
+    read_output(tx, run_step, exits, output, kept).map_err(|why| Failure::new(FailureKind::BadOutput, why))
+}
+
+/// **Read the `output.json` a program wrote against the step**, or say why it does not hold.
+fn read_output<'a>(
+    tx: &WriteTx<'_>,
+    run_step: &AutomationRunStep,
+    exits: &'a [RunDefExit],
+    output: &serde_json::Value,
+    kept: &[(String, crate::blob::BlobRef)],
+) -> std::result::Result<Left<'a>, String> {
     let unshaped = |what: &str| format!("output.json is not in the shape {{\"version\":1,\"exit\":…}}: {what}");
     if output.get("version").and_then(|v| v.as_u64()) != Some(OUTPUT_VERSION) {
         return Err(unshaped("\"version\" is not 1"));
@@ -866,7 +959,7 @@ fn left_by<'a>(
 
     let mut listed = Vec::new();
     let mut missing = Vec::new();
-    for port in &taken.outs {
+    for port in taken.outs.iter().filter(|p| p.fills.is_none()) {
         let Some(said) = outs.get(&port.name).filter(|v| !v.is_null()) else {
             if port.required {
                 missing.push(format!("\"{}\"", port.name));
@@ -969,14 +1062,18 @@ pub enum AgentEnded {
 /// why: it could not be started, it exited other than with 0, or the `result` line it printed last says
 /// `"is_error": true` — which is how an agent that is not logged in ends, too. Where that `result` line
 /// says something, the report carries it after the reason, the exit code's included. Whatever it wrote
-/// in the files is not trusted then: the work it stands for did not finish (`AMB-D-1016`).
+/// in the files is not trusted then: the work it stands for did not finish (`AMB-D-1016`). How it fell
+/// over is put down on the outputs Amenbo fills on the error way out ([`failed`], `AMB-D-1234`):
+/// [`FailureKind::NotStarted`], [`FailureKind::ExitCode`], or [`FailureKind::Other`] for a `result` line
+/// that says it failed.
 ///
 /// Otherwise the way out is the one the file names ([`exit_named`]), and **each output it declares is
 /// read from the file the agent wrote it to**: a value as its text, the spaces and line breaks around it
 /// dropped; a file attached to this execution, and copied to where the output says it is put back in
 /// the working folder. **An output it requires that the agent did not write leaves by the error way
 /// out**, as does an output that carries a task, or a file that cannot be put back: nothing is handed
-/// on then, and nothing is put back. Every output is checked before any file is put back.
+/// on then, and nothing is put back — but [`FailureKind::BadOutput`] on the outputs Amenbo fills, as for a
+/// way-out file that names no way out the step offers. Every output is checked before any file is put back.
 ///
 /// **The report is the agent's last message** (the `result` of its last `result` line), or, where it
 /// left none, a sentence naming the way out. The report and the end of what it printed are kept with the
@@ -1001,12 +1098,13 @@ pub fn room_left(
     crate::ops::emit_update(tx, record::automation_run_step(&run_step), record::automation_run_step(&tailed))?;
 
     let decided = match agent_failed(left) {
-        Some(why) => Err(why),
-        None => exit_named(&exits, left.exit_written.as_deref()),
+        Some(failure) => Err(failure),
+        None => exit_named(&exits, left.exit_written.as_deref())
+            .map_err(|why| Failure::new(FailureKind::BadOutput, why)),
     };
     let handed = decided.and_then(|taken| {
-        let outs = room_outs(taken, left, kept)?;
-        put_back(taken, left)?;
+        let outs = room_outs(taken, left, kept).map_err(|why| Failure::new(FailureKind::BadOutput, why))?;
+        put_back(taken, left).map_err(|why| Failure::new(FailureKind::BadOutput, why))?;
         Ok((taken, outs))
     });
     let (exit_id, report) = match handed {
@@ -1015,7 +1113,11 @@ pub fn room_left(
             let report = last_said(&left.output_tail).unwrap_or_else(|| format!("The clean-room step left through {}.", named(&taken.name)));
             (taken.id, report)
         }
-        Err(why) => (error_exit(&exits)?.id, why),
+        Err(failure) => {
+            let failure = Failure { reason: named_back(&failure.reason), ..failure };
+            failed(tx, &tailed, &exits, &failure)?;
+            (error_exit(&exits)?.id, failure.reason)
+        }
     };
     done(tx, run_step_id, Some(exit_id), &named_back(&report))
 }
@@ -1029,7 +1131,7 @@ fn room_outs<'a>(
 ) -> std::result::Result<Vec<(&'a RunDefPort, Listed)>, String> {
     let mut listed = Vec::new();
     let mut missing = Vec::new();
-    for port in &taken.outs {
+    for port in taken.outs.iter().filter(|p| p.fills.is_none()) {
         if matches!(port.kind, AutomationPortKind::TaskTake | AutomationPortKind::TaskMake) {
             return Err(format!("output \"{}\" carries a task, which a clean-room step does not hand on", port.name));
         }
@@ -1150,18 +1252,23 @@ fn names_turned_back(text: &str, run_step: &AutomationRunStep, exits: &[RunDefEx
 ///
 /// Where it exited other than with 0, or its last `result` line is an error, what that line says is put
 /// after the reason (`the agent ended with exit code 1: …`), so the report tells why it fell.
-fn agent_failed(left: &RoomLeft) -> Option<String> {
+fn agent_failed(left: &RoomLeft) -> Option<Failure> {
     let with_said = |why: String| match last_said(&left.output_tail) {
         Some(said) => format!("{why}: {said}"),
         None => why,
     };
     match &left.ended {
-        AgentEnded::NotStarted(why) => return Some(format!("the agent could not be started: {why}")),
+        AgentEnded::NotStarted(why) => {
+            return Some(Failure::new(FailureKind::NotStarted, format!("the agent could not be started: {why}")))
+        }
         AgentEnded::Exited(status) if !status.success() => {
-            return Some(with_said(match status.code() {
-                Some(code) => format!("the agent ended with exit code {code}"),
-                None => format!("the agent ended without an exit code ({status})"),
-            }))
+            return Some(Failure::new(
+                FailureKind::ExitCode,
+                with_said(match status.code() {
+                    Some(code) => format!("the agent ended with exit code {code}"),
+                    None => format!("the agent ended without an exit code ({status})"),
+                }),
+            ))
         }
         AgentEnded::Exited(_) => {}
     }
@@ -1169,7 +1276,7 @@ fn agent_failed(left: &RoomLeft) -> Option<String> {
     if result.get("is_error").and_then(serde_json::Value::as_bool) != Some(true) {
         return None;
     }
-    Some(with_said("the agent ended with an error".to_string()))
+    Some(Failure::new(FailureKind::Other, with_said("the agent ended with an error".to_string())))
 }
 
 /// What the agent's last `result` line says (its `result`, the spaces and line breaks around it

@@ -1277,7 +1277,8 @@ fn one_setting(cfg: &RunDefCfg) -> String {
 ///
 /// **The error way out is named but not offered.** It is where a step that fell over goes, and a step
 /// choosing it on purpose is saying it failed — which is a real answer, and a different one from
-/// leaving through a way out somebody drew for the case.
+/// leaving through a way out somebody drew for the case. The outputs Amenbo fills on it are not listed:
+/// how the step fell over is the run's to write, and `step-out` refuses them (`AMB-D-1234`).
 ///
 /// **The command is named per kind, and only for the kinds this step declares.** There is no one verb
 /// that puts every kind down: the task the run is about is taken by a built-in, which reserves and
@@ -1297,11 +1298,10 @@ fn handing_back(exits: &[RunDefExit], choices: &[Choices]) -> String {
     ));
     lines.push(String::new());
     for exit in exits {
-        let outs = match exit.outs.is_empty() {
+        let outs = match yours(exit).is_empty() {
             true => "nothing to hand on".to_string(),
-            false => exit
-                .outs
-                .iter()
+            false => yours(exit)
+                .into_iter()
                 .map(|p| match p.required {
                     true => format!("`{}` {} ({}, required)", p.id, p.name, p.kind.as_str()),
                     false => format!("`{}` {} ({})", p.id, p.name, p.kind.as_str()),
@@ -1310,7 +1310,7 @@ fn handing_back(exits: &[RunDefExit], choices: &[Choices]) -> String {
                 .join(", "),
         };
         lines.push(format!("- `--exit {}` — {} — {outs}", exit.id, named(&exit.name)));
-        for port in &exit.outs {
+        for port in yours(exit) {
             let Some((_, offered)) = choices.iter().find(|(key, _)| *key == (exit.id, port.id)) else {
                 continue;
             };
@@ -1325,7 +1325,7 @@ fn handing_back(exits: &[RunDefExit], choices: &[Choices]) -> String {
         }
     }
     let kinds: BTreeSet<AutomationPortKind> =
-        exits.iter().flat_map(|e| e.outs.iter().map(|p| p.kind)).collect();
+        exits.iter().flat_map(|e| yours(e).into_iter().map(|p| p.kind)).collect();
     if !kinds.is_empty() {
         lines.push(String::new());
         lines.push(
@@ -1360,6 +1360,12 @@ fn handing_back(exits: &[RunDefExit], choices: &[Choices]) -> String {
          from the list above. A report is owed whichever way out you take."
     ));
     lines.join("\n")
+}
+
+/// **The outputs of a way out the step puts down itself** — all but the ones Amenbo fills on the error way
+/// out (`AMB-D-1234`).
+fn yours(exit: &RunDefExit) -> Vec<&RunDefPort> {
+    exit.outs.iter().filter(|p| p.fills.is_none()).collect()
 }
 
 /// **Where each file the clean-room step deals with lies in its room** — the names the files are given
@@ -3173,29 +3179,38 @@ mod tests {
     /// **Each of the six ways a script can fail leaves by the error way out** (`AMB-D-1016`) — not
     /// started, past its timeout, ended other than with 0, no `output.json` or one that does not read, a
     /// way out the step does not declare, a required output left out — with the reason in the report,
-    /// the end of what it printed kept, and nothing it listed put down.
+    /// the end of what it printed kept, and nothing it listed put down. What Amenbo fills on the error way
+    /// out is put down instead (`AMB-D-1234`): the kind of failure and the reason, and no time.
     #[test]
     fn a_script_that_fails_any_of_six_ways_leaves_by_the_error_way_out() {
         use crate::ops::automation_script::Ended as Came;
         let cases = vec![
-            ("not started", ran(Came::NotStarted("No such file".into())), "could not be started: No such file"),
-            ("timed out", ran(Came::TimedOut), "still running after 30 minutes"),
-            ("failed", ran(Came::Failed(exit_code(4))), "exit code 4"),
-            ("no output", ran(Came::NoOutput), "wrote no output.json"),
-            ("not json", ran(Came::NotJson("expected value".into())), "not JSON: expected value"),
-            ("no version", wrote(serde_json::json!({"exit": "red", "outs": {"count": "1"}})), "\"version\" is not 1"),
+            ("not started", ran(Came::NotStarted("No such file".into())), "could not be started: No such file", "起動できない"),
+            ("timed out", ran(Came::TimedOut), "still running after 30 minutes", "時間切れ"),
+            ("failed", ran(Came::Failed(exit_code(4))), "exit code 4", "終了コード"),
+            ("no output", ran(Came::NoOutput), "wrote no output.json", "出力が不正"),
+            ("not json", ran(Came::NotJson("expected value".into())), "not JSON: expected value", "出力が不正"),
+            (
+                "no version",
+                wrote(serde_json::json!({"exit": "red", "outs": {"count": "1"}})),
+                "\"version\" is not 1",
+                "出力が不正",
+            ),
             (
                 "undeclared",
                 wrote(serde_json::json!({"version": 1, "exit": "blue", "outs": {"count": "1"}})),
                 "names a way out \"blue\" the step does not declare",
+                "出力が不正",
             ),
             (
                 "required left out",
                 wrote(serde_json::json!({"version": 1, "exit": "red", "outs": {"log": "x"}})),
                 "leaves out what leaving through \"red\" requires: \"count\"",
+                "出力が不正",
             ),
+            ("stopped", ran(Came::Stopped), "stopped before it ended", "そのほか"),
         ];
-        for (case, came, why) in cases {
+        for (case, came, why, kind) in cases {
             with_tx(|tx| {
                 let (p, run) = a_script_step(tx);
                 let opening = open_the_script(tx, &p, &run);
@@ -3206,9 +3221,74 @@ mod tests {
                 assert_eq!(ended.exit_id, crate::ops::test_support::way_out(tx, ended.id, ERROR_EXIT), "{case}");
                 assert!(ended.report.contains(why), "{case}: {}", ended.report);
                 assert_eq!(ended.output_tail, "out\nerr\n", "{case}");
-                assert!(put_down(tx, &ended).is_empty(), "{case}");
+                assert_eq!(failure_said(tx, &ended), said(kind, &ended.report), "{case}");
             });
         }
+    }
+
+    /// **What Amenbo put down on the error way out of a step that fell over** (`AMB-D-1234`), each as
+    /// `<output>=<what it holds>` — and that nothing else was put down.
+    fn failure_said(tx: &WriteTx<'_>, run_step: &AutomationRunStep) -> Vec<String> {
+        let written = put_down(tx, run_step);
+        let error = crate::ops::test_support::way_out(tx, run_step.id, ERROR_EXIT);
+        assert!(written.iter().all(|(_, v)| v.exit_id == error), "only on the error way out: {written:?}");
+        written.into_iter().map(|(name, v)| format!("{name}={}", v.value.unwrap_or_default())).collect()
+    }
+
+    /// What [`failure_said`] reads for a failure of `kind`, reported as `report`.
+    fn said(kind: &str, report: &str) -> [String; 2] {
+        [format!("種類={kind}"), format!("理由={report}")]
+    }
+
+    /// **How a script fell over reaches the step its error way out leads to** (`AMB-D-1234`): the kind
+    /// and the reason, carried out of the action with no wire drawn inside it, along wires drawn from the
+    /// action's error way out on the automation's picture. A time the failure does not say reaches
+    /// nothing.
+    #[test]
+    fn how_a_script_fell_over_reaches_the_step_its_error_way_out_leads_to() {
+        use crate::model::AutomationOwner;
+        use crate::ops::automation_script::Ended as Came;
+        with_tx(|tx| {
+            let p = picture(tx, true, true);
+            let step = crate::ops::test_support::only_step(tx, &p.second_action);
+            let program = std::env::current_exe().expect("the test binary").to_string_lossy().into_owned();
+            let script = automation::NewScript { program, args: Vec::new(), timeout_minutes: None };
+            automation::step_update(tx, step.id, None, None, None, None, None, None, None, None, None, Some(Some(script)), None, None)
+                .expect("make it a script");
+            let (third_action, third) =
+                crate::ops::test_support::mk_placed(tx, &p.automation, "記録する", "write down why it fell over", "claude");
+            let on = AutomationPictureOwner::Automation;
+            for (from, to) in [("種類", "種別"), ("理由", "なぜ"), ("時刻", "いつ")] {
+                mk_in(tx, &third_action, to, AutomationPortKind::Value, false);
+                automation::wire_add(tx, on, p.second.id, Some(ERROR_EXIT), from, third.id, to)
+                    .expect("a wire from what Amenbo fills");
+            }
+            let error = crate::ops::test_support::exit_id(tx, AutomationOwner::Action, p.second_action.id, Some(ERROR_EXIT));
+            let line = read::automation_edges_of(tx.conn(), on, p.automation.id)
+                .expect("edges")
+                .into_iter()
+                .find(|e| e.from_id == p.second.id && e.exit_id == error)
+                .expect("the line from the error way out");
+            automation::edge_update(tx, line.id, Some(EdgeTarget::Go(third.id)), None).expect("on to the one that writes it down");
+            automation::edge_add(tx, on, third.id, None, EdgeTarget::Done, None).expect("closes");
+            let task = crate::ops::test_support::mk_task_in(tx, "スクリプトで見る", Some(p.automation.project_id));
+            let run = a_run(tx, &p.automation);
+            let first = ready(open(tx, run.id, def_of(tx, &run, &p.first).key(), None).expect("open"));
+            crate::ops::automation_report::take(tx, first.run_step.id, task).expect("take");
+            reported(tx, &first.run_step, "found", "Found one thing.", "the note");
+            let opening = open_the_script(tx, &p, &run);
+
+            crate::ops::automation_report::script_ran(tx, opening.run_step.id, &ran(Came::Failed(exit_code(4))), &[])
+                .expect("recorded");
+
+            let ended = read::automation_run_step(tx.conn(), opening.run_step.id).expect("read").expect("row");
+            let why = "the program ended with exit code 4";
+            assert_eq!(failure_said(tx, &ended), said("終了コード", why), "no time is said");
+            let next = ready(open(tx, run.id, def_of(tx, &run, &third).key(), None).expect("open"));
+            assert!(next.text.contains("- 種別: 終了コード"), "{}", next.text);
+            assert!(next.text.contains(&format!("- なぜ: {why}")), "{}", next.text);
+            assert!(!next.text.contains("- いつ:"), "{}", next.text);
+        });
     }
 
     // ───────────────────────── a clean room ─────────────────────────
@@ -3506,6 +3586,7 @@ mod tests {
             assert_eq!(ended.exit_id, crate::ops::test_support::way_out(tx, ended.id, ERROR_EXIT));
             assert!(ended.report.contains("\"仕様\" (docs/spec.md"), "{}", ended.report);
             assert!(!ended.report.contains("メモ"), "the one it may go without is not missed: {}", ended.report);
+            assert_eq!(failure_said(tx, &ended), said("起動できない", &ended.report));
             assert!(ended.placed_files().is_empty(), "nothing was put down");
             let room = std::path::PathBuf::from(&ended.room);
             assert_eq!(std::fs::read_dir(&room).expect("room").count(), 0);
@@ -3640,20 +3721,22 @@ mod tests {
                 "not started",
                 RoomLeft { ended: AgentEnded::NotStarted("No such file".into()), ..left(0, None, "") },
                 "could not be started: No such file",
+                "起動できない",
             ),
-            ("exited with 1, its file not read", left(1, Some("完了"), "out\nerr\n"), "exit code 1"),
+            ("exited with 1, its file not read", left(1, Some("完了"), "out\nerr\n"), "exit code 1", "終了コード"),
             (
                 "exited with 1, its last result line saying why",
                 left(1, Some("完了"), "{\"type\":\"result\",\"is_error\":true,\"result\":\" There's an issue with the model \"}\n"),
                 "the agent ended with exit code 1: There's an issue with the model",
+                "終了コード",
             ),
-            ("not logged in", left(0, Some("完了"), login), "ended with an error: Invalid API key · Please run /login"),
-            ("empty", left(0, Some(" \n\n"), ""), "left its way-out file empty"),
-            ("quoted", left(0, Some("「完了」\n"), ""), "What it wrote:\n「完了」\n"),
-            ("another word", left(0, Some("直した"), ""), "What it wrote:\n直した"),
-            ("the error way out", left(0, Some(ERROR_EXIT), ""), "What it wrote:\n*"),
+            ("not logged in", left(0, Some("完了"), login), "ended with an error: Invalid API key · Please run /login", "そのほか"),
+            ("empty", left(0, Some(" \n\n"), ""), "left its way-out file empty", "出力が不正"),
+            ("quoted", left(0, Some("「完了」\n"), ""), "What it wrote:\n「完了」\n", "出力が不正"),
+            ("another word", left(0, Some("直した"), ""), "What it wrote:\n直した", "出力が不正"),
+            ("the error way out", left(0, Some(ERROR_EXIT), ""), "What it wrote:\n*", "出力が不正"),
         ];
-        for (case, came, why) in cases {
+        for (case, came, why, kind) in cases {
             with_tx(|tx| {
                 let (_, opening, room) = in_its_room(tx, "failed");
 
@@ -3663,6 +3746,7 @@ mod tests {
                 let ended = read::automation_run_step(tx.conn(), opening.run_step.id).expect("read").expect("row");
                 assert_eq!(ended.exit_id, crate::ops::test_support::way_out(tx, ended.id, ERROR_EXIT), "{case}");
                 assert!(ended.report.contains(why), "{case}: {}", ended.report);
+                assert_eq!(failure_said(tx, &ended), said(kind, &ended.report), "{case}");
                 assert_eq!(ended.output_tail, came.output_tail, "{case}");
                 assert_eq!(tx.queued_rooms(), std::slice::from_ref(&room), "{case}: the room goes with the step");
                 crate::tmpdir::clear_room(&room);
@@ -3806,8 +3890,7 @@ mod tests {
             let ended = read::automation_run_step(tx.conn(), opening.run_step.id).expect("read").expect("row");
             assert_eq!(ended.exit_id, crate::ops::test_support::way_out(tx, ended.id, ERROR_EXIT));
             assert!(ended.report.contains("\"score\""), "{}", ended.report);
-            let values = read::automation_run_values_of(tx.conn(), ended.id).expect("values");
-            assert!(values.iter().all(|v| v.direction != AutomationPortDirection::Out), "nothing is handed on");
+            assert_eq!(failure_said(tx, &ended), said("出力が不正", &ended.report), "nothing the agent wrote is handed on");
             assert!(!dir.join("work/docs/out/summary.md").exists(), "nothing is put back");
             crate::tmpdir::clear_room(std::path::Path::new(&opening.run_step.room));
             std::fs::remove_dir_all(&dir).ok();
@@ -3842,7 +3925,7 @@ mod tests {
     }
 
     fn port(id: i64, name: &str, kind: AutomationPortKind, required: bool) -> RunDefPort {
-        RunDefPort { id, name: name.to_string(), kind, required, place_at: None, ext: None }
+        RunDefPort { id, name: name.to_string(), kind, required, place_at: None, ext: None, fills: None }
     }
 
     fn way_out(id: i64, name: &str, outs: Vec<RunDefPort>) -> RunDefExit {

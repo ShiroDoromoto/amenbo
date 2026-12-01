@@ -47,7 +47,7 @@ use crate::model::{
     AutomationCfgKind,
     AutomationCfgOwner, AutomationEdge, AutomationEnds, AutomationExit,
     AutomationOwner, AutomationPictureOwner, AutomationPlacement, AutomationPlacementStep,
-    AutomationPort, AutomationPortDirection, AutomationPortKind, AutomationPortOwner, AutomationRole,
+    AutomationPort, AutomationPortDirection, AutomationPortFill, AutomationPortKind, AutomationPortOwner, AutomationRole,
     AutomationStep, AutomationStepFile, AutomationStepMcp, AutomationVersion, AutomationWire, StepScript, ACTION_BOUNDARY,
     DEFAULT_MAX_TIMES, DEFAULT_ROLE_HEADCOUNT, DEFAULT_SCRIPT_TIMEOUT_MINUTES, DONE_EXIT,
     ERROR_EXIT, FailuresTo, MAX_EXPECTED_MINUTES, MAX_ROLE_HEADCOUNT, MAX_RUN_LIMIT, MAX_SCRIPT_TIMEOUT_MINUTES,
@@ -385,10 +385,62 @@ fn box_word(owner_kind: AutomationPictureOwner) -> &'static str {
 /// The two ways out every step and every action is born with: [`DONE_EXIT`], which is all an owner
 /// with a single way out needs, and the error one, which nobody can delete. Written at the moment the
 /// owner is created so that an edge or a port has somewhere to hang from the first command onwards.
+///
+/// **The error way out is born with the three outputs Amenbo fills** when the step falls over
+/// (`AMB-D-1234`, [`failure_outputs`]).
 fn born_with_exits(tx: &WriteTx<'_>, owner_kind: AutomationOwner, owner_id: i64) -> Result<()> {
     add_exit_row(tx, owner_kind, owner_id, DONE_EXIT.to_string())?;
-    add_exit_row(tx, owner_kind, owner_id, ERROR_EXIT.to_string())?;
+    let error = add_exit_row(tx, owner_kind, owner_id, ERROR_EXIT.to_string())?;
+    failure_outputs(tx, error.id)
+}
+
+/// **Declare on an error way out the three outputs Amenbo fills** ([`AutomationPortFill`]): the kind of
+/// failure, why, and when the step can be tried again. Each a value and none required, so a line drawn
+/// before them stands, and a failure that says no time leaves that one empty. Written past every check a
+/// person's port goes through — their names are the ones those checks keep for them.
+fn failure_outputs(tx: &WriteTx<'_>, exit_id: i64) -> Result<()> {
+    for fills in AutomationPortFill::ALL {
+        let sibs = read::automation_port_siblings(
+            tx.conn(),
+            AutomationPortOwner::Exit,
+            exit_id,
+            AutomationPortDirection::Out,
+            None,
+        )?;
+        let order_key = place(&sibs, &Position::Bottom)?;
+        let now = Timestamp::now();
+        let port = AutomationPort {
+            id: read::next_id(tx.conn(), "automation_port")?,
+            owner_kind: AutomationPortOwner::Exit,
+            owner_id: exit_id,
+            direction: AutomationPortDirection::Out,
+            name: fills.name().to_string(),
+            kind: AutomationPortKind::Value,
+            required: false,
+            order_key,
+            place_at: None,
+            ext: None,
+            fills: Some(fills),
+            created_at: now,
+            updated_at: now,
+        };
+        emit_create(tx, record::automation_port(&port))?;
+    }
     Ok(())
+}
+
+/// **A port Amenbo fills is not a person's to change** (`AMB-D-1234`): it is renamed, rewritten and
+/// deleted by nobody, since the run finds it by what it holds and a line a person drew from it has to
+/// go on meaning that.
+fn not_filled_by_amenbo(port: &AutomationPort) -> Result<()> {
+    match port.fills {
+        None => Ok(()),
+        Some(_) => Err(Error::invalid(format!(
+            "output '{}' is one Amenbo fills when the step falls over — it cannot be renamed, changed or \
+             deleted",
+            port.name
+        ))),
+    }
 }
 
 /// Write one `automation_exit` row at the bottom of its owner's list. The name is taken as given — the
@@ -4603,11 +4655,21 @@ pub(crate) fn declare_port(
         }
     }
     rewritable(tx, def_of_port_owner(tx, owner_kind, owner_id)?)?;
-    if read::automation_port_by_name(tx.conn(), owner_kind, owner_id, direction, &name)?.is_some() {
+    if let Some(holder) = read::automation_port_by_name(tx.conn(), owner_kind, owner_id, direction, &name)? {
         let (said, code) = match direction {
             AutomationPortDirection::In => ("input", ErrorCode::InvalidAutomationInputTaken),
             AutomationPortDirection::Out => ("output", ErrorCode::InvalidAutomationOutputTaken),
         };
+        if holder.fills.is_some() {
+            return Err(Error::Invalid(
+                Msg::new(format!(
+                    "'{name}' is the name of an output Amenbo fills on the error way out when the step falls \
+                     over — give yours another name"
+                ))
+                .coded(code)
+                .with("name", &name),
+            ));
+        }
         return Err(Error::Invalid(
             Msg::new(format!("an {said} called '{name}' is already declared here"))
                 .coded(code)
@@ -4629,6 +4691,7 @@ pub(crate) fn declare_port(
         order_key,
         place_at: None,
         ext: None,
+        fills: None,
         created_at: now,
         updated_at: now,
     };
@@ -4654,6 +4717,7 @@ pub fn port_update(
 ) -> Result<AutomationPort> {
     let before = live_port(tx, id)?;
     rewritable(tx, def_of_port_owner(tx, before.owner_kind, before.owner_id)?)?;
+    not_filled_by_amenbo(&before)?;
     let mut after = before.clone();
     if let Some(name) = name {
         let name = checked_name("port", name)?;
@@ -4664,6 +4728,12 @@ pub fn port_update(
             before.direction,
             &name,
         )? {
+            if holder.id != id && holder.fills.is_some() {
+                return Err(Error::invalid(format!(
+                    "'{name}' is the name of an output Amenbo fills on the error way out when the step falls \
+                     over — give yours another name"
+                )));
+            }
             if holder.id != id {
                 return Err(Error::invalid(format!("a port called '{name}' is already declared here")));
             }
@@ -4769,6 +4839,7 @@ pub fn port_move(tx: &WriteTx<'_>, id: i64, pos: Position) -> Result<AutomationP
 pub fn port_delete(tx: &WriteTx<'_>, id: i64) -> Result<()> {
     let port = live_port(tx, id)?;
     rewritable(tx, def_of_port_owner(tx, port.owner_kind, port.owner_id)?)?;
+    not_filled_by_amenbo(&port)?;
     delete_port_row(tx, INSIDE, id)
 }
 
@@ -7667,6 +7738,59 @@ mod tests {
                 .is_err(),
                 "a second edge on the same way out would leave the run to pick",
             );
+        });
+    }
+
+    /// **Every error way out is born carrying the three outputs Amenbo fills** (`AMB-D-1234`) — the step's
+    /// and the action's alike, none of them required — and a person can neither rename, change nor
+    /// delete one, nor give an output of their own one of the names. Their own goes on beside them.
+    #[test]
+    fn an_error_way_out_carries_what_amenbo_fills_and_nobody_else_writes_it() {
+        with_tx(|tx| {
+            let automation = mk_automation(tx);
+            let (action, _) = mk_placed(tx, &automation, "実装する");
+            let step = only_step(tx, &action);
+            let out = AutomationPortDirection::Out;
+            let error_of = |owner, id| {
+                read::automation_exit_by_name(tx.conn(), owner, id, Some(ERROR_EXIT))
+                    .expect("read")
+                    .expect("the error way out")
+            };
+            for (owner, id) in [(AutomationOwner::Step, step.id), (AutomationOwner::Action, action.id)] {
+                let error = error_of(owner, id);
+                let ports = read::automation_ports_of(tx.conn(), AutomationPortOwner::Exit, error.id, out).expect("read");
+                let carried: Vec<(&str, Option<AutomationPortFill>, AutomationPortKind, bool)> =
+                    ports.iter().map(|p| (p.name.as_str(), p.fills, p.kind, p.required)).collect();
+                let value = AutomationPortKind::Value;
+                assert_eq!(
+                    carried,
+                    [
+                        ("種類", Some(AutomationPortFill::Kind), value, false),
+                        ("理由", Some(AutomationPortFill::Reason), value, false),
+                        ("時刻", Some(AutomationPortFill::Time), value, false),
+                    ],
+                    "{owner:?}"
+                );
+            }
+            let done = read::automation_exit_by_name(tx.conn(), AutomationOwner::Step, step.id, None)
+                .expect("read")
+                .expect("the done way out");
+            let on_done = read::automation_ports_of(tx.conn(), AutomationPortOwner::Exit, done.id, out).expect("read");
+            assert!(on_done.is_empty(), "no other way out is born with them");
+
+            let error = error_of(AutomationOwner::Step, step.id);
+            let kind = read::automation_port_by_name(tx.conn(), AutomationPortOwner::Exit, error.id, out, "種類")
+                .expect("read")
+                .expect("the kind");
+            assert!(port_update(tx, kind.id, Some("区分"), None, None, None, None).is_err(), "not renamed");
+            assert!(port_update(tx, kind.id, None, None, Some(true), None, None).is_err(), "not changed");
+            assert!(port_delete(tx, kind.id).is_err(), "not deleted");
+            let mine = |name: &str| port_add(tx, AutomationPortOwner::Exit, error.id, out, name, AutomationPortKind::Value, false);
+            let taken = mine("理由").unwrap_err();
+            assert!(taken.to_string().contains("Amenbo fills"), "{taken}");
+            let own = mine("詳しく").expect("a person's own output beside them");
+            assert!(port_update(tx, own.id, Some("時刻"), None, None, None, None).is_err(), "nor renamed onto one");
+            port_delete(tx, own.id).expect("theirs goes as any does");
         });
     }
 

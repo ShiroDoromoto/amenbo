@@ -3328,6 +3328,10 @@ pub struct LaunchState {
     pub launch: AutomationLaunch,
     /// The automation's name as it stands now.
     pub automation_name: String,
+    /// **The number of the automation's newest saved version** — the one a run of the launch switches to
+    /// as it starts its next round (`AMB-D-1236`). A run whose version is older goes on with its own
+    /// until then, so its pane compares the two to say a round from now runs this one.
+    pub version: i64,
     /// Every role the newest saved version holds, in the order they are defined in — one with no task
     /// under way and none waiting among them.
     pub roles: Vec<LaunchRoleState>,
@@ -3402,8 +3406,9 @@ pub struct WaitingTask {
     pub from_role_id: Option<i64>,
 }
 
-/// **One launch as its pane draws it** ([`LaunchState`]) — its headcounts as [`launch_headcounts`] reads
-/// them, each role's tasks waiting to be taken, and what keeps them from being taken where none is
+/// **One launch as its pane draws it** ([`LaunchState`]) — the number of its automation's newest saved
+/// version ([`LaunchState::version`]), its headcounts as [`launch_headcounts`] reads them, each role's
+/// tasks waiting to be taken, and what keeps them from being taken where none is
 /// ([`LaunchRoleState::held_back`]), how many of them wait for a person's hand
 /// ([`LaunchRoleState::awaits_person`]), and what needs a person's hand ([`attention_in_launch`]). The tasks
 /// are listed as the built-in that takes one lists them for a seat of the role, in the order the role
@@ -3413,7 +3418,7 @@ pub fn launch_state(conn: &Connection, launch_id: i64) -> Result<LaunchState> {
     let launch = read::automation_launch(conn, launch_id)?.ok_or_else(|| not_found("launch", launch_id))?;
     let automation =
         read::automation(conn, launch.automation_id)?.ok_or_else(|| not_found("automation", launch.automation_id))?;
-    let (pic, _) = definition(conn, &automation, ReadsFrom::Saved)?;
+    let (pic, version) = newest_saved(conn, &automation)?.ok_or_else(|| never_saved(&automation))?;
     let on = roles_on(&pic);
     let mut headcounts = launch_headcounts(conn, launch_id)?.into_iter();
     let limit = launch_limit(conn, launch_id)?;
@@ -3491,7 +3496,7 @@ pub fn launch_state(conn: &Connection, launch_id: i64) -> Result<LaunchState> {
     }
     let attention = attention_in_launch(conn, launch.id)?;
     let under_way = total.under_way.len();
-    Ok(LaunchState { launch, automation_name: automation.name, roles, limit, under_way, attention })
+    Ok(LaunchState { launch, automation_name: automation.name, version, roles, limit, under_way, attention })
 }
 
 /// **The role a task was last passed on to `role_id` from** ([`WaitingTask::from_role_id`]).
@@ -8075,6 +8080,25 @@ mod tests {
             let second = automation::save(tx, automation.id, None).expect("saved while a run goes on");
             assert_eq!(second.version, 2);
             assert!(!automation::unsaved(tx.conn(), automation.id).expect("unsaved"));
+        });
+    }
+
+    /// **A launch read at once names its automation's newest saved version** (`AMB-D-1236`) — the one
+    /// its runs switch to at their next round — and a save made while it runs raises it.
+    #[test]
+    fn a_launch_read_at_once_names_the_newest_saved_version() {
+        with_tx(|tx| {
+            let (automation, _, placement) = launchable(tx);
+            automation::save(tx, automation.id, None).expect("first save");
+            automation::placement_move(tx, placement.id, crate::ops::Position::Top).expect("move");
+            assert_eq!(automation::save(tx, automation.id, None).expect("second save").version, 2);
+            let run = super::launch(tx, automation.id, &here(&claude())).expect("launch");
+            let launch = run.launch_id.expect("a launch");
+            assert_eq!(launch_state(tx.conn(), launch).expect("read").version, 2);
+
+            automation::placement_move(tx, placement.id, crate::ops::Position::Bottom).expect("move back");
+            assert_eq!(automation::save(tx, automation.id, None).expect("saved while it runs").version, 3);
+            assert_eq!(launch_state(tx.conn(), launch).expect("read").version, 3, "the newest, not the run's");
         });
     }
 

@@ -222,9 +222,9 @@ fn read_counted<T>(
 /// The thread itself. It never returns: the app ending is what ends it.
 pub fn watch(app: tauri::AppHandle) {
     // Before the first look, and before anything else in this process can act on a run: what a
-    // previous launch left standing is stopped (`sweep`). Here rather than beside the other startup
-    // work because the order matters and this is where it is guaranteed — a look taken first would
-    // open a step for a run that is about to be told it crashed.
+    // previous launch left standing is stopped (`sweep`), but for the runs waiting in a wait. Here
+    // rather than beside the other startup work because the order matters and this is where it is
+    // guaranteed — a look taken first would open a step for a run that is about to be told it crashed.
     sweep();
     // The triggers refused at launch, and when each is asked again. Kept here rather than in the store
     // because it is only a pace: a restart that loses it asks them once more, which is all.
@@ -259,7 +259,9 @@ pub fn watch(app: tauri::AppHandle) {
 ///
 /// A run's steps are terminals and threads of the app, so a `running` row on the way up is a record of
 /// what was true before rather than of anything going on now: left alone it holds a task nobody is
-/// working.
+/// working. **A run waiting in the built-in that waits is left running**: its wait is read off the
+/// store, so it goes on, and the first look ends it where its time has passed meanwhile and draws its
+/// card again otherwise (`crate::automation::tell_held`).
 ///
 /// **Nobody is told.** What a person needs to find is the task, and stopping a run hands that back
 /// to `todo` with a comment saying how far it got — which is where they work, and it is there
@@ -273,7 +275,7 @@ fn sweep() {
         .and_then(|mut store| store.automation_sweep().map_err(crate::error::CmdError::from));
     match swept {
         Ok(runs) if !runs.is_empty() => {
-            log::info!("{} run(s) did not survive the last launch and were stopped", runs.len());
+            log::info!("{} run(s) left running by the last launch were stopped", runs.len());
         }
         Ok(_) => {}
         // Not fatal and not worth stopping the watch over: what was not swept is swept next launch,
@@ -357,6 +359,11 @@ fn advance(
                     Ok(true) => continue,
                     Ok(false) => {}
                     Err(e) => log::warn!("run {run} could not end the wait it holds: {}", e.message_en),
+                }
+                // A wait the app was closed on is drawn again on the first look after the start: the
+                // run went on waiting, and its pane came back with nothing told to stand on.
+                if let Err(e) = read(|store| crate::automation::tell_held(app, store, *run)) {
+                    log::warn!("run {run} could not say which wait it is in: {}", e.message_en);
                 }
                 if let Err(e) = read(|store| crate::automation::retell_task(app, store, *run)) {
                     log::warn!("run {run} could not say which task its step holds: {}", e.message_en);

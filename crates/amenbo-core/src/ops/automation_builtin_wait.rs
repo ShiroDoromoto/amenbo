@@ -20,9 +20,10 @@
 //! **What ends it is the thread that keeps runs going**, which asks whether the time has come
 //! ([`super::automation_builtin::due`]) on the look it already takes at a run with a step under way, and
 //! reports the step done ([`super::automation_builtin::time_up`]). From that report on it is the road
-//! an agent's report takes: a pause asked for while it waited takes hold as it ends, a stop ends it at
-//! once, and a run caught `running` when the app closed is stopped at the next start
-//! ([`super::automation_stop::sweep`]).
+//! an agent's report takes: a pause asked for while it waited takes hold as it ends, and a stop ends it
+//! at once. **Closing the app does not end it**: the next start's sweep, which stops every other run
+//! caught `running`, leaves a run waiting here as it is ([`super::automation_stop::sweep`]), and the
+//! first look after it ends the wait where its time has passed meanwhile.
 //!
 //! **Not the waiting the built-in that takes a task does** ([`super::automation_builtin::waiting`]).
 //! A step that waits there has not been opened, so a pause takes hold at once — this one would pause
@@ -562,6 +563,85 @@ mod tests {
             assert!(matches!(next, Next::Halted(_)), "the error way out halts: {next:?}");
             let step = read::automation_run_step(tx.conn(), run_step_id).expect("read").expect("row");
             assert!(step.report.contains("soon"), "{}", step.report);
+        });
+    }
+
+    /// The task a run's current stretch holds.
+    fn task_of(tx: &WriteTx<'_>, run: i64) -> i64 {
+        read::automation_run_task_last(tx.conn(), run).expect("read").and_then(|s| s.task_id).expect("a task")
+    }
+
+    /// **A restart leaves a run waiting here as it is, and stops the rest.** The run stays running on
+    /// its held step with its task in hand, and is not among the runs the sweep answers; a run that was
+    /// standing before a step of its own fails as a crash, as it did.
+    #[test]
+    fn a_restart_leaves_a_waiting_run_waiting() {
+        with_tx(|tx| {
+            let (waiting, run_step_id) = opened_wait(tx, "3600");
+            let task = task_of(tx, waiting.id);
+            let status_before = read::task_status(tx.conn(), task).expect("read");
+
+            let project = read::automation_run(tx.conn(), waiting.id).expect("read").expect("run").project_id;
+            let (automation, _, role) = picture(tx, project);
+            let another = mk_task_in(tx, "two", Some(project));
+            crate::ops::task::set_assignee(tx, another, Some(ActorKind::Ai), ActorKind::Ai).expect("the AI's");
+            give_to(tx, another, role);
+            let other = launched(tx, &automation);
+            assert_eq!(other.status, AutomationRunStatus::Running);
+
+            assert_eq!(crate::ops::automation_stop::stranded(tx.conn()).expect("stranded"), vec![other.id]);
+            let stopped = crate::ops::automation_stop::sweep(tx).expect("sweep");
+            assert_eq!(stopped.iter().map(|r| r.id).collect::<Vec<_>>(), vec![other.id]);
+            let other = read::automation_run(tx.conn(), other.id).expect("read").expect("run");
+            assert_eq!(other.status, AutomationRunStatus::Failed, "a run standing elsewhere is stopped");
+
+            let run = read::automation_run(tx.conn(), waiting.id).expect("read").expect("run");
+            assert_eq!(run.status, AutomationRunStatus::Running, "the waiting run goes on");
+            let step = read::automation_run_step(tx.conn(), run_step_id).expect("read").expect("row");
+            assert_eq!(step.status, AutomationRunStepStatus::Running, "still held");
+            assert_eq!(task_of(tx, waiting.id), task, "the task stays in hand");
+            assert_eq!(read::task_status(tx.conn(), task).expect("read"), status_before, "and is not handed back");
+        });
+    }
+
+    /// **The first look after a restart ends the wait where its time passed while the app was closed.**
+    /// The clock is handed in: before the time, nothing is due; after it, the step reports done and the
+    /// run goes on to the close.
+    #[test]
+    fn the_first_look_after_a_restart_ends_a_wait_whose_time_has_passed() {
+        with_tx(|tx| {
+            let (run, run_step_id) = opened_wait(tx, "7200");
+            let step = read::automation_run_step(tx.conn(), run_step_id).expect("read").expect("row");
+            let until = held_until(tx.conn(), &step).expect("until").expect("a wait holds");
+            assert!(crate::ops::automation_stop::sweep(tx).expect("sweep").is_empty());
+
+            let before = Timestamp(until.0 - Duration::seconds(1));
+            assert_eq!(due(tx.conn(), run.id, before).expect("due"), None, "not yet");
+            let hours_later = Timestamp(until.0 + Duration::hours(5));
+            assert_eq!(due(tx.conn(), run.id, hours_later).expect("due"), Some(run_step_id));
+            let Next::Step(close) = time_up_at(tx, run_step_id, hours_later).expect("end") else {
+                panic!("the done way out goes on to the close");
+            };
+            assert_eq!(close.builtin.as_deref(), Some("close_task"));
+            let step = read::automation_run_step(tx.conn(), run_step_id).expect("read").expect("row");
+            assert_eq!(step.exit_id, crate::ops::test_support::way_out(tx, run_step_id, DONE_EXIT));
+        });
+    }
+
+    /// **A wait placed from the first version goes on waiting through a restart too** — when it ends is
+    /// read off the step whatever the version (`AMB-D-1219`).
+    #[test]
+    fn a_restart_leaves_a_wait_of_the_first_version_waiting() {
+        const WAIT_V1: Builtin = Builtin { version: 1, ins: &[], ..WAIT };
+        with_tx(|tx| {
+            let project = mk_project(tx, "amenbo");
+            let v1 = write_action(tx, &WAIT_V1, None, None).expect("the first version's action");
+            let (run, run_step_id) = opened_wait_on(tx, project, v1.id, "90");
+            assert!(crate::ops::automation_stop::sweep(tx).expect("sweep").is_empty());
+            let run = read::automation_run(tx.conn(), run.id).expect("read").expect("run");
+            assert_eq!(run.status, AutomationRunStatus::Running);
+            let step = read::automation_run_step(tx.conn(), run_step_id).expect("read").expect("row");
+            assert_eq!(step.status, AutomationRunStepStatus::Running);
         });
     }
 }

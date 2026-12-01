@@ -3275,6 +3275,39 @@ pub(crate) fn retell_task(
     Ok(())
 }
 
+/// **Tell the window about a wait a run was left in when the app last closed** — answering whether it
+/// did.
+///
+/// A run waiting in the built-in that waits outlives the app (`amenbo_core::ops::automation_stop::sweep`),
+/// but what was told of its card did not: the steps kept for a face coming up ([`StepsStanding`]) start
+/// empty. The watch asks this on the look it takes at a run with a step under way, after the time has
+/// been checked, so a wait whose time passed while the app was closed is ended rather than drawn. Once
+/// a run has something kept it is left alone, so this reads the store only on the first look after a
+/// start.
+pub(crate) fn tell_held(
+    app: &tauri::AppHandle,
+    store: &amenbo_core::Store,
+    run_id: i64,
+) -> Result<bool, CmdError> {
+    if app.state::<StepsStanding>().0.lock().expect("steps standing lock").contains_key(&run_id) {
+        return Ok(false);
+    }
+    let Some((run_step_id, _)) = automation_builtin::waiting_in(store.read_model().conn(), run_id)? else {
+        return Ok(false);
+    };
+    let (run, builtin) = builtin_of_step(store, run_id, run_step_id)?;
+    tell(app, AutomationStepOpenDto {
+        run: run_id,
+        project: run.project_id,
+        launch: run.launch_id,
+        step: None,
+        builtin: Some(builtin),
+        session: None,
+        missing: Vec::new(),
+    });
+    Ok(true)
+}
+
 /// **End a held step of this run whose time has come**, and tell its pane (`AMB-D-983`) — answering
 /// whether one did. Nothing else ends it: no timer is started when it opens, and the watch asks on the
 /// look it already takes at a run with a step under way (`crate::automation_watch`).

@@ -1829,7 +1829,8 @@ impl Store {
     ///
     /// A run's steps are terminals of the app, so nothing it was carrying out survived the app
     /// ending: a `running` row on the way up is a record of what was true before, and left alone it
-    /// holds a task nobody is working.
+    /// holds a task nobody is working. A run waiting in the built-in that waits is the exception, and
+    /// goes on waiting ([`crate::ops::automation_stop::stranded`]).
     ///
     /// **The runs it will catch are read first, so the write declares them.** The guard itself is
     /// nothing to this caller — the app's reach is every project — but the declaration is also what
@@ -1838,7 +1839,7 @@ impl Store {
     /// the list read here is the list the sweep finds.
     pub fn automation_sweep(&mut self) -> Result<Vec<crate::model::AutomationRun>> {
         let conn = self.engine.conn();
-        let caught = crate::store_engine::read::automation_run_ids_running(conn)?;
+        let caught = crate::ops::automation_stop::stranded(conn)?;
         let targets: Vec<WriteTarget> = caught
             .into_iter()
             .map(|id| WriteTarget::AutomationPart(AutomationPart::Run, id))

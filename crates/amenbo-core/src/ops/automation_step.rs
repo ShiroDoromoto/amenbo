@@ -3754,6 +3754,45 @@ mod tests {
         }
     }
 
+    /// **A clean-room step whose agent hit its usage limit hands on the limit kind and the time it lifts**
+    /// through its error way out (`AMB-D-1234`), whether it exited other than with 0 or ended on a
+    /// `result` line that is an error — the time in RFC 3339 UTC, as the built-in "wait" reads it, and
+    /// none where what it printed holds none. A warning is no limit. The lines are stand-ins for Claude
+    /// Code's stream-json (`AMB-D-1169`).
+    #[test]
+    fn a_clean_room_step_whose_agent_hit_its_usage_limit_hands_on_the_limit_and_when_it_lifts() {
+        let limited = "{\"type\":\"assistant\",\"api_error\":\"usage_limit_reached\",\"api_error_params\":{\"rate_limit_info\":{\"status\":\"rejected\",\"resetsAt\":1793903400}},\"error\":\"rate_limit\"}\n\
+                       {\"type\":\"result\",\"is_error\":true,\"result\":\"You've hit your limit\"}\n";
+        let rejected = "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\",\"resetsAt\":1793903400}}\n\
+                        {\"type\":\"result\",\"is_error\":true,\"result\":\"You've hit your limit\"}\n";
+        let no_time = "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\"}}\n";
+        let warned = "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"allowed_warning\",\"resetsAt\":1793903400}}\n\
+                      {\"type\":\"result\",\"is_error\":true,\"result\":\"There's an issue with the model\"}\n";
+        let at = Some("2026-11-05T18:30:00Z");
+        let cases = [
+            ("exited with 1 on api_error", left(1, Some("完了"), limited), "exit code 1: You've hit your limit", "上限", at),
+            ("a result line that is an error, after a rejected event", left(0, Some("完了"), rejected), "ended with an error", "上限", at),
+            ("exited with 1, no resetsAt", left(1, None, no_time), "exit code 1", "上限", None),
+            ("a warning", left(1, None, warned), "exit code 1", "終了コード", None),
+        ];
+        for (case, came, why, kind, until) in cases {
+            with_tx(|tx| {
+                let (_, opening, room) = in_its_room(tx, "limited");
+
+                let next = crate::ops::automation_report::room_left(tx, opening.run_step.id, &came, &[]).expect("recorded");
+
+                assert!(matches!(next, crate::ops::automation_report::Next::Halted(_)), "{case}: {next:?}");
+                let ended = read::automation_run_step(tx.conn(), opening.run_step.id).expect("read").expect("row");
+                assert_eq!(ended.exit_id, crate::ops::test_support::way_out(tx, ended.id, ERROR_EXIT), "{case}");
+                assert!(ended.report.contains(why), "{case}: {}", ended.report);
+                let mut expected = said(kind, &ended.report).to_vec();
+                expected.extend(until.map(|t| format!("時刻={t}")));
+                assert_eq!(failure_said(tx, &ended), expected, "{case}");
+                crate::tmpdir::clear_room(&room);
+            });
+        }
+    }
+
     /// The clean-room step of [`a_clean_room_step`], its done way out handing on a file put back at
     /// `docs/out/summary.md` and a value it requires, and a file it may go without; opened, and its files
     /// put down in its room.

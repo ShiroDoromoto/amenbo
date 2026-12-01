@@ -296,7 +296,8 @@ fn stand_in(
     exit: &RunDefExit,
     filed: &mut Option<i64>,
 ) -> Result<()> {
-    for port in &exit.outs {
+    // How a step fell over is the run's to write (automation_report::done), not a stand-in's.
+    for port in exit.outs.iter().filter(|p| p.fills.is_none()) {
         match port.kind {
             AutomationPortKind::Value => {
                 let value = crate::run_wording::rehearsal(tx.language(), "value", &[("port", &port.name)]);

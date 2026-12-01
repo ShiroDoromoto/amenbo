@@ -1748,7 +1748,206 @@ pub const STEPS: &[Step] = &[
         // (`AMB-D-1219`), so the run's old copies are not given them. No task is touched.
         apply: Apply::Custom(hand_a_step_mcp_servers),
     },
+    Step {
+        to: 160,
+        name: "add automation_port.fills, and give every error way out the three outputs Amenbo fills when its step falls over",
+        // `AMB-D-1234`. Every error way out — of a step, of an action, of a built-in's action — and every
+        // one a saved version of an action holds is given the kind, the reason and the time, none of
+        // them required, so no line drawn before stops standing. A person's output already under one of those
+        // names on an error way out is renamed. No task is touched.
+        apply: Apply::Custom(give_each_error_way_out_its_failure_outputs),
+    },
 ];
+
+/// The three outputs v160 gives every error way out, as `automation_port.fills` and the name each is
+/// declared under — frozen text, like every step's.
+const V160_FILLS: [(&str, &str); 3] = [("kind", "種類"), ("reason", "理由"), ("time", "時刻")];
+
+/// What v160 adds to the name of a person's output that stood on an error way out under a name it
+/// gives one of its own.
+const V160_RENAMED: &str = "（利用者）";
+
+/// v160: `automation_port.fills`, and **the three outputs Amenbo fills on every error way out**
+/// (`AMB-D-1234`): the kind of failure, why, and the time it can be tried again from — on the live rows
+/// and in each saved version of an action.
+///
+/// **A saved version is given the rows the action holds**, under the same ids and stamps, where the
+/// error way out is still there: a version and the rows it was saved from are compared as JSON
+/// (`ops::automation::action_unsaved`), so an action nobody touched since its last save stays saved. An
+/// error way out a version holds that is gone from the rows is given new ids, past every id issued —
+/// an id is never issued twice, so the mark is moved past them as v30 moves it.
+///
+/// **A person's output under one of the three names is renamed** with [`V160_RENAMED`] after it, on the
+/// rows and in the versions alike, its id and stamps kept: the run finds Amenbo's by `fills`, but two
+/// outputs of one name on one way out would leave a script's `output.json` naming either.
+///
+/// Added only where missing, v68's guard and for v53's reason; an error way out that already carries
+/// the three is left as it is. A store with no automation adds the column and writes nothing.
+fn give_each_error_way_out_its_failure_outputs(ctx: &Ctx<'_>) -> Result<()> {
+    let tx = ctx.tx;
+    if !column_names(tx, "automation_port")?.iter().any(|c| c == "fills") {
+        tx.execute_batch(
+            "ALTER TABLE automation_port ADD COLUMN fills TEXT CHECK(fills IN ('kind', 'reason', 'time'));",
+        )?;
+    }
+    let now = crate::time::Timestamp::now().to_rfc3339_z();
+    let present: i64 = tx.query_row("SELECT COALESCE(MAX(id), 0) FROM automation_port", [], |r| r.get(0))?;
+    let issued: i64 = tx
+        .query_row("SELECT seq FROM sqlite_sequence WHERE name = 'automation_port'", [], |r| r.get(0))
+        .optional()?
+        .unwrap_or(0);
+    let mut next_id = present.max(issued) + 1;
+
+    let errors: Vec<i64> = {
+        let mut stmt = tx.prepare("SELECT id FROM automation_exit WHERE name = '*' ORDER BY id")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for exit in errors {
+        let carried: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM automation_port WHERE owner_kind = 'exit' AND owner_id = ?1 AND fills IS NOT NULL",
+            [exit],
+            |r| r.get(0),
+        )?;
+        if carried > 0 {
+            continue;
+        }
+        for (_, name) in V160_FILLS {
+            tx.execute(
+                "UPDATE automation_port SET name = name || ?3 \
+                 WHERE owner_kind = 'exit' AND owner_id = ?1 AND direction = 'out' AND name = ?2",
+                rusqlite::params![exit, name, V160_RENAMED],
+            )?;
+        }
+        let mut last_key: Option<String> = tx.query_row(
+            "SELECT MAX(order_key) FROM automation_port WHERE owner_kind = 'exit' AND owner_id = ?1 AND direction = 'out'",
+            [exit],
+            |r| r.get(0),
+        )?;
+        for (fills, name) in V160_FILLS {
+            let order_key = crate::order::key_between(last_key.as_deref(), None);
+            tx.execute(
+                "INSERT INTO automation_port (id, owner_kind, owner_id, direction, name, kind, required, \
+                     order_key, place_at, ext, fills, created_at, updated_at) \
+                 VALUES (?1, 'exit', ?2, 'out', ?3, 'value', 0, ?4, NULL, NULL, ?5, ?6, ?6)",
+                rusqlite::params![next_id, exit, name, order_key, fills, now],
+            )?;
+            next_id += 1;
+            last_key = Some(order_key);
+        }
+    }
+
+    let versions: Vec<(i64, String, String)> = {
+        let mut stmt = tx.prepare("SELECT id, exits, ports FROM automation_action_version ORDER BY id")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for (version_id, exits, ports) in versions {
+        let Ok(exits) = serde_json::from_str::<Vec<serde_json::Value>>(&exits) else { continue };
+        let Ok(ports) = serde_json::from_str::<Vec<serde_json::Value>>(&ports) else { continue };
+        let Some(ports) = v160_version_ports(tx, &exits, ports, &mut next_id)? else { continue };
+        tx.execute(
+            "UPDATE automation_action_version SET ports = ?1 WHERE id = ?2",
+            rusqlite::params![serde_json::Value::Array(ports).to_string(), version_id],
+        )?;
+    }
+
+    // An id given out in a version alone is never issued again.
+    let moved = tx.execute(
+        "UPDATE sqlite_sequence SET seq = ?1 WHERE name = 'automation_port' AND seq < ?1",
+        [next_id - 1],
+    )?;
+    if moved == 0 && next_id - 1 > 0 {
+        tx.execute(
+            "INSERT INTO sqlite_sequence (name, seq) SELECT 'automation_port', ?1 \
+             WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'automation_port')",
+            [next_id - 1],
+        )?;
+    }
+    Ok(())
+}
+
+/// **One saved version's ports, with the three outputs v160 gives each of its error ways out** — `None`
+/// where it holds nothing to change. The ports come back in the order the rows are read in
+/// (`ops::automation::ActionDef::live`): the inputs as they stood, then each way out's outputs in the
+/// order of `exits`, the three last on each error way out.
+fn v160_version_ports(
+    tx: &Transaction<'_>,
+    exits: &[serde_json::Value],
+    mut ports: Vec<serde_json::Value>,
+    next_id: &mut i64,
+) -> Result<Option<Vec<serde_json::Value>>> {
+    let on = |p: &serde_json::Value, exit: i64| p["owner_kind"] == "exit" && p["owner_id"].as_i64() == Some(exit);
+    let errors: Vec<i64> =
+        exits.iter().filter(|x| x["name"] == "*").filter_map(|x| x["id"].as_i64()).collect();
+    let mut added: BTreeMap<i64, Vec<serde_json::Value>> = BTreeMap::new();
+    for &exit in &errors {
+        if ports.iter().any(|p| on(p, exit) && p.get("fills").is_some_and(|f| !f.is_null())) {
+            continue;
+        }
+        for port in ports.iter_mut().filter(|p| on(p, exit) && p["direction"] == "out") {
+            let renamed = match port["name"].as_str() {
+                Some(name) if V160_FILLS.iter().any(|(_, kept)| *kept == name) => format!("{name}{V160_RENAMED}"),
+                _ => continue,
+            };
+            port["name"] = serde_json::Value::from(renamed);
+        }
+        let mut last_key: Option<String> = ports
+            .iter()
+            .filter(|p| on(p, exit) && p["direction"] == "out")
+            .filter_map(|p| p["order_key"].as_str().map(str::to_string))
+            .max();
+        let mut three = Vec::new();
+        for (fills, name) in V160_FILLS {
+            let live: Option<(i64, String, String, String)> = tx
+                .query_row(
+                    "SELECT id, order_key, created_at, updated_at FROM automation_port \
+                     WHERE owner_kind = 'exit' AND owner_id = ?1 AND fills = ?2",
+                    rusqlite::params![exit, fills],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?;
+            let (id, order_key, created_at, updated_at) = match live {
+                Some(row) => row,
+                None => {
+                    let id = *next_id;
+                    *next_id += 1;
+                    let at = crate::time::Timestamp::now().to_rfc3339_z();
+                    (id, crate::order::key_between(last_key.as_deref(), None), at.clone(), at)
+                }
+            };
+            last_key = Some(order_key.clone());
+            three.push(serde_json::json!({
+                "id": id,
+                "owner_kind": "exit",
+                "owner_id": exit,
+                "direction": "out",
+                "name": name,
+                "kind": "value",
+                "required": false,
+                "order_key": order_key,
+                "fills": fills,
+                "created_at": created_at,
+                "updated_at": updated_at,
+            }));
+        }
+        added.insert(exit, three);
+    }
+    if added.is_empty() {
+        return Ok(None);
+    }
+    let exit_ids: Vec<i64> = exits.iter().filter_map(|x| x["id"].as_i64()).collect();
+    let mut sorted: Vec<serde_json::Value> =
+        ports.iter().filter(|p| p["owner_kind"] != "exit").cloned().collect();
+    for &exit in &exit_ids {
+        sorted.extend(ports.iter().filter(|p| on(p, exit)).cloned());
+        sorted.extend(added.remove(&exit).unwrap_or_default());
+    }
+    sorted.extend(
+        ports.iter().filter(|p| p["owner_kind"] == "exit" && !p["owner_id"].as_i64().is_some_and(|o| exit_ids.contains(&o))).cloned(),
+    );
+    Ok(Some(sorted))
+}
 
 /// v159: `automation_step_mcp`, the MCP servers a clean-room step is handed, and
 /// `automation_action_version.mcp`, the same rows as each saved version holds them. No step has a
@@ -17646,6 +17845,94 @@ mod tests {
             .unwrap();
         let on_copies = count("SELECT COUNT(*) FROM pragma_table_info('automation_run_def') WHERE name = 'mcp'");
         assert_eq!(on_copies, 0, "nothing reads a run's old copies");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// v160: every error way out, on the rows and in each saved version, is given the three outputs Amenbo
+    /// fills — the version under the rows' own ids where the way out is still there, and under new ones
+    /// past every id issued where it is gone — and a person's output under one of their names is renamed.
+    #[test]
+    fn every_error_way_out_from_before_v160_carries_what_amenbo_fills() {
+        let dir = scratch("failure-outputs");
+        let engine = store_at(&dir, 159);
+        engine
+            .conn()
+            .execute_batch(
+                "INSERT INTO project (id, name) VALUES (1, 'A');
+                 INSERT INTO automation_action (id, project_id, name) VALUES (1, 1, 'work');
+                 INSERT INTO automation_action_step (id, action_id, name) VALUES (1, 1, 'write');
+                 INSERT INTO automation_exit (id, owner_kind, owner_id, name, order_key) VALUES (1, 'step', 1, '完了', 'a');
+                 INSERT INTO automation_exit (id, owner_kind, owner_id, name, order_key) VALUES (2, 'step', 1, '*', 'b');
+                 INSERT INTO automation_exit (id, owner_kind, owner_id, name, order_key) VALUES (3, 'action', 1, '*', 'a');
+                 INSERT INTO automation_port (id, owner_kind, owner_id, direction, name, kind, order_key)
+                     VALUES (7, 'exit', 2, 'out', '理由', 'value', 'a');
+                 INSERT INTO automation_action_version
+                     (id, action_id, version, steps, exits, ports, cfgs, edges, wires, files, mcp)
+                     VALUES (1, 1, 1, '[]',
+                         '[{\"id\":3,\"name\":\"*\"},{\"id\":1,\"name\":\"完了\"},{\"id\":2,\"name\":\"*\"},{\"id\":9,\"name\":\"*\"}]',
+                         '[{\"id\":7,\"owner_kind\":\"exit\",\"owner_id\":2,\"direction\":\"out\",\"name\":\"理由\",\"order_key\":\"a\"}]',
+                         '[]', '[]', '[]', '[]', '[]');",
+            )
+            .unwrap();
+
+        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+
+        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        let conn = engine.conn();
+        let outs = |exit: i64| -> Vec<(i64, String, Option<String>, bool)> {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, name, fills, required FROM automation_port \
+                     WHERE owner_kind = 'exit' AND owner_id = ?1 ORDER BY order_key, id",
+                )
+                .unwrap();
+            let mut rows = Vec::new();
+            for row in stmt.query_map([exit], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap() {
+                rows.push(row.unwrap());
+            }
+            rows
+        };
+        let named = |rows: &[(i64, String, Option<String>, bool)]| -> Vec<(String, Option<String>)> {
+            rows.iter().map(|(_, name, fills, _)| (name.clone(), fills.clone())).collect()
+        };
+        let three = |before: &[(&str, Option<&str>)]| -> Vec<(String, Option<String>)> {
+            before
+                .iter()
+                .copied()
+                .chain([("種類", Some("kind")), ("理由", Some("reason")), ("時刻", Some("time"))])
+                .map(|(n, f)| (n.to_string(), f.map(str::to_string)))
+                .collect()
+        };
+        let on_step = outs(2);
+        assert_eq!(named(&on_step), three(&[("理由（利用者）", None)]), "the person's output is renamed, its id kept");
+        assert_eq!(on_step[0].0, 7);
+        assert!(on_step.iter().all(|(_, _, _, required)| !required), "none of them is required");
+        assert_eq!(named(&outs(3)), three(&[]), "the action's error way out too");
+        assert!(outs(1).is_empty(), "no other way out is given them");
+
+        let ports: String = conn.query_row("SELECT ports FROM automation_action_version WHERE id = 1", [], |r| r.get(0)).unwrap();
+        let ports: Vec<serde_json::Value> = serde_json::from_str(&ports).unwrap();
+        let held = |exit: i64| -> Vec<serde_json::Value> {
+            ports.iter().filter(|p| p["owner_id"].as_i64() == Some(exit)).cloned().collect()
+        };
+        let ids = |rows: &[serde_json::Value]| -> Vec<i64> { rows.iter().map(|p| p["id"].as_i64().unwrap()).collect() };
+        let owners: Vec<i64> = ports.iter().map(|p| p["owner_id"].as_i64().unwrap()).collect();
+        assert_eq!(owners, [3, 3, 3, 2, 2, 2, 2, 9, 9, 9], "in the order of the version's ways out");
+        assert_eq!(ids(&held(2)), on_step.iter().map(|r| r.0).collect::<Vec<_>>(), "the rows' own ids");
+        assert_eq!(held(2)[0]["name"], "理由（利用者）");
+        assert_eq!(ids(&held(3)), outs(3).iter().map(|r| r.0).collect::<Vec<_>>());
+        let gone = ids(&held(9));
+        let live_max: i64 = conn.query_row("SELECT MAX(id) FROM automation_port", [], |r| r.get(0)).unwrap();
+        assert!(gone.iter().all(|id| *id > live_max), "a way out that is gone is given new ids: {gone:?}");
+        let issued: i64 =
+            conn.query_row("SELECT seq FROM sqlite_sequence WHERE name = 'automation_port'", [], |r| r.get(0)).unwrap();
+        assert!(gone.iter().all(|id| *id <= issued), "and they are never issued again");
+        let on_gone = held(9);
+        let fills: Vec<&str> = on_gone.iter().map(|p| p["fills"].as_str().unwrap()).collect();
+        assert_eq!(fills, ["kind", "reason", "time"]);
+
+        let refused = conn.execute("UPDATE automation_port SET fills = 'when' WHERE id = 7", []);
+        assert!(refused.is_err(), "fills is one of the three: {refused:?}");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

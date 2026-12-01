@@ -507,9 +507,12 @@ fn action_file(name: &str, note: &str, global: bool, def: &ActionDef) -> Result<
     })
 }
 
+/// The ports a person declared, written out. The outputs Amenbo fills on an error way out are left out:
+/// every error way out is born with them, the one an import writes included (`AMB-D-1234`).
 fn ports(ports: &[AutomationPort]) -> Vec<PortFile> {
     ports
         .iter()
+        .filter(|p| p.fills.is_none())
         .map(|p| PortFile {
             name: p.name.clone(),
             kind: p.kind,

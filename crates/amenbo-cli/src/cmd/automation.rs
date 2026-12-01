@@ -2487,12 +2487,14 @@ fn write_body(flags: &Flags, what: &str, body: &str) {
 }
 
 /// One port on one line: the name it is handed under, what it carries, whether it may be missing, and
-/// the id `port-update` and `port-rm` take.
+/// the id `port-update` and `port-rm` take. An output Amenbo fills on an error way out says so, and what
+/// it fills — no `port-update` or `port-rm` takes it.
 fn one_port(port: &amenbo_core::model::AutomationPort) -> String {
     let required = if port.required { "required" } else { "optional" };
     let place_at = port.place_at.as_deref().map(|p| format!("  → {p}")).unwrap_or_default();
     let ext = port.ext.as_deref().map(|e| format!("  {e}")).unwrap_or_default();
-    format!("{}  {}  {required}{place_at}{ext}  [{}]", port.name, port.kind.as_str(), port.id)
+    let fills = port.fills.map(|f| format!("  filled by Amenbo ({})", f.as_str())).unwrap_or_default();
+    format!("{}  {}  {required}{place_at}{ext}{fills}  [{}]", port.name, port.kind.as_str(), port.id)
 }
 
 /// A file a step is handed to read on one line: what the prompt reads it by, where it is, whether the

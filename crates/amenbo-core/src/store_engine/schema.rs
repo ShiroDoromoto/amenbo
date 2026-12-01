@@ -1440,6 +1440,9 @@ datasets! {
         // where the step wrote it and is named `.md`.
         place_at: col(OPT),
         ext: col(OPT),
+        // What Amenbo fills the output with when the step fell over (`AMB-D-1234`): the three outputs
+        // every error way out carries, and only those. NULL on every port a person declared.
+        fills: enum_opt("kind", "reason", "time"),
     }
 
     // **A file a step is handed to read**, one file to a row: its name, and where it is, relative to

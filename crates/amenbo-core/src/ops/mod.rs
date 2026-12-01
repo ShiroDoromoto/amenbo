@@ -46,6 +46,7 @@ pub mod automation_builtin_wait;
 pub mod automation_clean_room;
 pub mod automation_clean_room_view;
 pub mod automation_export;
+pub mod automation_failure;
 pub mod automation_import;
 pub mod automation_rehearse;
 pub mod automation_report;

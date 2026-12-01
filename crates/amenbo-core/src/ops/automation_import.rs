@@ -293,6 +293,11 @@ fn exits(tx: &WriteTx<'_>, owner: AutomationOwner, owner_id: i64, exits: &[ExitF
         };
         for port in &exit.outputs {
             let out = AutomationPortDirection::Out;
+            // An output Amenbo fills on the error way out is there already, born with it (`AMB-D-1234`).
+            let born = read::automation_port_by_name(tx.conn(), AutomationPortOwner::Exit, row.id, out, &port.name)?;
+            if born.is_some_and(|p| p.fills.is_some()) {
+                continue;
+            }
             let added =
                 automation::port_add(tx, AutomationPortOwner::Exit, row.id, out, &port.name, port.kind, port.required)?;
             if port.place_at.is_some() || port.ext.is_some() {

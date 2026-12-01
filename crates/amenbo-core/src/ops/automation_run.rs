@@ -72,7 +72,7 @@ use crate::model::{
     AutomationRole,
     AutomationPort, AutomationPortDirection,
     AutomationPortKind, AutomationPortOwner, AutomationRun, AutomationRunDef, AutomationRunStatus,
-    AutomationRunStep, AutomationRunStepStatus, AutomationStep, AutomationStoppedReason, AutomationEdge,
+    AutomationRunStep, AutomationRunStepStatus, AutomationStep, AutomationStoppedReason, AutomationEdge, AutomationWire,
     Priority, RoleStart, RunDefCfg, RunDefExit, RunDefIn, RunDefKey, RunDefFile, RunDefLine, RunDefMcp, RunDefPort, RunDefSource, StepScript,
     ACTION_BOUNDARY,
     DEFAULT_EXPECTED_MINUTES, ERROR_EXIT, MAX_TRIGGER_DATA_BYTES, TakeOrder,
@@ -5285,7 +5285,15 @@ fn step_def(
 /// One port as a step's run definition holds it — with where a file output's file is put back and the
 /// extension it is named with, as the version says.
 fn run_def_port(p: AutomationPort) -> RunDefPort {
-    RunDefPort { id: p.id, name: p.name, kind: p.kind, required: p.required, place_at: p.place_at, ext: p.ext }
+    RunDefPort {
+        id: p.id,
+        name: p.name,
+        kind: p.kind,
+        required: p.required,
+        place_at: p.place_at,
+        ext: p.ext,
+        fills: p.fills,
+    }
 }
 
 /// **The definition a run reads, assembled from the saved version it points at** (`AMB-D-1219`) — every
@@ -5558,6 +5566,9 @@ fn kept(
 /// into the boundary from a step's way out, and they count only where that way out returns to the very
 /// way out of the action the automation's wire leaves by ([`returns_to`]) — the wire into the boundary
 /// does not name one, and the line from the step's way out is what says which.
+///
+/// **An output Amenbo fills on the action's error way out needs no wire inside** ([`filled_through`]):
+/// it is filled from the same output of each step whose error way out returns to it.
 fn wired_into(
     pic: &Picture,
     placement: &AutomationPlacement,
@@ -5595,6 +5606,40 @@ fn wired_into(
                         port_id: inner.from_port_id,
                     });
                 }
+            }
+            for source in filled_through(far, outer) {
+                if !out.contains(&source) {
+                    out.push(source);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// **Where an output Amenbo fills on an action's error way out comes from** (`AMB-D-1234`): the output
+/// that fills the same thing on the error way out of each step inside, where the line from that way out
+/// returns to the action's error way out ([`returns_to`]). Nobody draws that wire: the step that fell
+/// over is the one the failure is about, whichever step it was, and a person cannot reach inside a
+/// built-in to draw one. Empty for any other output.
+fn filled_through(far: &ActionDef, outer: &AutomationWire) -> Vec<RunDefSource> {
+    let Some(fills) = far.ports.iter().find(|p| p.id == outer.from_port_id).and_then(|p| p.fills) else {
+        return Vec::new();
+    };
+    let Some(leaves_by) = outer.from_exit_id else { return Vec::new() };
+    let mut out = Vec::new();
+    for step in &far.steps {
+        for exit in far.exits_of(AutomationOwner::Step, step.id) {
+            if exit.name != ERROR_EXIT || returns_to(far, step.id, exit.id) != Some(leaves_by) {
+                continue;
+            }
+            if let Some(port) = far.outs_of(exit.id).into_iter().find(|p| p.fills == Some(fills)) {
+                out.push(RunDefSource {
+                    placement_id: outer.from_id,
+                    step_id: step.id,
+                    exit_id: Some(exit.id),
+                    port_id: port.id,
+                });
             }
         }
     }

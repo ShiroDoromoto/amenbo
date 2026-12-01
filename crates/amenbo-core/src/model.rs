@@ -2586,8 +2586,63 @@ pub struct AutomationPort {
     /// `place_at` is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ext: Option<String>,
+    /// **What Amenbo fills this output with when the step fell over** (`AMB-D-1234`) — set on the three
+    /// outputs every error way out carries ([`AutomationPortFill`]), and `None` on every port a person
+    /// declared. A person neither renames nor deletes one of these, and no step writes it. Left out of
+    /// the JSON when `None`, as `place_at` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fills: Option<AutomationPortFill>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+}
+
+/// **One of the three outputs Amenbo fills on an error way out** (`AMB-D-1234`): the kind of failure,
+/// why, and the time the step can be tried again from. Every error way out carries all three, none of
+/// them required, under the names [`Self::name`] gives — names no person's output on that way out may
+/// take. Which row is which is read off this, never off the name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutomationPortFill {
+    /// One word of [`crate::ops::automation_failure::FailureKind`].
+    Kind,
+    /// What went wrong, as the step's report says it.
+    Reason,
+    /// When the step can be tried again, as RFC 3339 in UTC — what the built-in "wait" reads as the time
+    /// to wait until. Empty where the failure says no such time.
+    Time,
+}
+
+impl AutomationPortFill {
+    /// The three, in the order an error way out lists them.
+    pub const ALL: [AutomationPortFill; 3] =
+        [AutomationPortFill::Kind, AutomationPortFill::Reason, AutomationPortFill::Time];
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            AutomationPortFill::Kind => "kind",
+            AutomationPortFill::Reason => "reason",
+            AutomationPortFill::Time => "time",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<AutomationPortFill> {
+        match s {
+            "kind" => Some(AutomationPortFill::Kind),
+            "reason" => Some(AutomationPortFill::Reason),
+            "time" => Some(AutomationPortFill::Time),
+            _ => None,
+        }
+    }
+
+    /// **The name the output is declared under** — one fixed word, whatever language the app is shown in,
+    /// as [`DONE_EXIT`] is.
+    pub fn name(&self) -> &'static str {
+        match self {
+            AutomationPortFill::Kind => "種類",
+            AutomationPortFill::Reason => "理由",
+            AutomationPortFill::Time => "時刻",
+        }
+    }
 }
 
 /// **A file a step is handed to read** — one file, named one by one: no glob and no folder. `path` is
@@ -3350,6 +3405,10 @@ pub struct RunDefPort {
     /// The extension a file output's file is named with ([`AutomationPort::ext`]), as the step wrote it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ext: Option<String>,
+    /// What Amenbo fills this output with when the step fell over ([`AutomationPort::fills`]). `None` on
+    /// every port a person declared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fills: Option<AutomationPortFill>,
 }
 
 /// One file the step is handed to read, as [`AutomationRunDef::files`] holds it

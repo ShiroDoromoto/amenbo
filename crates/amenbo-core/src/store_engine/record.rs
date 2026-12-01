@@ -826,6 +826,7 @@ pub fn automation_port(p: &AutomationPort) -> Record {
                 ("order_key", tv(&p.order_key)),
                 ("place_at", ov(&p.place_at)),
                 ("ext", ov(&p.ext)),
+                ("fills", p.fills.map(|f| tv(f.as_str())).unwrap_or(Value::Null)),
             ],
             &p.created_at,
             &p.updated_at,

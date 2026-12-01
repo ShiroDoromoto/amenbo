@@ -48,6 +48,7 @@ use crate::model::{
 use crate::ops::automation::{self, EdgeTarget, NewStep};
 use crate::ops::automation_builtin_close::CLOSE_TASK;
 use crate::ops::automation_builtin_cut::CUT_WORKTREE;
+use crate::ops::automation_failure::{Failure, FailureKind};
 use crate::ops::automation_builtin_defer::DEFER_TASK;
 use crate::ops::automation_builtin_fetch::FETCH;
 use crate::ops::automation_builtin_fold::FOLD_WORKTREE;
@@ -867,6 +868,10 @@ pub(crate) fn carry_out(
     let Some(exit_id) = leaves_by(&exit) else {
         return fell_over(tx, run_step, exits, &say("undeclaredExit"));
     };
+    // A built-in that fell over hands on how (`AMB-D-1234`): what went wrong is the report it leaves with.
+    if exit == ERROR_EXIT {
+        automation_report::failed(tx, run_step, exits, &Failure::new(FailureKind::Other, report.as_str()))?;
+    }
     match automation_report::done(tx, run_step.id, Some(exit_id), &report) {
         Ok(next) => Ok(next),
         // What the code named would not finish the step — a required output it did not put down, or a
@@ -1016,7 +1021,8 @@ fn waited(language: &str, version: i64, until: Until) -> String {
     }
 }
 
-/// Leave by the error way out, saying why.
+/// Leave by the error way out, saying why — and handing that on as how the built-in fell over
+/// (`AMB-D-1234`).
 fn fell_over(
     tx: &WriteTx<'_>,
     run_step: &AutomationRunStep,
@@ -1027,6 +1033,7 @@ fn fell_over(
         .iter()
         .find(|e| e.name == ERROR_EXIT)
         .ok_or_else(|| Error::invalid("the step carries no error way out"))?;
+    automation_report::failed(tx, run_step, exits, &Failure::new(FailureKind::Other, why))?;
     automation_report::done(tx, run_step.id, Some(error.id), why)
 }
 

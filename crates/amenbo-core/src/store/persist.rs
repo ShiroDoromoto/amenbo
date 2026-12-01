@@ -1207,6 +1207,20 @@ impl Store {
         })
     }
 
+    /// **Make a library action of a built-in under a name of its own** (one operation = one transaction)
+    /// — the split by its input, one of which is made per list of values in a project's library
+    /// ([`crate::ops::automation_builtin::named_action`]). It comes back saved as its version 1.
+    pub fn automation_builtin_action_add(
+        &mut self,
+        project_id: i64,
+        key: &str,
+        name: &str,
+    ) -> Result<crate::model::AutomationAction> {
+        self.write_one(&[WriteTarget::NewIn(Some(project_id))], |tx| {
+            crate::ops::automation_builtin::named_action(tx, key, project_id, name)
+        })
+    }
+
     /// **Write a whole action from one prompt** (one operation = one transaction): the action, the one
     /// step carrying that prompt, and the ways out and inputs they are declared with
     /// ([`crate::ops::automation::action_from_prompt`]). Half of it would be an action nothing can

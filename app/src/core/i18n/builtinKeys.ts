@@ -21,6 +21,7 @@ const SECTIONS: Record<string, string> = {
   defer_task: "deferTask",
   fetch: "fetch",
   split_by_dim: "splitByDim",
+  split_by_value: "splitByValue",
   wait: "wait",
 };
 

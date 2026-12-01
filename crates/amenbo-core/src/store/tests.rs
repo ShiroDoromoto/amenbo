@@ -1759,7 +1759,7 @@ fn an_import_leaves_nothing_when_refused_and_the_device_library_is_a_humans() {
         notes: String::new(),
         entry: None,
         placements: vec![
-            placement(StandsOn::Builtin(BuiltinFile { key: "take_task".into(), version: 1, dimension: None })),
+            placement(StandsOn::Builtin(BuiltinFile { key: "take_task".into(), version: 1, dimension: None, name: None, exits: Vec::new() })),
             placement(StandsOn::Action(0)),
         ],
         edges: vec![],

@@ -15,7 +15,10 @@
 //! **A built-in is not read in.** The file names its key and the version it was placed at, and the
 //! placement stands on this build's version of it (`AMB-D-1000`): a file written by an older build is
 //! brought up to this one, and one written by a newer build is refused. The built-in that splits by an
-//! axis takes the axis of the same name in the project imported into (`AMB-D-973`). A line or an answer
+//! axis takes the axis of the same name in the project imported into (`AMB-D-973`). The one that splits
+//! by its input comes in as a new action of the project's, under the name and with the ways out the
+//! file gives, and saved — nothing is matched against an action already there, as for any
+//! action a person wrote (`AMB-D-1234`). A line or an answer
 //! on a built-in naming a way out, a port or a setting this build's version does not declare is left
 //! out, for the person to draw again.
 //!
@@ -36,7 +39,7 @@ use crate::model::{
 };
 use crate::ops::automation::{self, ActionDef, EdgeTarget, NewAutomation, NewRole, NewScript, NewStep};
 use crate::ops::automation_builtin;
-use crate::ops::automation_builtin_split::SPLIT_BY_DIM;
+use crate::ops::automation_builtin_split::{SPLIT_BY_DIM, SPLIT_BY_VALUE};
 use crate::ops::automation_builtin_take::TAKE_TASK;
 use crate::ops::automation_export::{
     ActionFile, AutomationFile, BuiltinFile, EdgeFile, ExitFile, PortFile, StandsOn, FORMAT,
@@ -334,6 +337,9 @@ fn builtin_action(tx: &WriteTx<'_>, project_id: i64, file: &BuiltinFile) -> Resu
             file.key, file.version, here.version
         )));
     }
+    if file.key == SPLIT_BY_VALUE.key {
+        return value_action(tx, project_id, file);
+    }
     if file.key != SPLIT_BY_DIM.key {
         return automation_builtin::action(tx, &file.key);
     }
@@ -347,6 +353,21 @@ fn builtin_action(tx: &WriteTx<'_>, project_id: i64, file: &BuiltinFile) -> Resu
         ))
     })?;
     automation_builtin::action_on(tx, &file.key, Some(axis))
+}
+
+/// **A new action of the built-in that splits by its input**, in the project imported into: the name the
+/// file gives, a way out for each value it lists, saved so a placement stands on what it lists.
+fn value_action(tx: &WriteTx<'_>, project_id: i64, file: &BuiltinFile) -> Result<AutomationAction> {
+    let name = file.name.as_deref().ok_or_else(|| {
+        Error::invalid(format!("the built-in '{}' in the file names no action to make", file.key))
+    })?;
+    let action = automation_builtin::named_action(tx, &file.key, project_id, name)?;
+    for value in &file.exits {
+        automation::exit_add(tx, AutomationOwner::Action, action.id, Some(value.as_str()))?;
+    }
+    automation::action_save(tx, action.id)?;
+    read::automation_action(tx.conn(), action.id)?
+        .ok_or_else(|| Error::not_found(format!("action '{}' not found", action.id)))
 }
 
 /// The project's axis of this name.
@@ -716,6 +737,69 @@ mod tests {
 
             let rewritten = serde_json::to_value(older(0, None)).expect("json");
             assert!(rewritten.get("entry").is_none(), "the entry is read, never written: {rewritten}");
+        });
+    }
+
+    /// **The split by its input goes out with its name and its values, and comes in as a new action of
+    /// the project imported into**, saved with those values as its ways out, with the lines hung on them
+    /// drawn again (`AMB-D-1234`).
+    #[test]
+    fn the_split_by_input_goes_out_with_its_values_and_comes_in_as_a_new_action() {
+        use crate::ops::automation_builtin_split::{SPLIT_BY_VALUE, UNMATCHED};
+        with_tx(|tx| {
+            let from = mk_project(tx, "amenbo");
+            let automation = automation::add(
+                tx,
+                from,
+                NewAutomation { name: "判定".into(), notes: String::new(), failures_to: Some(crate::model::FailuresTo::Human) },
+            )
+            .expect("automation");
+            let take = automation_builtin::action(tx, TAKE_TASK.key).expect("take_task");
+            let entry = automation::placement_add(tx, automation.id, take.id).expect("place the take");
+            let split = automation_builtin::named_action(tx, SPLIT_BY_VALUE.key, from, "判定で分岐する").expect("make");
+            for value in ["合格", "要修正"] {
+                automation::exit_add(tx, AutomationOwner::Action, split.id, Some(value)).expect("a value");
+            }
+            automation::action_save(tx, split.id).expect("save the values");
+            let placed = automation::placement_add(tx, automation.id, split.id).expect("place the split");
+            let on = AutomationPictureOwner::Automation;
+            automation::edge_add(tx, on, entry.id, Some(TAKE_TASK.exits[0].name), EdgeTarget::Go(placed.id), None)
+                .expect("take, then split");
+            automation::edge_add(tx, on, placed.id, Some("要修正"), EdgeTarget::Halt, None).expect("a value's line");
+            automation::edge_add(tx, on, placed.id, Some(UNMATCHED), EdgeTarget::Done, None).expect("the other's");
+            automation::version_add(tx, automation.id).expect("save the automation");
+
+            let file = export(tx.conn(), automation.id).expect("export");
+            let StandsOn::Builtin(written) = &file.placements[1].stands_on else {
+                panic!("the split is a built-in");
+            };
+            assert_eq!(written.key, SPLIT_BY_VALUE.key);
+            assert_eq!(written.name.as_deref(), Some("判定で分岐する"));
+            assert_eq!(written.exits, ["合格", "要修正"], "the values, without the ways out Amenbo puts on it");
+            let take_written = serde_json::to_value(&file.placements[0].stands_on).expect("json");
+            assert!(take_written["builtin"].get("exits").is_none(), "no values on any other built-in: {take_written}");
+
+            let into = mk_project(tx, "other");
+            let imported = import(tx, into, &file).expect("import");
+            let placements = read::automation_placements_of(tx.conn(), imported.id).expect("placements");
+            let came = read::automation_action(tx.conn(), placements[1].action_id).expect("read").expect("the action");
+            assert_ne!(came.id, split.id, "a new action, not the one written out");
+            assert_eq!((came.builtin.as_deref(), came.project_id, came.name.as_str()), (Some(SPLIT_BY_VALUE.key), Some(into), "判定で分岐する"));
+            let ways: Vec<String> = read::automation_exits_of(tx.conn(), AutomationOwner::Action, came.id)
+                .expect("exits")
+                .into_iter()
+                .map(|e| e.name)
+                .filter(|n| n != crate::model::ERROR_EXIT)
+                .collect();
+            assert_eq!(ways, ["合格", "要修正", UNMATCHED]);
+            assert!(!automation::action_unsaved(tx.conn(), came.id).expect("read"), "saved");
+            let latest = read::automation_action_version_latest(tx.conn(), came.id).expect("read").map(|v| v.version);
+            assert_eq!(placements[1].version, latest, "the placement stands on what the file lists");
+
+            automation::version_add(tx, imported.id).expect("save it");
+            let back = export(tx.conn(), imported.id).expect("export it again");
+            assert_eq!(serde_json::to_value(&back.placements).expect("json"), serde_json::to_value(&file.placements).expect("json"));
+            assert_eq!(serde_json::to_value(&back.edges).expect("json"), serde_json::to_value(&file.edges).expect("json"));
         });
     }
 }

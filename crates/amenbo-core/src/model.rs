@@ -1903,7 +1903,8 @@ pub struct AutomationAction {
     pub entry_step_id: Option<i64>,
     /// **The built-in this action stands for**, by its key, or `None` for one a person wrote
     /// (`AMB-D-964`). Its rows are written from Amenbo's own definition and are not edited
-    /// ([`crate::ops::automation_builtin`]).
+    /// ([`crate::ops::automation_builtin`]) — but the ways out of the split by its input, which are the
+    /// values a person writes on it and saves as versions (`AMB-D-1234`).
     #[serde(default)]
     pub builtin: Option<String>,
     /// **The axis it splits by**, for the built-in whose ways out are an axis's values (`AMB-D-972`),

@@ -17,7 +17,8 @@
 //! as the rows any step has — from the definition, the first time its action is asked for ([`action`])
 //! — and carries its key so that nothing edits them afterwards
 //! ([`super::automation`]'s `rewritable`). The library's built-in action is written once per store
-//! and found again by its key.
+//! and found again by its key — but the split by its input, one of which a person makes per list of
+//! values and names ([`named_action`], `AMB-D-1234`).
 //!
 //! **Nobody is chosen to carry one out.** A built-in step names no agent, so the launch check asks no
 //! agent of it (`AMB-D-960`) and a placement refuses one for it.
@@ -52,7 +53,7 @@ use crate::ops::automation_builtin_fetch::FETCH;
 use crate::ops::automation_builtin_fold::FOLD_WORKTREE;
 use crate::ops::automation_builtin_hand_back::HAND_BACK_TASK;
 use crate::ops::automation_builtin_make::MAKE_TASK;
-use crate::ops::automation_builtin_split::SPLIT_BY_DIM;
+use crate::ops::automation_builtin_split::{SPLIT_BY_DIM, SPLIT_BY_VALUE};
 use crate::ops::automation_builtin_take::TAKE_TASK;
 use crate::ops::automation_builtin_wait::WAIT;
 use crate::ops::automation_report::{self, Next, Produced};
@@ -127,7 +128,9 @@ pub enum Work {
     Outside(fn(&Outside<'_>) -> Result<Worked>),
     /// Inside that transaction too, but **leaving by a way out the data names** rather than one the code
     /// holds ([`Named`]) — the ways out of the built-in that splits by an axis are that axis's values
-    /// (`AMB-D-972`), written onto its action from the axis rather than from [`Builtin::exits`].
+    /// (`AMB-D-972`), written onto its action from the axis rather than from [`Builtin::exits`], and
+    /// those of the one that splits by its input are the values a person wrote on its action
+    /// (`AMB-D-1234`).
     Named(fn(&Carry<'_, '_>) -> Result<Named>),
     /// **Nothing carried out: its step is held open** for as long as the answers where it was placed
     /// say ([`hold`]), and ended by the watch once that time has passed ([`time_up`]) — the built-in that
@@ -522,6 +525,7 @@ const BUILTINS: &[Builtin] = &[
     DEFER_TASK,
     FETCH,
     SPLIT_BY_DIM,
+    SPLIT_BY_VALUE,
     WAIT,
 ];
 #[cfg(test)]
@@ -535,6 +539,7 @@ const BUILTINS: &[Builtin] = &[
     DEFER_TASK,
     FETCH,
     SPLIT_BY_DIM,
+    SPLIT_BY_VALUE,
     WAIT,
     tests::STAMP,
     tests::FALLS,
@@ -625,6 +630,13 @@ pub fn action(tx: &WriteTx<'_>, key: &str) -> Result<AutomationAction> {
             "the built-in '{key}' splits by an axis, and there is one of it per axis — name the axis"
         )));
     }
+    if builtin.key == SPLIT_BY_VALUE.key {
+        return Err(Error::invalid(format!(
+            "the built-in '{key}' leaves by ways out a person writes, so there is one of it per list of \
+             values in a project's library — make one with `automation action-add --builtin {key}`, give it \
+             its ways out, save it and place that action"
+        )));
+    }
     if let Some(written) = read::automation_action_builtin(tx.conn(), key, builtin.version)? {
         return Ok(written);
     }
@@ -643,6 +655,28 @@ pub fn action_on(tx: &WriteTx<'_>, key: &str, axis: Option<i64>) -> Result<Autom
         ))),
         (_, None) => action(tx, key),
     }
+}
+
+/// **Whether an action's record is its one version** (`AMB-D-1000`) — a built-in, whose `action_id` names
+/// the version of it a placement stands on. Not the split by its input: a person writes its ways out and
+/// saves them as versions, as on an action they wrote (`AMB-D-1234`).
+pub fn record_is_version(action: &AutomationAction) -> bool {
+    action.builtin.as_deref().is_some_and(|key| key != SPLIT_BY_VALUE.key)
+}
+
+/// **A library action of a built-in, in `project_id`'s library and called `name`** — for the built-in
+/// there is one of per list of values a person writes ([`SPLIT_BY_VALUE`],
+/// [`crate::ops::automation_builtin_split::value_action`]). Any other is refused: it has one action Amenbo
+/// writes, found by its key where it is placed.
+pub fn named_action(tx: &WriteTx<'_>, key: &str, project_id: i64, name: &str) -> Result<AutomationAction> {
+    let builtin = known(key)?;
+    if builtin.key != SPLIT_BY_VALUE.key {
+        return Err(Error::invalid(format!(
+            "the built-in '{key}' is not made in a library by name — place it with `automation place-add \
+             --builtin {key}`"
+        )));
+    }
+    crate::ops::automation_builtin_split::value_action(tx, project_id, name)
 }
 
 /// **Write a built-in's library action** from its definition — in the device's library, or in the

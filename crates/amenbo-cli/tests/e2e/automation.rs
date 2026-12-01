@@ -1168,6 +1168,41 @@ fn split_by_dim_is_placed_on_the_axis_given_and_leaves_by_its_values() {
     cli.json(&["automation", "edge-add", "--from", &format!("{split}:分類なし"), "--halt", "--json"]);
 }
 
+/// **`split_by_value` is made in the project's library under a name** (`AMB-D-1234`): born with the way
+/// out for a value that matches none, and saved, its values are added as ways out and saved, and it is
+/// placed like any action — a line hangs off each value by its name. It is not placed by its key, and the
+/// way out for a value that matches none is not a value's name.
+#[test]
+fn split_by_value_is_made_by_name_and_its_values_are_its_ways_out() {
+    let cli = Cli::new();
+    let p = cli.a_project();
+    let made = cli.json(&["automation", "action-add", "--project", &p, "--builtin", "split_by_value", "--name", "判定で分岐する", "--json"]);
+    assert_eq!(made["automation_action"]["builtin"].as_str(), Some("split_by_value"), "{made}");
+    assert_eq!(made["automation_action"]["name"].as_str(), Some("判定で分岐する"), "{made}");
+    let action = id_of(&made, "automation_action");
+    for value in ["合格", "要修正"] {
+        cli.json(&["automation", "exit-add", "--action", &action, "--name", value, "--json"]);
+    }
+    let (refused, code) = cli.run_err(&["automation", "exit-add", "--action", &action, "--name", "当てはまらない", "--json"]);
+    assert_ne!(code, 0, "{refused}");
+    let saved = cli.json(&["automation", "action-save", &action, "--json"]);
+    assert_eq!(saved["automation_action_version"]["version"], serde_json::json!(2), "{saved}");
+
+    let a = id_of(&cli.json(&["automation", "add", "--project", &p, "--name", "A", "--failures-to", "human", "--json"]), "automation");
+    a_start(&cli, &a, "take_task");
+    let (refused, code) = cli.run_err(&["automation", "place-add", &a, "--builtin", "split_by_value", "--json"]);
+    assert_ne!(code, 0, "{refused}");
+    assert!(refused.contains("action-add --builtin split_by_value"), "{refused}");
+    let split = id_of(&cli.json(&["automation", "place-add", &a, "--action", &action, "--json"]), "automation_placement");
+    cli.json(&["automation", "edge-add", "--from", &format!("{split}:合格"), "--done", "--json"]);
+    cli.json(&["automation", "edge-add", "--from", &format!("{split}:要修正"), "--halt", "--json"]);
+    cli.json(&["automation", "edge-add", "--from", &format!("{split}:当てはまらない"), "--halt", "--json"]);
+
+    let (refused, code) =
+        cli.run_err(&["automation", "action-add", "--global", "--builtin", "split_by_value", "--name", "x", "--json"]);
+    assert_ne!(code, 0, "the device's library takes none: {refused}");
+}
+
 /// An id naming nothing is a refusal, not an empty account — the same road `run show` takes.
 #[test]
 fn a_definition_that_does_not_exist_is_said_to_be_missing() {

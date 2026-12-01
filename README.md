@@ -385,7 +385,7 @@ amenbo decision list --filter "status:decided superseded:no" --with-body --limit
 # A way out of split_by_dim with no line drawn from it refuses no save and no launch: a task with that
 # value stops the run there, so leave such tasks to the filter of the take_task.
 amenbo automation add --name "Work the queue"          # the picture itself; what every step is told first is Amenbo's own
-amenbo automation builtin-list                         # take_task, make_task, fetch, split_by_dim, cut_worktree, fold_worktree, close_task, hand_back_task, defer_task, wait — with the names of what each reads, hands on and leaves by
+amenbo automation builtin-list                         # take_task, make_task, fetch, split_by_dim, split_by_value, cut_worktree, fold_worktree, close_task, hand_back_task, defer_task, wait — with the names of what each reads, hands on and leaves by
 amenbo automation place-add 3 --builtin take_task      # 31: where a run starts, first placed; reserves the first task its filter finds
 amenbo automation cfg-set 31 --name "<filter>" --assignee me-ai --dim "Area=Core" # which tasks it takes (unanswered: the ones handed to the AI)
 amenbo automation place-add 3 --builtin cut_worktree   # 32: the task's worktree, from the newest of the remote's default branch

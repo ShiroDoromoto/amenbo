@@ -506,6 +506,7 @@ pub fn run() {
       automation::automation_action_page,
       automation::automation_action_page_everywhere,
       automation::automation_action_add,
+      automation::automation_value_split_add,
       automation::automation_action_edit,
       automation::automation_action_set_scope,
       automation::automation_action_remove,

@@ -21,8 +21,10 @@ use crate::error::{Error, Result};
 use crate::model::{
     AutomationCfgKind, AutomationEnds, AutomationExit, AutomationOwner, AutomationPort,
     AutomationPortDirection, AutomationPortKind, AutomationPortOwner, StepScript, ACTION_BOUNDARY,
+    ERROR_EXIT,
 };
 use crate::ops::automation::{ActionDef, Picture};
+use crate::ops::automation_builtin_split::{SPLIT_BY_VALUE, UNMATCHED};
 use crate::store_engine::read;
 
 /// What the file says it is, and which shape of it — the number moves when the shape does.
@@ -111,6 +113,15 @@ pub struct BuiltinFile {
     /// every other one, and on one whose axis has been deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dimension: Option<String>,
+    /// **The action's name, for the built-in whose ways out a person writes** — the split by its input,
+    /// one action of which is made per list of values (`AMB-D-1234`). `None` on every other one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// **The values it splits by, as its ways out**, in their order, for the same built-in — neither the
+    /// error way out nor the one for a value that matches none, which Amenbo puts on it itself. Empty on
+    /// every other one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exits: Vec<String>,
 }
 
 /// The answer written for one setting where it is placed, as JSON.
@@ -307,6 +318,16 @@ pub fn export(conn: &Connection, automation_id: i64) -> Result<AutomationFile> {
                 dimension: match action.builtin_dimension_id {
                     Some(id) => read::dimension(conn, id)?.map(|d| d.name),
                     None => None,
+                },
+                name: (key == SPLIT_BY_VALUE.key).then(|| action.name.clone()),
+                exits: match key == SPLIT_BY_VALUE.key {
+                    true => def
+                        .action_exits()
+                        .into_iter()
+                        .map(|e| e.name)
+                        .filter(|n| n != ERROR_EXIT && n != UNMATCHED)
+                        .collect(),
+                    false => Vec::new(),
                 },
             }),
             (None, None) => {

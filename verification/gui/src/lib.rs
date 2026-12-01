@@ -7255,6 +7255,14 @@ const BUILTIN_WORDS: &[BuiltinWords] = &[
         words: &[("分類なし", "the way out for a task with no value on that axis")],
     },
     BuiltinWords {
+        key: "split_by_value",
+        called: "the built-in that splits by its input (it leaves by the way out named as the value it is handed)",
+        words: &[
+            ("値", "the input for the value it chooses its way out by"),
+            ("当てはまらない", "the way out for a value no way out is named as, or an empty one"),
+        ],
+    },
+    BuiltinWords {
         key: "wait",
         called: "the built-in that waits (it holds the run for the hours, minutes and seconds set on it)",
         words: &[

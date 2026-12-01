@@ -2867,7 +2867,7 @@ fn open_one(
             if let RoomStart::Started(_, terminal) = &started {
                 session = Some(terminal.session.clone());
             }
-            let line = clean_room_line(&ready.run_def);
+            let line = clean_room_line(&ready.run_def, std::path::Path::new(&ready.run_step.room));
             let (run, builtin) = builtin_of_step(store, run_id, run_step_id)?;
             let builtin = on_the_line(builtin, line.clone());
             let left = LeftIn {
@@ -3394,11 +3394,12 @@ fn run_script(
 }
 
 /// **The program a clean-room step's agent is started as, and the line after it**
-/// ([`amenbo_core::ops::automation_clean_room::line`]) — `None` where its provider has no clean-room
-/// line, which the launch check refuses before a run starts.
-fn clean_room_line(def: &amenbo_core::model::AutomationRunDef) -> Option<(String, Vec<String>)> {
+/// ([`amenbo_core::ops::automation_clean_room::line`]), with the MCP servers the step is handed in the
+/// file beside its room at `room` — `None` where its provider has no clean-room line, which the launch
+/// check refuses before a run starts, or no way to take those servers.
+fn clean_room_line(def: &amenbo_core::model::AutomationRunDef, room: &std::path::Path) -> Option<(String, Vec<String>)> {
     let launch = amenbo_core::harness::find_launch(&def.agent)?;
-    amenbo_core::ops::automation_clean_room::line(launch, def.model.as_deref(), def.interactive)
+    amenbo_core::ops::automation_clean_room::line(launch, def.model.as_deref(), def.interactive, &def.read_mcp(), room)
 }
 
 /// A clean-room step's card, naming the program its agent is started as and the line after it where
@@ -3452,14 +3453,22 @@ fn start_clean_room(
 ) -> RoomStart {
     use amenbo_core::ops::automation_clean_room as clean_room;
     let Some(room) = ready.room.as_ref() else { return RoomStart::NotStarted("it has no room".to_string()) };
-    let Some((program, args)) = clean_room_line(&ready.run_def) else {
-        return RoomStart::NotStarted(format!("'{}' cannot be run in a clean room", ready.run_def.agent));
-    };
     // The room is made where the step was given it as it was opened, and goes when the step is closed
     // (`amenbo_core::tmpdir::make_room`, `AMB-T-18001`).
     let dir = std::path::PathBuf::from(&ready.run_step.room);
+    let Some((program, args)) = clean_room_line(&ready.run_def, &dir) else {
+        return RoomStart::NotStarted(format!(
+            "'{}' cannot be run in a clean room, or cannot take the MCP servers it is handed there",
+            ready.run_def.agent
+        ));
+    };
     if let Err(e) = amenbo_core::tmpdir::make_room(&dir) {
         return RoomStart::NotStarted(format!("its room could not be made: {e}"));
+    }
+    // The MCP servers it is handed go in a file beside the room and not in it, which goes with the
+    // room (`AMB-D-1225`).
+    if let Err(e) = clean_room::write_mcp_config(&ready.run_def.read_mcp(), &dir) {
+        return RoomStart::NotStarted(format!("the file of its MCP servers could not be written: {e}"));
     }
     let placing = match room.place(&dir, folder.map(std::path::Path::new), &store.blobs()) {
         Ok(placing) => placing,

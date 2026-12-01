@@ -46,12 +46,41 @@ const DRAIN_AFTER_END: Duration = Duration::from_secs(5);
 
 /// **What a clean-room step's agent is started as**: the provider's program, resolved against the
 /// user's `PATH`, and the arguments that follow it ([`crate::harness::clean_room_line`]) — on a step
-/// that may wait for a person (`interactive`), the ones that keep its standard input open after them.
-/// `None` where the provider has no clean-room line — which the launch check refuses before a run
-/// starts ([`super::automation_run::Unmet::CleanRoomUnsupported`]).
-pub fn line(launch: &Launch, model: Option<&str>, interactive: bool) -> Option<(String, Vec<String>)> {
-    let args = crate::harness::clean_room_line(launch, model, interactive)?;
+/// that may wait for a person (`interactive`), the ones that keep its standard input open after them —
+/// and last, where the step is handed MCP servers, the file of them beside the room at `room`
+/// ([`crate::tmpdir::room_mcp_config`], written by [`write_mcp_config`]) and the tools they let through
+/// ([`crate::harness::mcp_args`]). `None` where the provider has no clean-room line — which the launch
+/// check refuses before a run starts ([`super::automation_run::Unmet::CleanRoomUnsupported`]) — or is
+/// handed servers it has no way to take.
+pub fn line(
+    launch: &Launch,
+    model: Option<&str>,
+    interactive: bool,
+    servers: &[crate::model::RunDefMcp],
+    room: &Path,
+) -> Option<(String, Vec<String>)> {
+    let mut args = crate::harness::clean_room_line(launch, model, interactive)?;
+    args.extend(crate::harness::mcp_args(launch, servers, &crate::tmpdir::room_mcp_config(room))?);
     Some((launch.command.to_string(), args))
+}
+
+/// **Write the file of MCP servers a clean-room step's agent is handed** ([`crate::harness::mcp_config`])
+/// beside its room at `room` ([`crate::tmpdir::room_mcp_config`]), where [`line()`] points the provider
+/// at it. A step handed no server has no file. On Unix only its owner may read it. It is removed with
+/// the room ([`crate::tmpdir::clear_room`]).
+pub fn write_mcp_config(servers: &[crate::model::RunDefMcp], room: &Path) -> std::io::Result<()> {
+    if servers.is_empty() {
+        return Ok(());
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(crate::tmpdir::room_mcp_config(room))?;
+    file.write_all(crate::harness::mcp_config(servers).as_bytes())
 }
 
 /// **How a clean-room step's agent is handed what it is told.**
@@ -279,6 +308,42 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    /// **A step handed MCP servers is started pointed at the file of them beside its room, and the
+    /// tools they let through, last on its line**; a step handed none on the line as it was, with no
+    /// file written.
+    #[test]
+    fn a_step_handed_mcp_servers_is_pointed_at_the_file_beside_its_room() {
+        let claude = crate::harness::find_launch("claude-code").expect("claude-code");
+        let room = crate::tmpdir::room_path().expect("a place for a room");
+        let config = crate::tmpdir::room_mcp_config(&room);
+        let servers = [crate::model::RunDefMcp {
+            id: 1,
+            name: "lint".into(),
+            command: "lint-mcp".into(),
+            args: vec!["--stdio".into()],
+            tools: vec!["check".into()],
+        }];
+
+        let (_, bare) = line(claude, None, true, &[], &room).expect("a line");
+        assert_eq!(Some(bare.clone()), crate::harness::clean_room_line(claude, None, true), "unchanged");
+        write_mcp_config(&[], &room).expect("nothing to write");
+        assert!(!config.exists(), "no file for no server");
+
+        let (program, args) = line(claude, None, true, &servers, &room).expect("a line");
+        assert_eq!(program, claude.command);
+        let config_text = config.to_string_lossy().into_owned();
+        assert_eq!(&args[..bare.len()], &bare[..]);
+        assert_eq!(&args[bare.len()..], ["--mcp-config", config_text.as_str(), "--allowedTools", "mcp__lint__check"]);
+
+        crate::tmpdir::make_room(&room).expect("a room");
+        write_mcp_config(&servers, &room).expect("written");
+        let read: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+        assert_eq!(read["mcpServers"]["lint"]["command"], "lint-mcp");
+        assert!(std::fs::read_dir(&room).unwrap().next().is_none(), "nothing in the room");
+        crate::tmpdir::clear_room(&room);
+        assert!(!config.exists(), "the file went with the room");
+    }
+
     /// A room made where a step's would be ([`crate::tmpdir::room_path`]).
     fn make_room() -> PathBuf {
         let room = crate::tmpdir::room_path().expect("a place for a room");
@@ -318,7 +383,7 @@ mod tests {
         let program = stand_in(&dir, 0);
         let room = make_room();
         let claude = crate::harness::find_launch("claude-code").expect("the row");
-        let (command, args) = line(claude, Some("opus"), false).expect("a line");
+        let (command, args) = line(claude, Some("opus"), false, &[], &room).expect("a line");
         assert_eq!(command, "claude");
         let prompt = "部屋の中のファイルを読む。\n\n---\nWays out: 完了.";
 
@@ -479,7 +544,7 @@ mod tests {
         let program = turns_stand_in(&dir, "x9y8z7.txt");
         let room = make_room();
         let claude = crate::harness::find_launch("claude-code").expect("the row");
-        let (_, args) = line(claude, None, true).expect("a line");
+        let (_, args) = line(claude, None, true, &[], &room).expect("a line");
         let prompt = "部屋を読む。\n\nWAY-OUT を書く。";
 
         let started = start(

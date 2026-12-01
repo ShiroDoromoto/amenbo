@@ -3363,6 +3363,12 @@ fn start_script(
 /// the run was force-cancelled, or ended some other way — the program is stopped with every process
 /// it started ([`still_running`]), core refuses the write, and only the log says so.
 ///
+/// Its result is the one write tried again while the store answers `store_busy`
+/// ([`amenbo_core::ops::automation_script::retry_while_busy`], `AMB-D-1237`): nobody is there to be told
+/// it failed, and the step would stay `running` with its program already ended. Where the store stays
+/// busy through every try, the result is kept in the run's folder for the watch to record
+/// ([`keep_unrecorded`]).
+///
 /// Its terminal is left to the next step, as an agent's is, and not ended here: it ending by itself is
 /// not a crash, since what it came to is written down here (`crate::pty::open_script`). Once the program
 /// has ended the terminal stays for the run's pane to read what it wrote, until the next step takes it
@@ -3395,12 +3401,25 @@ fn run_script(
             (ran, Some(terminal.session))
         }
     };
-    let told = crate::commands::open_store().and_then(|mut store| {
-        store.automation_script_ran(run_step_id, &ran)?;
-        crate::delivery::drive(&store);
-        builtin_of_step(&store, run_id, run_step_id)
-    });
-    match told {
+    let recorded = automation_script::retry_while_busy(
+        &automation_script::RECORD_WAITS,
+        |e: &CmdError| e.code == "store_busy",
+        || {
+            let mut store = crate::commands::open_store()?;
+            store.automation_script_ran(run_step_id, &ran)?;
+            Ok(store)
+        },
+    );
+    let store = match recorded {
+        Ok(store) => store,
+        Err(e) if e.code == "store_busy" => return keep_unrecorded(run_id, run_step_id, &ran),
+        Err(e) => {
+            log::warn!("script step {run_step_id} of run {run_id} ended and was not written down: {e:?}");
+            return;
+        }
+    };
+    crate::delivery::drive(&store);
+    match builtin_of_step(&store, run_id, run_step_id) {
         Ok((run, builtin)) => {
             log::info!("run {run_id} ran script step {run_step_id}");
             tell(app, AutomationStepOpenDto {
@@ -3414,7 +3433,25 @@ fn run_script(
             });
             crate::automation_watch::wake();
         }
-        Err(e) => log::warn!("script step {run_step_id} of run {run_id} ended and was not written down: {e:?}"),
+        Err(e) => log::warn!("script step {run_step_id} of run {run_id} was written down and not shown: {e:?}"),
+    }
+}
+
+/// **Keep a script step's result in its run's folder**, the store having stayed busy through every try
+/// at recording it ([`run_script`], `AMB-D-1237`), for the watch to record later
+/// ([`amenbo_core::run_log::keep_unrecorded`]). The run row it is kept under is read, not written, so
+/// the store being busy does not stop it.
+fn keep_unrecorded(run_id: i64, run_step_id: i64, ran: &amenbo_core::ops::automation_script::Ran) {
+    let kept = open_store_read().and_then(|store| {
+        let run = read::automation_run(store.read_model().conn(), run_id)?
+            .ok_or_else(|| CmdError::from(format!("run {run_id} is not in the store")))?;
+        let runs = amenbo_core::config::Paths::resolve()?.runs_dir();
+        let run_dir = amenbo_core::run_log::dir_of(&runs, &run);
+        amenbo_core::run_log::keep_unrecorded(&run_dir, run_step_id, ran).map_err(|e| CmdError::from(e.to_string()))
+    });
+    match kept {
+        Ok(()) => log::warn!("script step {run_step_id} of run {run_id} ended while the store stayed busy, and was kept in its run's folder"),
+        Err(e) => log::error!("script step {run_step_id} of run {run_id} ended and was neither written down nor kept: {e:?}"),
     }
 }
 

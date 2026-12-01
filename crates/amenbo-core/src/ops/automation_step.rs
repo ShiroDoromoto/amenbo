@@ -3078,6 +3078,84 @@ mod tests {
         });
     }
 
+    /// **A script step's result is recorded once the store is let go of** (`AMB-D-1237`). Another
+    /// connection holds the write lock for 6 seconds — past the store's 5-second `busy_timeout` — so the
+    /// first try answers `store_busy`, and a try after it records the result: the step does not stay
+    /// `running`.
+    #[test]
+    fn a_script_result_the_store_is_too_busy_for_is_recorded_on_a_later_try() {
+        use crate::ops::automation_script::{retry_while_busy, RECORD_WAITS};
+        use crate::store_engine::StoreEngine;
+        let dir = amenbo_scratch::scratch("script-ran-busy");
+        let path = dir.join("store.sqlite");
+        let mut engine = StoreEngine::open(&path).expect("open the store");
+        engine.keep_activity_in(dir.join("activity.jsonl"));
+        engine.keep_run_logs_in(crate::run_log::Place { runs: dir.join("runs"), blobs: dir.join("blobs") });
+        let run_step_id = {
+            let tx = engine.write().expect("write transaction");
+            let (p, run) = a_script_step(&tx);
+            let id = open_the_script(&tx, &p, &run).run_step.id;
+            tx.commit().expect("commit");
+            id
+        };
+
+        let (taken, held) = std::sync::mpsc::channel();
+        let holding = std::thread::spawn({
+            let path = path.clone();
+            move || {
+                let holder = StoreEngine::open(&path).expect("open the store again");
+                let lock = holder.write().expect("hold the write lock");
+                taken.send(()).expect("say it is held");
+                std::thread::sleep(std::time::Duration::from_secs(6));
+                drop(lock);
+            }
+        });
+        held.recv().expect("the lock is held");
+
+        let came = wrote(serde_json::json!({"version": 1, "exit": "red", "outs": {"count": "3"}}));
+        let mut tries = 0;
+        let recorded = retry_while_busy(
+            &RECORD_WAITS,
+            |e: &crate::error::Error| e.code() == "store_busy",
+            || -> crate::error::Result<()> {
+                tries += 1;
+                let tx = engine.write()?;
+                crate::ops::automation_report::script_ran(&tx, run_step_id, &came, &[])?;
+                tx.commit()?;
+                Ok(())
+            },
+        );
+        holding.join().expect("the holder let go");
+        recorded.expect("recorded once the lock was let go of");
+        assert!(tries >= 2, "the first try ran into the held lock, so it was tried again: {tries}");
+
+        let step = read::automation_run_step(engine.conn(), run_step_id).expect("read").expect("row");
+        assert_eq!(step.status, AutomationRunStepStatus::Done, "the step does not stay running");
+        assert_eq!(step.output_tail, "out\nerr\n");
+        drop(engine);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// **A failure other than a busy store is not tried again**, and a busy store is tried once for each
+    /// wait and no more.
+    #[test]
+    fn only_a_busy_store_is_tried_again_and_only_as_many_times_as_there_are_waits() {
+        use crate::ops::automation_script::retry_while_busy;
+        let none = std::time::Duration::ZERO;
+        let mut tries = 0;
+        let refused: std::result::Result<(), &str> = retry_while_busy(&[none, none], |e: &&str| *e == "busy", || {
+            tries += 1;
+            Err("wrong")
+        });
+        assert_eq!((refused, tries), (Err("wrong"), 1));
+        tries = 0;
+        let busy: std::result::Result<(), &str> = retry_while_busy(&[none, none], |e: &&str| *e == "busy", || {
+            tries += 1;
+            Err("busy")
+        });
+        assert_eq!((busy, tries), (Err("busy"), 3));
+    }
+
     /// An exit status that says the program ended with `code`.
     fn exit_code(code: i32) -> std::process::ExitStatus {
         #[cfg(unix)]

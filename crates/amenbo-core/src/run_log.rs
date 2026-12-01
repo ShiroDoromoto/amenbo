@@ -27,7 +27,8 @@
 //!   copied out of the blob store. The line for it in the round file carries its name and type.
 //! - **A script step's result the store could not take**, `unrecorded/script-<run step id>/`
 //!   ([`keep_unrecorded`]): what its program came to, kept here when the store stayed busy through every
-//!   try at recording it (`AMB-D-1237`), for whoever records it later ([`read_unrecorded`]).
+//!   try at recording it (`AMB-D-1237`), for whoever records it later ([`read_unrecorded`]), and let go
+//!   of once it is ([`forget_unrecorded`]).
 //! - **Written after the commit** succeeds, as the activity ledger is — gathered inside the transaction
 //!   ([`crate::store_engine::WriteTx::record_round`], [`crate::store_engine::WriteTx::record_loose`]) and
 //!   written by [`crate::store_engine::WriteTx::commit`]. A crash before the commit leaves no file; a
@@ -432,6 +433,20 @@ pub fn read_unrecorded(run_dir: &Path, run_step_id: i64) -> std::io::Result<Opti
     Ran::from_kept(&kept, bytes).map(Some).map_err(std::io::Error::other)
 }
 
+/// **Let go of a script step's result kept by [`keep_unrecorded`]**, once it is recorded — or once it is
+/// found not to read, and the step has been ended without it. The `unrecorded` folder goes too where
+/// nothing else is kept in it. Nothing kept is not an error.
+pub fn forget_unrecorded(run_dir: &Path, run_step_id: i64) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(unrecorded_dir(run_dir, run_step_id)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    // Refused while another step's result is still kept there, which is as it should be.
+    std::fs::remove_dir(run_dir.join(UNRECORDED_DIR_NAME)).ok();
+    Ok(())
+}
+
 /// Write `path` unless it is already there — for what never changes once written.
 fn write_once(path: &Path, fill: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
     if path.exists() {
@@ -788,6 +803,18 @@ mod tests {
         keep_unrecorded(&run_dir, 7, &again).unwrap();
         assert_eq!(read_unrecorded(&run_dir, 7).unwrap().expect("kept").to_kept(), again.to_kept());
         assert!(!unrecorded_dir(&run_dir, 7).join("files").exists());
+
+        // Let go of once recorded: that step's is gone, every other step's is still there, and the last
+        // one let go of takes the folder they were kept in with it.
+        forget_unrecorded(&run_dir, 7).unwrap();
+        assert!(read_unrecorded(&run_dir, 7).unwrap().is_none());
+        assert!(read_unrecorded(&run_dir, 1).unwrap().is_some());
+        forget_unrecorded(&run_dir, 7).unwrap();
+        for step in 1..=6 {
+            forget_unrecorded(&run_dir, step).unwrap();
+        }
+        assert!(!run_dir.join(UNRECORDED_DIR_NAME).exists());
+        keep_unrecorded(&run_dir, 1, &again).unwrap();
 
         forget(&place, &the_run);
         assert!(read_unrecorded(&run_dir, 1).unwrap().is_none(), "it goes with its run's folder");

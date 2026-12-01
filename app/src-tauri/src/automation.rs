@@ -3017,16 +3017,18 @@ fn open_one(
         // A script step (`AMB-D-1016`): its execution stands under way, and its program is started
         // here on a terminal nobody writes into, whose session goes out with the step for the pane to
         // take up. It is waited for on a thread of its own (`run_script`) — it may take hours, and
-        // nothing here waits for it.
+        // nothing here waits for it. That a thread waits for it is said first thing (`WaitedFor`), so
+        // the watch does not take it for one nobody waits for.
         Opened::Script(script) => {
             let run_step_id = script.run_step.id;
+            let waited = WaitedFor::start(run_step_id);
             log::info!("run {run_id} opened script step {run_step_id} ({})", script.script.program);
             let (run, builtin) = builtin_of_step(store, run_id, run_step_id)?;
             // The script takes the pane over from the step before, as a built-in's card does.
             crate::pty::end_steps_of(app, run_id);
             let started = start_script(app, store, run_id, &script);
             session = started.as_ref().ok().map(|started| started.terminal.session.clone());
-            script_to_run = Some((run_step_id, started));
+            script_to_run = Some((run_step_id, started, waited));
             (run, None, Some(builtin), Vec::new())
         }
     };
@@ -3046,9 +3048,12 @@ fn open_one(
     tell(app, dto.clone());
     // Waited for only once its card has been told under way, so a program that ends at once is not
     // told ended before it.
-    if let Some((run_step_id, started)) = script_to_run {
+    if let Some((run_step_id, started, waited)) = script_to_run {
         let app = app.clone();
-        std::thread::spawn(move || run_script(&app, run_id, run_step_id, started));
+        std::thread::spawn(move || {
+            let _waited = waited;
+            run_script(&app, run_id, run_step_id, started)
+        });
     }
     if let Some((run_step_id, line, session, started, left)) = room_to_run {
         let app = app.clone();
@@ -3401,7 +3406,8 @@ fn start_script(
 /// ([`amenbo_core::ops::automation_script::retry_while_busy`], `AMB-D-1237`): nobody is there to be told
 /// it failed, and the step would stay `running` with its program already ended. Where the store stays
 /// busy through every try, the result is kept in the run's folder for the watch to record
-/// ([`keep_unrecorded`]).
+/// ([`keep_unrecorded`], [`script_left`]). A step it gives up on writing down for any other reason is
+/// ended by the watch too, by the error way out.
 ///
 /// Its terminal is left to the next step, as an agent's is, and not ended here: it ending by itself is
 /// not a crash, since what it came to is written down here (`crate::pty::open_script`). Once the program
@@ -3477,16 +3483,127 @@ fn run_script(
 /// the store being busy does not stop it.
 fn keep_unrecorded(run_id: i64, run_step_id: i64, ran: &amenbo_core::ops::automation_script::Ran) {
     let kept = open_store_read().and_then(|store| {
-        let run = read::automation_run(store.read_model().conn(), run_id)?
-            .ok_or_else(|| CmdError::from(format!("run {run_id} is not in the store")))?;
-        let runs = amenbo_core::config::Paths::resolve()?.runs_dir();
-        let run_dir = amenbo_core::run_log::dir_of(&runs, &run);
+        let run_dir = run_dir_of(&store, run_id)?;
         amenbo_core::run_log::keep_unrecorded(&run_dir, run_step_id, ran).map_err(|e| CmdError::from(e.to_string()))
     });
     match kept {
         Ok(()) => log::warn!("script step {run_step_id} of run {run_id} ended while the store stayed busy, and was kept in its run's folder"),
         Err(e) => log::error!("script step {run_step_id} of run {run_id} ended and was neither written down nor kept: {e:?}"),
     }
+}
+
+/// **The folder a run's files are kept in** ([`amenbo_core::run_log::dir_of`]), the run read from `store`.
+fn run_dir_of(store: &amenbo_core::Store, run_id: i64) -> Result<std::path::PathBuf, CmdError> {
+    let run = read::automation_run(store.read_model().conn(), run_id)?
+        .ok_or_else(|| CmdError::from(format!("run {run_id} is not in the store")))?;
+    let runs = amenbo_core::config::Paths::resolve()?.runs_dir();
+    Ok(amenbo_core::run_log::dir_of(&runs, &run))
+}
+
+/// **The script steps a thread is waiting for** ([`run_script`]), by run step id — what the watch tells
+/// a step whose program is looked after from one nobody is left to write down ([`script_left`]).
+///
+/// The terminal cannot say it: once the program has ended, its thread may still be trying to write
+/// down what it came to for a while ([`amenbo_core::ops::automation_script::retry_while_busy`]).
+static WAITED_FOR: Mutex<std::collections::BTreeSet<i64>> = Mutex::new(std::collections::BTreeSet::new());
+
+fn waited_for() -> std::sync::MutexGuard<'static, std::collections::BTreeSet<i64>> {
+    // Nothing is left half-done in a set by a panic: an id is in it or it is not.
+    WAITED_FOR.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// **A thread waits for this script step's program** for as long as this is held ([`WAITED_FOR`]). Let
+/// go of when the thread ends, a panic included, so a step whose thread is gone is never taken for
+/// one still waited for.
+struct WaitedFor(i64);
+
+impl WaitedFor {
+    fn start(run_step_id: i64) -> Self {
+        waited_for().insert(run_step_id);
+        Self(run_step_id)
+    }
+}
+
+impl Drop for WaitedFor {
+    fn drop(&mut self) {
+        waited_for().remove(&self.0);
+    }
+}
+
+/// **How long a script step stands under way before the watch may take it for one nobody waits for**
+/// ([`script_left`]). Its row is committed a moment before its thread is said to wait for it
+/// ([`WaitedFor`]), and a look that came between the two would end a program that is running.
+const UNWAITED_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Whether a script step started `at` is too new, `now`, to be taken for one nobody waits for
+/// ([`UNWAITED_AFTER`]). One started after now, by a clock that went back, is too new.
+fn unwaited_too_soon(at: amenbo_core::time::Timestamp, now: amenbo_core::time::Timestamp) -> bool {
+    !(now.0 - at.0).to_std().is_ok_and(|since| since >= UNWAITED_AFTER)
+}
+
+/// **Write down a script step of this run that nobody waits for any more** (`AMB-D-1237`) — answering
+/// whether there was one. Its thread is gone, its program with it, and the step would otherwise stand
+/// under way until the app is opened again (`crate::automation_watch`'s sweep).
+///
+/// What its program came to, kept in the run's folder where the store stayed busy ([`keep_unrecorded`]),
+/// is recorded as its thread would have recorded it, and let go of. Where nothing is kept, or what is
+/// kept does not read, the step leaves by the error way out saying nobody was waiting for it
+/// ([`amenbo_core::ops::automation_report::script_lost`]). A store still busy is an error, and the next
+/// look tries again.
+///
+/// **Only a script step is looked at** ([`amenbo_core::ops::automation_report::script_under_way`]): the
+/// built-in that waits stands under way with nothing running it, and that is its right shape
+/// (`AMB-D-983`). A test run is never in the store to be found.
+///
+/// The card is told once more, ended, as [`run_script`] tells it, with no terminal: none is known here.
+pub(crate) fn script_left(app: &tauri::AppHandle, run_id: i64) -> Result<bool, CmdError> {
+    // Who is waited for is read before the store: a thread lets go only once what it came to is
+    // written, so a step not waited for here and still under way there has nobody left to write it.
+    let waited = waited_for().clone();
+    let (run_step_id, run_dir) = {
+        let store = open_store_read()?;
+        let Some(run_step) =
+            amenbo_core::ops::automation_report::script_under_way(store.read_model().conn(), run_id)?
+        else {
+            return Ok(false);
+        };
+        let young = run_step.started_at.is_some_and(|at| unwaited_too_soon(at, amenbo_core::time::Timestamp::now()));
+        if young || waited.contains(&run_step.id) {
+            return Ok(false);
+        }
+        (run_step.id, run_dir_of(&store, run_id)?)
+    };
+    let mut store = crate::commands::open_store()?;
+    match amenbo_core::run_log::read_unrecorded(&run_dir, run_step_id) {
+        Ok(Some(ran)) => {
+            store.automation_script_ran(run_step_id, &ran)?;
+            log::info!("run {run_id} recorded script step {run_step_id} from what was kept in its run's folder");
+        }
+        Ok(None) => {
+            store.automation_script_lost(run_step_id)?;
+            log::warn!("script step {run_step_id} of run {run_id} had nobody waiting for it and nothing kept, and left by the error way out");
+        }
+        Err(e) => {
+            store.automation_script_lost(run_step_id)?;
+            log::warn!("script step {run_step_id} of run {run_id} had nobody waiting for it and what was kept does not read ({e}), and left by the error way out");
+        }
+    }
+    if let Err(e) = amenbo_core::run_log::forget_unrecorded(&run_dir, run_step_id) {
+        log::warn!("what was kept of script step {run_step_id} of run {run_id} could not be let go of: {e}");
+    }
+    crate::delivery::drive(&store);
+    let (run, builtin) = builtin_of_step(&store, run_id, run_step_id)?;
+    tell(app, AutomationStepOpenDto {
+        run: run_id,
+        project: run.project_id,
+        launch: run.launch_id,
+        step: None,
+        builtin: Some(builtin),
+        session: None,
+        missing: Vec::new(),
+    });
+    crate::automation_watch::wake();
+    Ok(true)
 }
 
 /// **The program a clean-room step's agent is started as, and the line after it**
@@ -4420,6 +4537,43 @@ mod tests {
     use super::*;
     use crate::commands::tests::env_guard;
     use crate::dto::{AutomationTriggerDto, AutomationTriggerWhenDto};
+
+    /// **A script step is waited for while its thread holds it, and not once the thread is gone** — a
+    /// panic on it included — so the watch can tell one nobody waits for (`script_left`).
+    #[test]
+    fn a_script_step_is_waited_for_until_its_thread_ends() {
+        let id = -4_242;
+        let waited = WaitedFor::start(id);
+        assert!(waited_for().contains(&id));
+        drop(waited);
+        assert!(!waited_for().contains(&id));
+
+        let waited = WaitedFor::start(id);
+        let ended = std::thread::spawn(move || {
+            let _waited = waited;
+            if id < 0 {
+                panic!("the thread fell over");
+            }
+        })
+        .join();
+        assert!(ended.is_err());
+        assert!(!waited_for().contains(&id), "a panic lets go too");
+    }
+
+    /// **A script step just opened is not taken for one nobody waits for** (`UNWAITED_AFTER`): its row is
+    /// committed a moment before its thread says it waits for it. One opened after now — a clock gone
+    /// back — is not taken either.
+    #[test]
+    fn a_script_step_just_opened_is_not_taken_for_one_nobody_waits_for() {
+        use amenbo_core::time::Timestamp;
+        let now = Timestamp::now();
+        let before = |secs: i64| Timestamp(now.0 - chrono::Duration::seconds(secs));
+        assert!(unwaited_too_soon(now, now));
+        assert!(unwaited_too_soon(before(9), now));
+        assert!(!unwaited_too_soon(before(10), now));
+        assert!(!unwaited_too_soon(before(3_600), now));
+        assert!(unwaited_too_soon(Timestamp(now.0 + chrono::Duration::seconds(5)), now));
+    }
 
     /// **A press on a pane is never a refusal.** Closing a run's pane is a person being rid of the
     /// pane, and between the last step reporting and the press there is a window in which the run

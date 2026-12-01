@@ -2079,6 +2079,13 @@ impl Store {
         self.write_on_run_step(run_step_id, |tx| crate::ops::automation_report::script_ran(tx, run_step_id, ran, &kept))
     }
 
+    /// **A script step's program has nobody waiting for it any more, and nothing it came to was kept**:
+    /// the step leaves by the error way out, saying so, and the answer is what the run does next
+    /// ([`crate::ops::automation_report::script_lost`]).
+    pub fn automation_script_lost(&mut self, run_step_id: i64) -> Result<crate::ops::automation_report::Next> {
+        self.write_on_run_step(run_step_id, |tx| crate::ops::automation_report::script_lost(tx, run_step_id))
+    }
+
     /// **A clean-room step's files have been put down in its room**: write down what came of it, and
     /// answer with what the run does next where the step left by the error way out for a file it reads
     /// that was not there — `None` where it goes on to start its agent

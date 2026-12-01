@@ -11,13 +11,16 @@
 //! it; this thread only asks and opens. It dies with the app, and a run that was under way when that
 //! happened is swept on the way back up (`AMB-T-5274`) — so nothing is kept here that a restart would
 //! have to rebuild. So does the thread a script step's program runs on (`crate::automation`): a run
-//! whose script was running is swept the same way, failed as a crash (`AMB-D-961`).
+//! whose script was running is swept the same way, failed as a crash (`AMB-D-961`). One whose thread
+//! went while the app stayed up is not left for the sweep: the look finds it and writes it down
+//! (`crate::automation::script_left`, `AMB-D-1237`).
 //!
 //! **What one look costs.** One read of the runs that are running, and one read per run of what it is
 //! waiting for — a few more where a step is under way, for whether it is a wait whose time has come
-//! (`AMB-D-983`) and for the task it may have taken. A look is a handful of small reads on tables with
-//! tens of rows in them, through a connection the thread keeps. The one read that walks tasks — whether
-//! a launch has one to take — is used again while nothing has been committed since (`launches_to_top_up`).
+//! (`AMB-D-983`), whether it is a script step nobody waits for (`AMB-D-1237`), and for the task it may
+//! have taken. A look is a handful of small reads on tables with tens of rows in them, through a
+//! connection the thread keeps. The one read that walks tasks — whether a launch has one to take — is
+//! used again while nothing has been committed since (`launches_to_top_up`).
 //!
 //! **No run waits for a task here, and no automation as a whole either** (`AMB-D-1126`). A run whose
 //! built-in would wait ends where it comes to it, and its seat is free again; the launch standing fills
@@ -301,9 +304,10 @@ fn sleep(how_long: Duration) -> bool {
 ///
 /// A run answers one of three things ([`amenbo_core::ops::automation_run::Waiting`]) and each is acted
 /// on here. A step waiting to be opened is opened. A run with a step under way is ended where it is a
-/// wait whose time has come, and otherwise only checked for a change to the task that step holds
-/// since it opened. A run with nowhere left to go is ended — it would otherwise be read again every second for the rest of
-/// the session, holding a task nobody is working.
+/// wait whose time has come, written down where it is a script step nobody waits for any more, and
+/// otherwise only checked for a change to the task that step holds since it opened. A run with nowhere
+/// left to go is ended — it would otherwise be read again every second for the rest of the session,
+/// holding a task nobody is working.
 ///
 /// A run whose step could not be opened is left where it is and looked at again next time. The one
 /// that stops a run — a required input with nothing in it — stops it inside the op that found it, so
@@ -352,6 +356,9 @@ fn advance(
             // A step under way that the built-in that waits holds open ends here once its time has
             // come (`AMB-D-983`) — this look is the only thing that ends it.
             //
+            // A script step whose thread is gone is written down here too (`AMB-D-1237`): from what
+            // its thread kept in the run's folder, or by the error way out where nothing was kept.
+            //
             // Otherwise the task it holds may have changed since it was opened — deleted out from
             // under it, say — and the pane was told before then (`crate::automation::retell_task`).
             Waiting::Nothing => {
@@ -359,6 +366,11 @@ fn advance(
                     Ok(true) => continue,
                     Ok(false) => {}
                     Err(e) => log::warn!("run {run} could not end the wait it holds: {}", e.message_en),
+                }
+                match crate::automation::script_left(app, *run) {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(e) => log::warn!("run {run} could not write down the script step nobody waits for: {}", e.message_en),
                 }
                 // A wait the app was closed on is drawn again on the first look after the start: the
                 // run went on waiting, and its pane came back with nothing told to stand on.

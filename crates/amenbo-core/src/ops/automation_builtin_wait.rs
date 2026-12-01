@@ -286,6 +286,7 @@ mod tests {
 
     /// **Opening it carries nothing out**: its step stands under way, and the run is running on it —
     /// until the time the settings say has passed since it was opened, when it is due and reports done.
+    /// The watch does not take it for a script step nobody waits for (`AMB-D-1237`).
     #[test]
     fn a_wait_holds_its_step_until_its_time_comes() {
         with_tx(|tx| {
@@ -293,6 +294,8 @@ mod tests {
             let step = read::automation_run_step(tx.conn(), run_step_id).expect("read").expect("row");
             assert_eq!(step.status, AutomationRunStepStatus::Running);
             assert_eq!(step.exit_id, None, "nothing reported yet");
+            // Under way with nothing running it is its right shape, and not a script's left behind.
+            assert!(crate::ops::automation_report::script_under_way(tx.conn(), run.id).expect("read").is_none());
             let until = held_until(tx.conn(), &step).expect("until").expect("a wait holds");
             let started = step.started_at.expect("started");
             assert_eq!(until.0 - started.0, Duration::seconds(90));

@@ -112,15 +112,15 @@ pub fn quiet(left: &Carried, now: DateTime<Utc>) -> Option<Duration> {
 /// - the far end asked to be left for a while, or today's allowance is spent. Both lift by themselves, and
 ///   a carrier started into either would open the store, read the same mark and exit.
 ///
-/// **The turn is deliberately not among them.** Taking the hold to see whether anybody has it *is* taking
-/// it, and a live carrier meeting that probe would stand down on a turn nobody was going to take. So a
-/// start made while somebody else is carrying costs one process that finds the turn taken and stops —
-/// which is what every write in a burst already costs, by the same design ([`super::lock`]).
+/// **The turn is not among them**, because the start itself asks it, after this
+/// ([`crate::Store::set_the_viewer_off`]): a startup and a write alike start nothing while a carrier holds
+/// the turn.
 ///
 /// **And this is a startup's question alone.** A write must set a carrier off whatever the answer here
 /// would be: a turn copies the feed out before it sends any of it, and the copying has to keep up with
 /// the feed whether the sending can go or not — which is what the head of this file says, and what
-/// [`crate::Store::set_the_viewer_off`] is written not to ask about.
+/// [`crate::Store::set_the_viewer_off`] is written not to ask about. Whether a carrier is already running
+/// is another question, and that one it does ask.
 pub fn stuck(waiting: i64, carrying: bool, left: &Carried, now: DateTime<Utc>) -> bool {
     waiting > 0 && carrying && quiet(left, now).is_none() && !out_of_budget(left, now)
 }

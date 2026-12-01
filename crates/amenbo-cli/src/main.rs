@@ -627,7 +627,7 @@ fn run(cli: Cli, flags: &Flags) -> Result<i32, CliError> {
             amenbo_core::notify_dispatch::send_process(store.into());
             return Ok(0);
         }
-        // A Viewer carrier, on the same footing: Amenbo launched this process to take one turn of the send
+        // A Viewer carrier, on the same footing: Amenbo launched this process to take its turns of the send
         // over the store it was handed (`AMB-D-884`).
         Some(Command::ViewerCarrier { store }) => {
             amenbo_core::viewer::send::carry_process(store.into());

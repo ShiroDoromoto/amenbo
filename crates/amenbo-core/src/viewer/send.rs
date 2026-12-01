@@ -402,21 +402,27 @@ pub fn carry(store: &Store) -> Result<Sent> {
 /// [`carry`], with the moment handed in — what a test drives, and what keeps the day a spend is counted
 /// against out of a clock nothing can move.
 pub fn carry_at(store: &Store, now: DateTime<Utc>) -> Result<Sent> {
+    turn_at(store, now).map(|(sent, _)| sent)
+}
+
+/// [`carry_at`], answering as well with the version the turn copied the feed out to — `None` for a turn
+/// that did not run, which copied nothing.
+fn turn_at(store: &Store, now: DateTime<Utc>) -> Result<(Sent, Option<i64>)> {
     let Some(server) = Server::of_device(store)? else {
-        return Ok(Sent::default());
+        return Ok((Sent::default(), None));
     };
 
     // The switch is asked before the hold, because it is the cheaper question and the commoner answer: a
     // device that is switched off has nothing for a turn to hold.
     if !store.viewer_switched_on()? {
-        return held_back(store, HeldBack::SwitchedOff);
+        return Ok((held_back(store, HeldBack::SwitchedOff)?, None));
     }
 
     // **The turn is taken before the first question, not before the first record.** What must not overlap
     // is the whole of it — the reading, the placing, and the writing down of where it got to — so the hold
     // is taken above all three and let go when the turn is over (see `super::lock`).
     let Some(turn) = super::lock::take_the_turn(&store.paths)? else {
-        return held_back(store, HeldBack::AnotherTurn);
+        return Ok((held_back(store, HeldBack::AnotherTurn)?, None));
     };
 
     // The version is read before the picture is taken, never after: a write landing in between makes a
@@ -497,7 +503,7 @@ pub fn carry_at(store: &Store, now: DateTime<Utc>) -> Result<Sent> {
 
     let sent = Sent { placed, waiting, held_back: None };
     drop(turn);
-    Ok(sent)
+    Ok((sent, Some(version)))
 }
 
 /// A turn that did nothing on purpose, with the queue reported as it stands.
@@ -1204,7 +1210,7 @@ impl Carrier for SelfCarrier {
     }
 }
 
-/// **The carrier process's whole life** — open the store it was handed, take one turn, exit.
+/// **The carrier process's whole life** — open the store it was handed, take its turns, exit.
 ///
 /// The store is named rather than resolved, for the reason a notification sender's is
 /// ([`crate::notify_dispatch::send_process`]): it must carry the store its parent wrote to.
@@ -1217,7 +1223,24 @@ pub fn carry_process(base_dir: std::path::PathBuf) {
     super::send_log::within(&log_base, || carry_and_say(base_dir));
 }
 
-/// The carrier's one turn, with what came of it said in the log [`carry_process`] holds open.
+/// How many turns one carrier takes back to back at the most, chasing writes that landed while it carried.
+///
+/// The feed only moves when somebody writes, so a carrier goes round again only for as long as the writing
+/// goes on. The bound is there for a feed that moves under the carrier for some other reason: a carrier
+/// that could never catch up would otherwise never exit.
+const TURNS_PER_CARRIER: usize = 16;
+
+/// The carrier's turns, with what came of each said in the log [`carry_process`] holds open.
+///
+/// **It goes round again while the feed moved under it.** A write sets a carrier off only where none is
+/// carrying already ([`crate::Store::set_the_viewer_off`]), so a write that lands after a turn read its
+/// version is one nobody else is coming for. So once a turn lets go of the hold, the version is read
+/// again, and one that moved is another turn.
+///
+/// **The version is read after the hold is let go, never before.** A write that commits and then finds
+/// the hold taken has committed before the hold was let go, so the reading after it sees the write. Read
+/// while still holding, the write could land between the reading and the letting go, and find the hold
+/// taken by a carrier that had already decided to stop.
 fn carry_and_say(base_dir: std::path::PathBuf) {
     let store = match Store::open_at(crate::config::Paths::at(base_dir)) {
         Ok(store) => store,
@@ -1226,19 +1249,46 @@ fn carry_and_say(base_dir: std::path::PathBuf) {
             return;
         }
     };
-    match carry(&store) {
-        // A turn that did nothing on purpose has nothing to say: the stretch it would have carried is
-        // being carried beside it, or this device is not carrying at all.
-        Ok(sent) if sent.held_back.is_some() => {}
-        Ok(sent) => {
-            tracing::info!(
-                placed = sent.placed,
-                waiting = sent.waiting,
-                "a Viewer carrier took its turn"
-            );
+    for _ in 0..TURNS_PER_CARRIER {
+        let copied_to = match turn_at(&store, Utc::now()) {
+            // A turn that did nothing on purpose has nothing to say: the stretch it would have carried is
+            // being carried beside it, or this device is not carrying at all.
+            Ok((sent, _)) if sent.held_back.is_some() => return,
+            Ok((sent, copied_to)) => {
+                tracing::info!(
+                    placed = sent.placed,
+                    waiting = sent.waiting,
+                    "a Viewer carrier took its turn"
+                );
+                copied_to
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "a Viewer carrier could not place what has moved");
+                return;
+            }
+        };
+        if !moved_since(&store, copied_to) {
+            return;
         }
+    }
+    tracing::info!(
+        turns = TURNS_PER_CARRIER,
+        "a Viewer carrier stopped with the feed still moving under it — the next write sets another off"
+    );
+}
+
+/// Whether the feed has moved past the version a turn copied it out to. A feed that cannot be read is
+/// answered as still: the next write sets a carrier off for whatever landed.
+fn moved_since(store: &Store, copied_to: Option<i64>) -> bool {
+    let Some(copied_to) = copied_to else {
+        return false;
+    };
+    match store.device_sync_version() {
+        // Inequality and not order: a store wound back by `restore` reads lower, and that is a change too.
+        Ok(version) => version != copied_to,
         Err(err) => {
-            tracing::warn!(error = %err, "a Viewer carrier could not place what has moved");
+            tracing::warn!(error = %err, "a Viewer carrier could not read whether the feed moved under it");
+            false
         }
     }
 }
@@ -1644,6 +1694,58 @@ mod tests {
         let sent = carry(&store).unwrap();
         assert_eq!(sent.held_back, None);
         assert!(sent.placed > 0, "{sent:?}");
+    }
+
+    /// **A write that lands after a turn read its version is one the carrier goes round again for.** A write
+    /// sets no carrier off while one is carrying, so the one carrying is the only one coming for it.
+    #[test]
+    fn a_write_that_lands_under_a_turn_is_seen_once_the_turn_lets_go() {
+        let mut store = store_at("moved-under");
+        let project = seed(&mut store);
+        let host = StaticHost::serve(Vec::<(String, String)>::new());
+        set_up(&mut store, &host);
+        host.set_reply("/records", took(1, 1));
+
+        let (sent, copied_to) = turn_at(&store, Utc::now()).unwrap();
+        assert_eq!(sent.held_back, None);
+        assert!(copied_to.is_some(), "a turn that ran says what it copied out to");
+        assert!(!moved_since(&store, copied_to), "nothing landed under it");
+
+        store
+            .add_task(crate::ops::task::NewTask {
+                title: "written while it carried".into(),
+                project_id: Some(project),
+                due: None,
+                start: None,
+                priority: None,
+                notes: String::new(),
+                created_by_kind: None,
+                at_binding_id: None,
+                role_id: None,
+                made_in_run_step_id: None,
+                made_in: None,
+            })
+            .unwrap();
+        assert!(moved_since(&store, copied_to), "the write is seen, so the carrier goes round again");
+
+        host.set_reply("/records", took(2, 1));
+        let (_, copied_to) = turn_at(&store, Utc::now()).unwrap();
+        assert!(!moved_since(&store, copied_to), "and the next turn is level with it");
+    }
+
+    /// A turn that did not run copied nothing out, so it has nothing to go round again for.
+    #[test]
+    fn a_turn_held_back_does_not_go_round_again() {
+        let mut store = store_at("held-back-still");
+        seed(&mut store);
+        let host = StaticHost::serve(Vec::<(String, String)>::new());
+        set_up(&mut store, &host);
+
+        let _held = super::super::lock::take_the_turn(&store.paths).unwrap().expect("nobody holds it");
+        let (sent, copied_to) = turn_at(&store, Utc::now()).unwrap();
+        assert_eq!(sent.held_back, Some(HeldBack::AnotherTurn));
+        assert_eq!(copied_to, None);
+        assert!(!moved_since(&store, copied_to));
     }
 
     /// **A first run places the whole backlog**, and every part of it carries the contract, the version and

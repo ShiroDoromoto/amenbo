@@ -21,10 +21,11 @@
 //!   [`CEILING_BYTES`]. The copies have fixed names, so the bound holds however rotations overlap.
 //! - **Never fatal.** A line this cannot write is dropped; what it describes has already happened.
 //!
-//! **Several carriers can be writing at once** — one starts at each write, before it takes its turn. An
-//! append is one `write` on an `O_APPEND` handle opened for that line, so lines do not interleave, and a
-//! rotation is two renames that either land or are left to the next line. Two carriers rotating together
-//! can push one generation out early; neither can add a fourth file.
+//! **Several carriers can be writing at once** — a write that finds the turn free starts one, and two such
+//! writes close together start two, the second only to find the turn taken. An append is one `write` on an
+//! `O_APPEND` handle opened for that line, so lines do not interleave, and a rotation is two renames that
+//! either land or are left to the next line. Two carriers rotating together can push one generation out
+//! early; neither can add a fourth file.
 
 use std::fs::OpenOptions;
 use std::io::{self, Write};

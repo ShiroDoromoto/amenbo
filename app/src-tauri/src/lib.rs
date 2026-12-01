@@ -253,8 +253,9 @@ fn carrier_argv() -> Option<String> {
     Some(args[2].clone())
 }
 
-/// Take one turn of the Viewer's send and return, instead of starting the app (`AMB-D-884`). `true` when
-/// that is what happened, which is the caller's signal to start nothing else.
+/// Take the Viewer's send — a turn, and another while writes land under it — and return, instead of
+/// starting the app (`AMB-D-884`). `true` when that is what happened, which is the caller's signal to start
+/// nothing else.
 ///
 /// The app carries for the writes it made itself: one binary per face, and no second one to ship or to keep
 /// in step.

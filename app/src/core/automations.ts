@@ -419,6 +419,16 @@ export async function addAutomationAction(name: string, project: number | null):
 }
 
 /**
+ * **Make an action of the built-in that splits by its input** (`AMB-D-1234`) in `project`'s library,
+ * called `name`. Core makes it with the way out for a value no way out is named as, and saves it as its
+ * version 1; the values are written on it afterwards as ways out, and saved as its next version.
+ */
+export async function addAutomationValueSplit(name: string, project: number): Promise<void> {
+  if (!inTauri()) return;
+  return ack("automation_value_split_add", { project, name });
+}
+
+/**
  * **Move a library action to another reach** — `null` for the device's library, a project's id for
  * that project's. Core refuses a move into a project while another project's automation places it,
  * naming each; the refusal reaches the caller as core's own sentence

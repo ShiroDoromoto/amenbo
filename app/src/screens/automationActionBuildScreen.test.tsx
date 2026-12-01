@@ -27,6 +27,9 @@ const hoisted = vi.hoisted(() => ({
   save: vi.fn(),
   discard: vi.fn(),
   confirm: vi.fn(),
+  declareExit: vi.fn(),
+  renameExit: vi.fn(),
+  removeExit: vi.fn(),
 }));
 
 vi.mock("../core/automations", () => ({
@@ -43,9 +46,9 @@ vi.mock("../core/automations", () => ({
   addAutomationEdge: vi.fn(),
   editAutomationEdge: vi.fn(),
   removeAutomationEdge: vi.fn(),
-  declareAutomationExit: vi.fn(),
-  renameAutomationExit: vi.fn(),
-  removeAutomationExit: vi.fn(),
+  declareAutomationExit: hoisted.declareExit,
+  renameAutomationExit: hoisted.renameExit,
+  removeAutomationExit: hoisted.removeExit,
   declareAutomationCfg: vi.fn(),
   editAutomationCfg: vi.fn(),
   removeAutomationCfg: vi.fn(),
@@ -175,6 +178,9 @@ beforeEach(() => {
   hoisted.save.mockReset();
   hoisted.discard.mockReset();
   hoisted.confirm.mockReset().mockResolvedValue(true);
+  hoisted.declareExit.mockReset().mockResolvedValue(undefined);
+  hoisted.renameExit.mockReset().mockResolvedValue(undefined);
+  hoisted.removeExit.mockReset().mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -558,5 +564,115 @@ describe("saving the action", () => {
     await render();
     await act(async () => { button(t("auto.saved.save")).click(); });
     expect(container.querySelector(".autolaunch__refused")?.textContent).toBe(errText(new Error("held")));
+  });
+});
+
+describe("an action of the split by its input", () => {
+  /** An action of `split_by_value` with the values `Pass` and `Fix`, as core lists its ways out: the
+   *  values in order, then the one for no match, then the error one. */
+  function splitAction(over: Partial<AutomationActionDetailDto> = {}): AutomationActionDetailDto {
+    return action({
+      name: "Split on the verdict",
+      builtin: "split_by_value",
+      inputs: [{ name: "値", kind: "value", required: false }],
+      exits: [
+        { id: 31, name: "Pass", outputs: [] },
+        { id: 32, name: "Fix", outputs: [] },
+        { id: 33, name: "当てはまらない", outputs: [] },
+        { id: 34, name: "*", outputs: [] },
+      ],
+      ...over,
+    });
+  }
+
+  const exitRows = () => [...container.querySelectorAll<HTMLElement>(".autoexit")];
+  const nameBox = () =>
+    container.querySelector<HTMLInputElement>(`.actsplit input[aria-label="${t("auto.actions.name")}"]`)!;
+
+  it("draws its name and ways out where the picture would be, and says it is the built-in", async () => {
+    hoisted.action = splitAction();
+    await render();
+    expect(nodes()).toEqual([]);
+    expect(has(t("auto.act.edit"))).toBe(false);
+    expect(container.querySelector(".actbuild__head")?.textContent).toContain(
+      tf("auto.split.kind", { name: t("auto.bi.splitByValue.name") }),
+    );
+    expect(nameBox().value).toBe("Split on the verdict");
+    // One line under its heading: the row-filling name of a declaration would stand 8rem tall here.
+    expect(nameBox().classList.contains("autostep__declname")).toBe(false);
+    expect(nameBox().classList.contains("actsplit__name")).toBe(true);
+    expect(exitRows().map((one) => one.querySelector(".actport")?.textContent)).toEqual([
+      "Pass",
+      "Fix",
+      t("auto.bi.splitByValue.unmatched"),
+      t("auto.pic.errorExit"),
+    ]);
+  });
+
+  it("opens the values to be changed, and neither the way out for no match nor the error one", async () => {
+    hoisted.action = splitAction();
+    await render();
+    expect(exitRows().map((one) => one.querySelector(".autodecl__more") !== null)).toEqual([
+      true,
+      true,
+      false,
+      false,
+    ]);
+    expect(exitRows()[2].classList.contains("autoexit--fixed")).toBe(true);
+  });
+
+  it("renames the action when the caret leaves its name", async () => {
+    hoisted.action = splitAction();
+    await render();
+    await act(async () => {
+      typeLine(nameBox(), "Split on the review");
+      leave(nameBox());
+    });
+    expect(hoisted.editAction).toHaveBeenCalledWith(4, { name: "Split on the review" });
+  });
+
+  it("adds a value as a way out of the action", async () => {
+    hoisted.action = splitAction();
+    await render();
+    const add = container.querySelector<HTMLButtonElement>(".actsplit .autosec__add")!;
+    // The first section with an add is the ways out: the name and the input take none.
+    await act(async () => add.click());
+    const box = container.querySelector<HTMLInputElement>(
+      `input[aria-label="${t("auto.split.valueName")}"]`,
+    )!;
+    await act(async () => typeLine(box, "Hold"));
+    await act(async () => {
+      buttons().find((one) => one.textContent === t("auto.step.add"))!.click();
+    });
+    expect(hoisted.declareExit).toHaveBeenCalledWith("action", 4, "Hold");
+  });
+
+  it("renames and deletes a value from its row", async () => {
+    hoisted.action = splitAction();
+    await render();
+    await act(async () => exitRows()[1].querySelector<HTMLButtonElement>(".autodecl__more")!.click());
+    const box = exitRows()[1].querySelector<HTMLInputElement>(
+      `input[aria-label="${t("auto.step.exitName")}"]`,
+    )!;
+    await act(async () => {
+      typeLine(box, "Rework");
+      leave(box);
+    });
+    expect(hoisted.renameExit).toHaveBeenCalledWith("action", 4, "Fix", "Rework");
+    await act(async () => {
+      [...exitRows()[1].querySelectorAll("button")]
+        .find((one) => one.textContent === t("auto.step.remove"))!
+        .click();
+    });
+    expect(hoisted.removeExit).toHaveBeenCalledWith("action", 4, "Fix");
+  });
+
+  it("saves its ways out as the next version from the head", async () => {
+    hoisted.action = splitAction({ saved: { version: 2, savedAt: "2026-12-01T09:00:00Z" }, unsaved: true });
+    await render();
+    await act(async () => {
+      buttons().find((one) => one.textContent === t("auto.saved.save"))!.click();
+    });
+    expect(hoisted.save).toHaveBeenCalledWith(4);
   });
 });

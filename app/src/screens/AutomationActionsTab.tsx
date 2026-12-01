@@ -35,6 +35,10 @@
 // **The built-ins are a third reach** (`AMB-D-964`), whichever is picked: Amenbo's own actions, listed
 // from the code's definition after the library's rows. Nothing moves one or builds one, so a row
 // carries the lock and no menu, and a press on it opens it to be read (`./AutomationBuiltinScreen`).
+// **The split by its input is made from its row** (`AMB-D-1234`): one is made per list of values, under
+// a name of its own, in a project's library, so its row carries a "make" that asks for the name — and,
+// with every project picked, which project — and opens the action made, which is listed with the
+// library's own rows from then on.
 //
 // **Shape says it, not a sentence** (`AMB-T-5525`). The narrowing is a square segmented switch,
 // apart from the round reach chip a row wears, so what can be pressed and what only labels do not
@@ -43,6 +47,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   addAutomationAction,
+  addAutomationValueSplit,
   removeAutomationAction,
   setAutomationActionScope,
   useAutomationActions,
@@ -57,6 +62,7 @@ import { ErrorNote } from "../components/ErrorNote";
 import { Icon } from "../components/Icon";
 import { Menu, MenuItem } from "../components/Menu";
 import { LockMark, ReachChip, usedCount } from "./automationParts";
+import { SPLIT_BY_VALUE } from "./automationLayout";
 import { SavedMark } from "./AutomationSaved";
 import type { AutomationActionCardDto } from "../bindings/bindings";
 
@@ -191,6 +197,8 @@ function Library({
   // Nothing while none is.
   const [born, setBorn] = useState<ReadonlySet<number> | null>(null);
   const [making, setMaking] = useState(false);
+  // Whether the row of the split by its input has its make form open under it.
+  const [splitting, setSplitting] = useState(false);
   const [words, setWords] = useState("");
   const [reach, setReach] = useState<Reach>("all");
   const shown = useMemo(
@@ -221,6 +229,13 @@ function Library({
     const before = new Set(rows.map((one) => one.card.id));
     await addAutomationAction(name, project);
     setMaking(false);
+    setBorn(before);
+  }
+
+  async function makeSplit(name: string, project: number) {
+    const before = new Set(rows.map((one) => one.card.id));
+    await addAutomationValueSplit(name, project);
+    setSplitting(false);
     setBorn(before);
   }
 
@@ -309,9 +324,24 @@ function Library({
                       {usedCount(one.usedBy)}
                     </span>
                   </button>
-                  {/* Nothing moves or deletes a built-in. */}
-                  <span className="actlib__moveslot" />
+                  {/* Nothing moves or deletes a built-in. The split by its input is made from here. */}
+                  <span className="actlib__moveslot">
+                    {one.key === SPLIT_BY_VALUE && !splitting && (
+                      <button
+                        type="button"
+                        className="actlib__more"
+                        title={t("auto.split.make")}
+                        aria-label={t("auto.split.make")}
+                        onClick={() => setSplitting(true)}
+                      >
+                        <Icon name="plus" />
+                      </button>
+                    )}
+                  </span>
                 </div>
+                {one.key === SPLIT_BY_VALUE && splitting && (
+                  <SplitAdd projectId={projectId} onMake={makeSplit} onCancel={() => setSplitting(false)} />
+                )}
               </li>
             ))}
           </ul>
@@ -549,6 +579,72 @@ function ActionAdd({
         type="button"
         className="btn btn--primary"
         disabled={making || name.trim() === "" || reach === null || (reach === "project" && project === null)}
+        onClick={() => void make()}
+      >
+        {t("auto.actions.makeOpen")}
+      </button>
+      <button type="button" className="btn" onClick={onCancel}>
+        {t("auto.actions.cancel")}
+      </button>
+      {error !== null && <ErrorNote>{error}</ErrorNote>}
+    </div>
+  );
+}
+
+/**
+ * **Make an action of the split by its input** (`AMB-D-1234`): a name, and the project whose library it
+ * goes into — asked only with every project picked. It is always a project's own: core makes it in one.
+ */
+function SplitAdd({
+  projectId,
+  onMake,
+  onCancel,
+}: {
+  projectId: number | null;
+  onMake: (name: string, project: number) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const [name, setName] = useState("");
+  const [into, setInto] = useState("");
+  const [making, setMaking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const project = projectId ?? (into === "" ? null : Number(into));
+
+  const make = async () => {
+    if (project === null) return;
+    setError(null);
+    setMaking(true);
+    try {
+      await onMake(name.trim(), project);
+    } catch (err) {
+      setError(errText(err));
+    } finally {
+      setMaking(false);
+    }
+  };
+
+  return (
+    <div className="actlib__make">
+      <input
+        {...asTyped}
+        className="actlib__makename"
+        aria-label={t("auto.split.makeName")}
+        placeholder={t("auto.split.makeName")}
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+      />
+      {projectId === null && (
+        <select aria-label={t("auto.new.which")} value={into} onChange={(e) => setInto(e.target.value)}>
+          <option value="">{t("auto.new.which")}</option>
+          {dataAdapter.listProjects().map((p) => (
+            <option key={p.id} value={String(p.id)}>{p.name}</option>
+          ))}
+        </select>
+      )}
+      <button
+        type="button"
+        className="btn btn--primary"
+        disabled={making || name.trim() === "" || project === null}
         onClick={() => void make()}
       >
         {t("auto.actions.makeOpen")}

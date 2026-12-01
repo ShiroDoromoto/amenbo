@@ -33,6 +33,12 @@
 // offered, since core refuses any other. The ways out it opens with are that axis's values, then the
 // one for a task carrying none.
 //
+// **The built-in that splits by its input is made before it is placed** (`AMB-D-1234`): one of it is
+// made per list of values, under a name of its own, in this project's library, and core refuses to
+// place the definition itself. So its row asks for a name and makes one, and the action made opens in
+// the project's list with the press that places it. Its values are written on its own screen
+// (`./AutomationValueSplit`), and a fresh one leaves only by the way out for a value that matches none.
+//
 // **On a line, the pressed way out comes to point at the new placement** and the new placement goes
 // on to where that way out used to (`insertAutomationAction`).
 //
@@ -48,8 +54,9 @@
 // starts with a task starts, which the launch check holds to, so the built-ins listed leave out the one
 // core marks as kept there (`startsARoleOnly`) — wherever the panel was opened, a role's start among
 // them.
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
+  addAutomationValueSplit,
   insertAutomationAction,
   insertAutomationActionAtExit,
   insertAutomationBuiltin,
@@ -63,7 +70,7 @@ import {
 import { asTyped } from "../core/keys";
 import { ErrorNote } from "../components/ErrorNote";
 import { errText, t, tf } from "../core/i18n";
-import { ERROR_EXIT, SPLIT_BY_DIM } from "./automationLayout";
+import { ERROR_EXIT, SPLIT_BY_DIM, SPLIT_BY_VALUE } from "./automationLayout";
 import { kindLabel } from "./automationPortKinds";
 import { ExitMark, ReachChip, usedCount, WhereMark, type WhereTo } from "./automationParts";
 import { SavedMark } from "./AutomationSaved";
@@ -129,9 +136,13 @@ export function placeKey(target: PlaceTarget): string {
 function Declared({
   inputs,
   exits,
+  builtin,
 }: {
   inputs: readonly AutomationPortDto[];
   exits: readonly { name: string; outputs: readonly { name: string }[] }[];
+  /** The built-in an action of one is made of — the split by its input — whose own way out is drawn in
+   *  the screen's words. */
+  builtin?: string;
 }) {
   const named = exits.filter((one) => one.name !== ERROR_EXIT);
   return (
@@ -158,11 +169,39 @@ function Declared({
           <ExitMark
             key={one.name}
             name={one.name}
+            builtin={builtin}
             outputs={one.outputs.map((out) => out.name)}
           />
         ))}
         <ExitMark name={ERROR_EXIT} />
       </span>
+    </div>
+  );
+}
+
+/**
+ * **The name a new action of the split by its input is made under**, and the press that makes it in
+ * this project's library. Nothing is made while the name is blank.
+ */
+function ValueSplitMake({ onMake }: { onMake: (name: string) => void }) {
+  const [name, setName] = useState("");
+  return (
+    <div className="autolib__axis">
+      <input
+        {...asTyped}
+        aria-label={t("auto.split.makeName")}
+        placeholder={t("auto.split.makeName")}
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+      />
+      <button
+        type="button"
+        className="btn btn--primary"
+        disabled={name.trim() === ""}
+        onClick={() => onMake(name.trim())}
+      >
+        {t("auto.split.make")}
+      </button>
     </div>
   );
 }
@@ -175,7 +214,9 @@ function Picked({ id, onPlace }: { id: number; onPlace: () => void }) {
       {action !== null && action.note.trim() !== "" && (
         <div className="autolib__note">{action.note}</div>
       )}
-      {action !== null && <Declared inputs={action.inputs} exits={action.exits} />}
+      {action !== null && (
+        <Declared inputs={action.inputs} exits={action.exits} builtin={action.builtin} />
+      )}
       <div>
         <button type="button" className="btn btn--primary" onClick={onPlace}>
           {t("auto.pic.placeDo")}
@@ -240,6 +281,27 @@ export function AutomationLibraryPanel({
     void write.then(() => onPlaced([]), (e: unknown) => setRefused(errText(e)));
   };
 
+  // **The action just made is the row the project's list did not hold before** — a write answers with
+  // an ack, never a body — and it is opened, with the press that places it, once it is there.
+  const [born, setBorn] = useState<ReadonlySet<number> | null>(null);
+  useEffect(() => {
+    if (born === null) return;
+    const fresh = actions.find((one) => !born.has(one.id));
+    if (fresh === undefined) return;
+    setBorn(null);
+    setWords("");
+    setPicked(fresh.id);
+  }, [actions, born]);
+  const makeSplit = (name: string) => {
+    if (projectId === null) return;
+    setRefused(null);
+    const before = new Set(actions.map((one) => one.id));
+    void addAutomationValueSplit(name, projectId).then(
+      () => setBorn(before),
+      (e: unknown) => setRefused(errText(e)),
+    );
+  };
+
   const w = words.trim().toLowerCase();
   const own = (global: boolean) =>
     actions.filter(
@@ -301,16 +363,20 @@ export function AutomationLibraryPanel({
                   : one.exits
               }
             />
-            <div>
-              <button
-                type="button"
-                className="btn btn--primary"
-                disabled={one.key === SPLIT_BY_DIM && splitAxis === undefined}
-                onClick={() => placeBuiltin(one.key)}
-              >
-                {t("auto.pic.placeDo")}
-              </button>
-            </div>
+            {one.key === SPLIT_BY_VALUE ? (
+              projectId !== null && <ValueSplitMake onMake={makeSplit} />
+            ) : (
+              <div>
+                <button
+                  type="button"
+                  className="btn btn--primary"
+                  disabled={one.key === SPLIT_BY_DIM && splitAxis === undefined}
+                  onClick={() => placeBuiltin(one.key)}
+                >
+                  {t("auto.pic.placeDo")}
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>

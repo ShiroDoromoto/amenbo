@@ -8,7 +8,9 @@
 // **It reads the definition, not an action.** A built-in's library action is only written the first
 // time one is placed, so the one list every entrance has is the code's (`useAutomationBuiltins`) —
 // and an action build screen opened on a built-in's action comes here too
-// (`./AutomationActionBuildScreen`), since its rows are the same definition written out.
+// (`./AutomationActionBuildScreen`), since its rows are the same definition written out — all but an
+// action of the split by its input, whose name and ways out a person writes on the build screen itself
+// (`./AutomationValueSplit`).
 //
 // **The declaration is written out in full here** (`BuiltinDecl`): its settings as well as what it
 // receives and its ways out. The library panel shows only the last two under a picked row, the same

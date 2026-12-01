@@ -982,7 +982,7 @@ pub fn action_discard(tx: &WriteTx<'_>, action_id: i64) -> Result<AutomationActi
 /// those ways out, the settings the action declares, the edges and wires drawn inside it, the step it
 /// opens first, and whether one run at a time may be inside it. Read either off the action's rows as
 /// they stand now ([`Self::live`]) or off one saved version of it, and asked the same way either way.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize)]
 pub(crate) struct ActionDef {
     pub action_id: i64,
     pub entry_step_id: Option<i64>,

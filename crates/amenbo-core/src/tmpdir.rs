@@ -140,13 +140,27 @@ pub fn make_room(path: &Path) -> std::io::Result<()> {
     builder.create(path)
 }
 
-/// **Remove a room and everything in it**, whether or not it was ever made. A path whose last part
-/// does not start with [`ROOM_PREFIX`] is left alone: the path is read off the store, and nothing
-/// else a row could name is this one's to remove.
+/// What the file of MCP servers a room's agent is handed is named by, after the room's own name.
+const ROOM_MCP_SUFFIX: &str = ".mcp.json";
+
+/// **Where the file of MCP servers handed to the agent in the room at `room` goes** (`AMB-D-1225`):
+/// beside the room and not in it, named by the room's name and [`ROOM_MCP_SUFFIX`], so the agent
+/// working in the room does not come across it, and it goes with the room ([`clear_room`]).
+pub fn room_mcp_config(room: &Path) -> PathBuf {
+    let mut name = room.file_name().map(std::ffi::OsStr::to_os_string).unwrap_or_default();
+    name.push(ROOM_MCP_SUFFIX);
+    room.with_file_name(name)
+}
+
+/// **Remove a room and everything in it**, whether or not it was ever made, and the file of MCP
+/// servers beside it ([`room_mcp_config`]). A path whose last part does not start with
+/// [`ROOM_PREFIX`] is left alone: the path is read off the store, and nothing else a row could name is
+/// this one's to remove.
 pub fn clear_room(path: &Path) {
     let ours = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(ROOM_PREFIX));
     if ours {
         let _ = std::fs::remove_dir_all(path);
+        let _ = std::fs::remove_file(room_mcp_config(path));
     }
 }
 
@@ -188,6 +202,20 @@ mod tests {
         std::fs::write(path.join("k7f2q9.md"), "in the room").unwrap();
         clear_room(&path);
         assert!(!path.exists(), "the room went with its files");
+        clear_room(&path);
+    }
+
+    /// The file of MCP servers stands beside the room, not in it, and goes when the room does.
+    #[test]
+    fn the_mcp_file_stands_beside_the_room_and_goes_with_it() {
+        let path = room_path().expect("a room");
+        let config = room_mcp_config(&path);
+        assert_eq!(config.parent(), path.parent(), "beside the room");
+        assert!(!config.starts_with(&path), "not in it");
+        make_room(&path).expect("made");
+        std::fs::write(&config, "{}").unwrap();
+        clear_room(&path);
+        assert!(!path.exists() && !config.exists(), "both went");
         clear_room(&path);
     }
 

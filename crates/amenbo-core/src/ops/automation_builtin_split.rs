@@ -37,7 +37,9 @@
 //! it is handed** (`AMB-D-1234`) — what a step before it put down, wired to its one input. The value is
 //! compared with each way out's name as it is, its surrounding whitespace dropped and nothing else; a
 //! value no way out is named, and an empty one, leave by [`UNMATCHED`]. That is not the step failing, so
-//! it is a way out of its own and not the error one.
+//! it is a way out of its own and not the error one. The split by an axis chooses by the task's value the
+//! same way, falling through to [`UNSORTED`]: the two differ only in where the value comes from and who
+//! writes the ways out, so they share the choosing ([`choose`]).
 //!
 //! **Its ways out are the list of values**, and a person writes them: one library action per list, in a
 //! project's library, made by [`value_action`] and named by whoever made it. What it does stays
@@ -53,7 +55,7 @@
 use rusqlite::Connection;
 
 use crate::error::{Error, Result};
-use crate::model::{AutomationPortKind, DimensionAppliesTo, DimensionCardinality, ERROR_EXIT};
+use crate::model::{AutomationPortKind, DimensionAppliesTo, DimensionCardinality, RunDefExit, ERROR_EXIT};
 use crate::ops::automation;
 use crate::ops::automation_builtin::{
     write_action, Builtin, BuiltinExit, BuiltinPort, Carry, Named, NeedsTask, Work,
@@ -236,6 +238,48 @@ pub(crate) fn refuse_to_widen(tx: &WriteTx<'_>, axis: i64, name: &str) -> Result
     )))
 }
 
+/// **What a value chooses among a split's ways out** — the one part the split by an axis and the split
+/// by its input share, so the two compare a value and fall through to their way out for no match alike
+/// (`AMB-D-1234`).
+#[derive(Debug, PartialEq, Eq)]
+enum Chosen<'v> {
+    /// A way out is named as the value, and it leaves by that one.
+    Named(&'v str),
+    /// The value is empty, or there is none.
+    Empty,
+    /// The value is named as the error way out, or as the way out for no match: neither is chosen by name.
+    Reserved(&'v str),
+    /// No way out is named as the value.
+    Unmatched(&'v str),
+}
+
+impl Chosen<'_> {
+    /// The way out it leaves by: the one named as the value, or `unmatched`.
+    fn exit(&self, unmatched: &str) -> String {
+        match self {
+            Chosen::Named(name) => name.to_string(),
+            _ => unmatched.to_string(),
+        }
+    }
+}
+
+/// **Choose the way out `value` names among `exits`.** The value is compared with each name as it is,
+/// its surrounding whitespace dropped and nothing else — case is not folded. Neither [`ERROR_EXIT`] nor
+/// `unmatched` is chosen by name: the first is for a step that failed, and the second is where a value
+/// that matches nothing goes.
+fn choose<'v>(value: Option<&'v str>, exits: &[RunDefExit], unmatched: &str) -> Chosen<'v> {
+    let value = value.map(str::trim).unwrap_or_default();
+    if value.is_empty() {
+        Chosen::Empty
+    } else if value == ERROR_EXIT || value == unmatched {
+        Chosen::Reserved(value)
+    } else if exits.iter().any(|e| e.name == value) {
+        Chosen::Named(value)
+    } else {
+        Chosen::Unmatched(value)
+    }
+}
+
 /// Leave by the way out of the task's value on the axis, or by [`UNSORTED`].
 fn split(carry: &Carry<'_, '_>) -> Result<Named> {
     let tx = carry.tx;
@@ -251,50 +295,38 @@ fn split(carry: &Carry<'_, '_>) -> Result<Named> {
         Some((_, value_id)) => read::dimension_value(tx.conn(), value_id)?,
         None => None,
     };
-    let declared = |name: &str| name != ERROR_EXIT && carry.exits.iter().any(|e| e.name == name);
+    let chosen = choose(value.as_ref().map(|v| v.name.as_str()), carry.exits, UNSORTED);
     let task = format!("AMB-T-{task_id}");
-    let (exit, report) = match value {
-        Some(value) if declared(&value.name) => {
-            let report = say(lang, "split", &[("task", &task), ("value", &value.name), ("axis", &dimension.name)]);
-            (value.name, report)
+    let axis = dimension.name.as_str();
+    let report = match chosen {
+        // A value named `UNSORTED` leaves by that way out as its own (`ways_out`).
+        Chosen::Named(value) | Chosen::Reserved(value @ UNSORTED) => {
+            say(lang, "split", &[("task", &task), ("value", value), ("axis", axis)])
         }
         // Its name is the error way out's, which gives no way out of its own (`ways_out`). It was on
         // the axis all along, so it is not said to have come after the launch.
-        Some(value) if value.name == ERROR_EXIT => (
-            UNSORTED.to_string(),
-            say(
-                lang,
-                "splitReserved",
-                &[("task", &task), ("value", &value.name), ("axis", &dimension.name), ("exit", UNSORTED)],
-            ),
-        ),
-        Some(value) => (
-            UNSORTED.to_string(),
-            say(lang, "splitLate", &[("task", &task), ("value", &value.name), ("axis", &dimension.name)]),
-        ),
-        None => (UNSORTED.to_string(), say(lang, "splitNone", &[("task", &task), ("axis", &dimension.name)])),
+        Chosen::Reserved(value) => {
+            say(lang, "splitReserved", &[("task", &task), ("value", value), ("axis", axis), ("exit", UNSORTED)])
+        }
+        Chosen::Unmatched(value) => say(lang, "splitLate", &[("task", &task), ("value", value), ("axis", axis)]),
+        Chosen::Empty => say(lang, "splitNone", &[("task", &task), ("axis", axis)]),
     };
-    Ok(Named { exit, report })
+    Ok(Named { exit: chosen.exit(UNSORTED), report })
 }
 
-/// **Leave by the way out named as the value handed in**, its surrounding whitespace dropped, or by
-/// [`UNMATCHED`] where no way out is named so or nothing was handed in. Neither [`ERROR_EXIT`] nor
-/// [`UNMATCHED`] is matched by name: the first is for a step that failed, and the second is where a value
-/// that matches nothing goes.
+/// **Leave by the way out named as the value handed in**, or by [`UNMATCHED`] where no way out is named
+/// so or nothing was handed in ([`choose`]).
 fn split_by_value(carry: &Carry<'_, '_>) -> Result<Named> {
     let lang = carry.tx.language();
-    let value = carry.input(SPLIT_INPUT).map(str::trim).unwrap_or_default();
-    if value.is_empty() {
-        return Ok(Named { exit: UNMATCHED.to_string(), report: say(lang, "splitValueEmpty", &[("exit", UNMATCHED)]) });
-    }
-    let matched = value != ERROR_EXIT && value != UNMATCHED && carry.exits.iter().any(|e| e.name == value);
-    Ok(match matched {
-        true => Named { exit: value.to_string(), report: say(lang, "splitValue", &[("value", value)]) },
-        false => Named {
-            exit: UNMATCHED.to_string(),
-            report: say(lang, "splitValueUnmatched", &[("value", value), ("exit", UNMATCHED)]),
-        },
-    })
+    let chosen = choose(carry.input(SPLIT_INPUT), carry.exits, UNMATCHED);
+    let report = match chosen {
+        Chosen::Named(value) => say(lang, "splitValue", &[("value", value)]),
+        Chosen::Empty => say(lang, "splitValueEmpty", &[("exit", UNMATCHED)]),
+        Chosen::Reserved(value) | Chosen::Unmatched(value) => {
+            say(lang, "splitValueUnmatched", &[("value", value), ("exit", UNMATCHED)])
+        }
+    };
+    Ok(Named { exit: chosen.exit(UNMATCHED), report })
 }
 
 /// The axis the action this step stands in splits by. A step deleted since the launch, or an axis
@@ -377,6 +409,42 @@ mod tests {
 
     fn names(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn ways(list: &[&str]) -> Vec<RunDefExit> {
+        list.iter()
+            .enumerate()
+            .map(|(i, name)| RunDefExit { id: i as i64, name: name.to_string(), outs: vec![], then: None, returns_to: None })
+            .collect()
+    }
+
+    /// **Both splits choose their way out alike** ([`choose`]): a name matched as it is, its surrounding
+    /// whitespace dropped and case not folded; nothing, or only whitespace, is empty; neither the error
+    /// way out nor the one for no match is chosen by name.
+    #[test]
+    fn a_value_chooses_the_way_out_of_its_name_alike_for_both_splits() {
+        for unmatched in [UNSORTED, UNMATCHED] {
+            let exits = ways(&[ERROR_EXIT, "技術", "OK", unmatched]);
+            let cases = [
+                (Some("技術"), Chosen::Named("技術")),
+                (Some(" 技術\n"), Chosen::Named("技術")),
+                (Some("ok"), Chosen::Unmatched("ok")),
+                (Some("企画"), Chosen::Unmatched("企画")),
+                (Some(ERROR_EXIT), Chosen::Reserved(ERROR_EXIT)),
+                (Some(unmatched), Chosen::Reserved(unmatched)),
+                (Some("  "), Chosen::Empty),
+                (None, Chosen::Empty),
+            ];
+            for (value, expected) in cases {
+                let chosen = choose(value, &exits, unmatched);
+                let leaves_by = match &expected {
+                    Chosen::Named(name) => name.to_string(),
+                    _ => unmatched.to_string(),
+                };
+                assert_eq!(chosen, expected, "{value:?} with {unmatched}");
+                assert_eq!(chosen.exit(unmatched), leaves_by, "{value:?} with {unmatched}");
+            }
+        }
     }
 
     /// **One action per axis, in the axis's project, with a way out per value and [`UNSORTED`] last.**

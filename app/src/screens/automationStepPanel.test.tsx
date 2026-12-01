@@ -74,6 +74,7 @@ vi.mock("../core/ipc", () => ({ invoke: () => Promise.resolve(null) }));
 
 import { t, tf, tn } from "../core/i18n";
 import { AutomationStepPanel } from "./AutomationStepPanel";
+import { choiceKey } from "./automationWires";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -577,6 +578,73 @@ describe("the panel of one spot", () => {
     expect(container.querySelector(".autostep__unfed")).not.toBeNull();
     await render({ automation: looped(1), placementId: 2 });
     expect(container.querySelector(".autostep__unfed")).toBeNull();
+  });
+
+  /// The wait's time input wins over the length its settings add up to (`AMB-D-1234`): the panel says
+  /// which of the two the wait goes by, as the input is or is not handed anything, and what the input
+  /// takes — the time an error way out hands on among what fits it.
+  it("says the wait goes by its time input where one is handed in, and by its settings where none is", async () => {
+    const waiting = (wired: boolean) =>
+      detail({
+        placements: [
+          spot({
+            id: 1,
+            name: "work",
+            exits: [
+              { id: 10, name: "完了", outputs: [] },
+              { id: 11, name: "*", outputs: [{ name: "時刻", kind: "value", required: false, fills: "time" }] },
+            ],
+          }),
+          spot({
+            id: 2,
+            name: "待つ",
+            builtin: "wait",
+            actionId: 6,
+            stepId: 12,
+            version: 2,
+            latestVersion: 2,
+            inputs: [{ name: "時刻", kind: "value", required: false }],
+            exits: [{ id: 20, name: "完了", outputs: [] }, { id: 21, name: "*", outputs: [] }],
+          }),
+        ],
+        edges: [{ id: 1, fromId: 1, exitName: "*", ends: "go", toId: 2 }],
+        wires: wired
+          ? [{ id: 3, fromId: 1, fromExitName: "*", fromPortName: "時刻", toId: 2, toPortName: "時刻" }]
+          : [],
+      } as Partial<AutomationDetailDto>);
+    const name = t("auto.bi.wait.time");
+    const said = () => container.querySelector("[data-wait]");
+
+    await render({ automation: waiting(false), placementId: 2 });
+    expect(said()?.getAttribute("data-wait")).toBe("length");
+    expect(said()?.textContent).toBe(tf("auto.step.waitByLength", { name }));
+    expect(container.textContent).toContain(t("auto.step.waitTimeHint"));
+    const input = selects().find((one) => one.getAttribute("aria-label") === name)!;
+    expect([...input.options].map((one) => one.value)).toContain(choiceKey(1, "*", "時刻"));
+
+    await render({ automation: waiting(true), placementId: 2 });
+    expect(said()?.getAttribute("data-wait")).toBe("time");
+    expect(said()?.textContent).toBe(tf("auto.step.waitByTime", { name }));
+  });
+
+  /// A placement on the first version has no time input, and a built-in is never moved onto a newer
+  /// version: the panel says it waits for its settings, and that a time is waited for by placing it anew.
+  it("says a wait on its first version has no time input and waits for its settings", async () => {
+    await render({
+      automation: detail({
+        placements: [spot({ name: "待つ", builtin: "wait", actionId: 6, version: 1, latestVersion: 2, inputs: [] })],
+      }),
+      placementId: 1,
+    });
+    const said = container.querySelector("[data-wait]");
+    expect(said?.getAttribute("data-wait")).toBe("length");
+    expect(said?.textContent).toBe(tf("auto.step.waitNoTime", { action: t("auto.bi.wait.name") }));
+    expect(container.textContent).not.toContain(t("auto.step.waitTimeHint"));
+  });
+
+  it("says nothing of a time over any spot but the wait", async () => {
+    await render({ automation: detail(), placementId: 1 });
+    expect(container.querySelector("[data-wait]")).toBeNull();
   });
 
   /// A family the action declares none of is left off, rather than drawn with a line saying so.

@@ -152,17 +152,43 @@ describe("the file face's two widths", () => {
 
 describe("whether a column was asked for", () => {
   it("is both of them on a device that has never said otherwise", () => {
-    expect(getRailShown()).toBe(true);
-    expect(getSideShown()).toBe(true);
+    expect(getRailShown(ONE)).toBe(true);
+    expect(getSideShown(ONE)).toBe(true);
+    expect(getRailShown(null)).toBe(true);
   });
 
   it("is remembered once one is closed, and again once it is opened", () => {
-    setRailShown(false);
-    setSideShown(false);
-    expect(getRailShown()).toBe(false);
-    expect(getSideShown()).toBe(false);
-    setRailShown(true);
-    expect(getRailShown()).toBe(true);
+    setRailShown(ONE, false);
+    setSideShown(ONE, false);
+    expect(getRailShown(ONE)).toBe(false);
+    expect(getSideShown(ONE)).toBe(false);
+    setRailShown(ONE, true);
+    expect(getRailShown(ONE)).toBe(true);
+  });
+
+  // The memo open in one project and closed in another (`AMB-D-1233`).
+  it("is kept per project, so closing one in one project leaves the other's open", () => {
+    setSideShown(ONE, false);
+    expect(getSideShown(TWO)).toBe(true);
+    expect(localStorage.getItem("amenbo.workspace.sideShown.1")).toBe("0");
+  });
+
+  // A build that opened every column on a project nothing had been kept for would undo, everywhere
+  // at once, the columns a person had closed while the answer was the device's.
+  it("is what the device kept, for a project that has kept nothing yet", () => {
+    localStorage.setItem("amenbo.workspace.railShown", "0");
+    localStorage.setItem("amenbo.workspace.sideShown", "0");
+    expect(getRailShown(TWO)).toBe(false);
+    expect(getSideShown(TWO)).toBe(false);
+    // And a project's own answer stands over it.
+    setRailShown(ONE, true);
+    expect(getRailShown(ONE)).toBe(true);
+  });
+
+  it("writes nothing for a face that is on no project yet", () => {
+    expect(setRailShown(null, false)).toBe(false);
+    expect(setSideShown(null, false)).toBe(false);
+    expect(localStorage.length).toBe(0);
   });
 });
 
@@ -245,28 +271,40 @@ describe("the tab column's own width", () => {
 
 describe("which half of the file face is up", () => {
   it("is the memo on a device that has never said otherwise", () => {
-    expect(getSideTab()).toBe("memo");
+    expect(getSideTab(ONE)).toBe("memo");
   });
 
   it("comes back as it was left, so the default is only ever the first run's", () => {
-    expect(setSideTab("files")).toBe("files");
-    expect(getSideTab()).toBe("files");
-    setSideTab("memo");
-    expect(getSideTab()).toBe("memo");
+    expect(setSideTab(ONE, "files")).toBe("files");
+    expect(getSideTab(ONE)).toBe("files");
+    setSideTab(ONE, "memo");
+    expect(getSideTab(ONE)).toBe("memo");
+  });
+
+  it("is kept per project", () => {
+    setSideTab(ONE, "files");
+    expect(getSideTab(TWO)).toBe("memo");
+  });
+
+  it("is what the device kept, for a project that has kept nothing yet", () => {
+    localStorage.setItem("amenbo.workspace.sideTab", "files");
+    expect(getSideTab(TWO)).toBe("files");
+    setSideTab(ONE, "memo");
+    expect(getSideTab(ONE)).toBe("memo");
   });
 
   it("reads as the memo where what was kept is not one of the two", () => {
     // An older build, or a store edited by hand: a word that is not an answer is not one.
-    localStorage.setItem("amenbo.workspace.sideTab", "tree");
-    expect(getSideTab()).toBe("memo");
+    localStorage.setItem("amenbo.workspace.sideTab.1", "tree");
+    expect(getSideTab(ONE)).toBe("memo");
   });
 
   /// The column shows nothing about git until somebody presses for it, so a run nobody asked on
   /// must not come up on the history (`AMB-D-905`).
   it("answers with the history but does not write it down", () => {
-    setSideTab("files");
-    expect(setSideTab("history")).toBe("history");
-    expect(getSideTab()).toBe("files");
+    setSideTab(ONE, "files");
+    expect(setSideTab(ONE, "history")).toBe("history");
+    expect(getSideTab(ONE)).toBe("files");
   });
 });
 
@@ -274,19 +312,30 @@ describe("which half of the rail is up", () => {
   /// What the rail has always drawn. A build that came up on the git half would take away, without
   /// being asked, the thing every reader of this column already knows is there.
   it("opens on the folder", () => {
-    expect(getRailTab()).toBe("files");
+    expect(getRailTab(ONE)).toBe("files");
   });
 
   it("comes back as it was left, so the default is only ever the first run's", () => {
-    expect(setRailTab("git")).toBe("git");
-    expect(getRailTab()).toBe("git");
-    setRailTab("files");
-    expect(getRailTab()).toBe("files");
+    expect(setRailTab(ONE, "git")).toBe("git");
+    expect(getRailTab(ONE)).toBe("git");
+    setRailTab(ONE, "files");
+    expect(getRailTab(ONE)).toBe("files");
+  });
+
+  it("is kept per project", () => {
+    setRailTab(ONE, "git");
+    expect(getRailTab(TWO)).toBe("files");
+  });
+
+  it("is what the device kept, for a project that has kept nothing yet", () => {
+    localStorage.setItem("amenbo.workspace.railTab", "git");
+    expect(getRailTab(TWO)).toBe("git");
+    expect(getRailTab(null)).toBe("git");
   });
 
   it("reads as the folder where what was kept is not one of the two", () => {
-    localStorage.setItem("amenbo.workspace.railTab", "history");
-    expect(getRailTab()).toBe("files");
+    localStorage.setItem("amenbo.workspace.railTab.1", "history");
+    expect(getRailTab(ONE)).toBe("files");
   });
 });
 

@@ -307,16 +307,17 @@ export function WorkspaceFace({
   const [show, setShow] = useState<{ target: string; cwd: string | null } | null>(null);
   const [width, setWidth] = useState(() => (typeof window === "undefined" ? 0 : window.innerWidth));
   // The columns beside the panes: whether each was asked for, and how wide the person has made it.
-  // Both are kept between runs, the wish for the device and the width for the project it was dragged
-  // in (`../talk/columns`). A column asked for is a column drawn — there is always room for one,
-  // which is what its ceiling is for (`AMB-D-816`). The widths start at the defaults because the face
-  // has no project until it is told which one it is on; the read below is what brings that project's
-  // own answers in. What the file face is drawn at is its narrow width — the wide one is `AMB-T-4253`.
-  const [railShown, setRailShownState] = useState(getRailShown);
+  // Both are kept between runs, for the project they were asked for in (`../talk/columns`). A column
+  // asked for is a column drawn — there is always room for one, which is what its ceiling is for
+  // (`AMB-D-816`). They start at what the device kept, and the widths at the defaults, because the
+  // face has no project until it is told which one it is on; the read below is what brings that
+  // project's own answers in. What the file face is drawn at is its narrow width — the wide one is
+  // `AMB-T-4253`.
+  const [railShown, setRailShownState] = useState(() => getRailShown(null));
   // Which half of the rail is up. It is held here rather than in the rail because the width the
   // column is drawn at is held here and the two halves are worth different widths — a row of git's
   // is a path and a mark and a count, and the whole of it has to fit (`../talk/columns`).
-  const [railTab, setRailTabState] = useState<RailTab>(getRailTab);
+  const [railTab, setRailTabState] = useState<RailTab>(() => getRailTab(null));
   // Whether the history has been pressed for. The column across the panes shows nothing about git
   // until it has been (`AMB-D-905`), so this is what puts its tab in that column's row — and it is
   // not kept, because a run nobody asked on should not come up on it.
@@ -341,13 +342,14 @@ export function WorkspaceFace({
   // Whichever half of the rail is up reads it, so one of the two always has it.
   const [gitPrefix, setGitPrefix] = useState("");
   // Whether the project tabs are drawn compact, and how wide they are while their names are drawn.
-  // The column itself is never closed (`./ProjectTabs`); both of these are kept for the device the way
-  // the wish above them is, because what the column draws is the same list of projects whichever one
-  // is on the screen (`AMB-D-848`, `../talk/columns`).
+  // The column itself is never closed (`./ProjectTabs`); both of these are kept for the device rather
+  // than per project the way the columns beside the panes are, because what the column draws is the
+  // same list of projects whichever one is on the screen (`AMB-D-848`, `AMB-D-1233`,
+  // `../talk/columns`).
   const [tabsCompact, setTabsCompactState] = useState(getTabsCompact);
   const [namedTabs, setNamedTabsState] = useState(getTabsWidth);
-  const [sideShown, setSideShownState] = useState(getSideShown);
-  const [railWidth, setRailWidthState] = useState(() => getRailWidth(null, getRailTab()));
+  const [sideShown, setSideShownState] = useState(() => getSideShown(null));
+  const [railWidth, setRailWidthState] = useState(() => getRailWidth(null, getRailTab(null)));
   const [narrowWidth, setNarrowWidthState] = useState(() => getSideNarrow(null));
   const [wideWidth, setWideWidthState] = useState(() => getSideWide(null));
   // Which of the two widths the column is drawn at. It is not kept: a width is how much room this
@@ -361,8 +363,8 @@ export function WorkspaceFace({
   // Which of the file face's two the panel shows. It is held here rather than there because the row
   // that switches between them is here: the panel is only on the screen while it is open, so a
   // switch living inside it could not be the one that opens it (`../files/FilesPanel`). What it
-  // starts as is this device's own answer, kept between runs (`../talk/columns`).
-  const [tab, setTabState] = useState<SideTab>(getSideTab);
+  // starts as is the project's own answer, kept between runs (`../talk/columns`).
+  const [tab, setTabState] = useState<SideTab>(() => getSideTab(null));
   // What each project's reading column is holding, kept by project (`Reading`). They are held here
   // rather than in either column because both answer to them: the tree in the rail marks the row the
   // file on top was opened from, and the column on the other side of the panes draws it
@@ -1292,26 +1294,27 @@ export function WorkspaceFace({
       if (e.key.toLowerCase() !== "f" || !(e.metaKey || e.ctrlKey) || !e.shiftKey || e.altKey) return;
       e.preventDefault();
       setSearchOpen(true);
-      setSideShownState(setSideShown(true));
-      setTabState(setSideTab("search"));
+      setSideShownState(setSideShown(layout.project, true));
+      setTabState(setSideTab(layout.project, "search"));
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, []);
+  }, [layout.project]);
 
-  /** Ask for a half. The answer is kept: which of the two a person is on is theirs, not the run's. */
+  /** Ask for a half. The answer is kept for the project: which of the two a person is on is theirs,
+   *  not the run's. */
   const takeTab = useCallback((which: SideTab) => {
-    setTabState(setSideTab(which));
-  }, []);
+    setTabState(setSideTab(layout.project, which));
+  }, [layout.project]);
 
-  /** Ask for a side, or put it away. The wish is kept either way — a person who closed the rail has
-   *  closed it, and it stays closed across runs until they ask for it again. */
+  /** Ask for a side, or put it away. The wish is kept either way — a person who closed the rail in a
+   *  project has closed it there, and it stays closed across runs until they ask for it again. */
   const wantRail = useCallback((want: boolean) => {
-    setRailShownState(setRailShown(want));
-  }, []);
+    setRailShownState(setRailShown(layout.project, want));
+  }, [layout.project]);
 
   const wantSide = useCallback((want: boolean) => {
-    setSideShownState(setSideShown(want));
+    setSideShownState(setSideShown(layout.project, want));
     // The column closing takes both git faces' tabs out of the row with it. Each is a face somebody
     // pressed for rather than one the column holds, so closing the column is where the press is
     // spent (`AMB-D-905`, `../files/GitHistory`, `../files/GitDiff`).
@@ -1320,7 +1323,7 @@ export function WorkspaceFace({
       setDiffOpen(false);
       setSearchOpen(false);
     }
-  }, []);
+  }, [layout.project]);
 
   /**
    * Open the history of the folder the window is on, in the column across the panes.
@@ -1425,7 +1428,7 @@ export function WorkspaceFace({
    * kept the number would answer a question they never asked.
    */
   const takeRailTab = useCallback((which: RailTab) => {
-    setRailTabState(setRailTab(which));
+    setRailTabState(setRailTab(layout.project, which));
     setRailWidthState(getRailWidth(layout.project, which));
   }, [layout.project]);
 
@@ -1449,11 +1452,27 @@ export function WorkspaceFace({
     [dragging, layout.project, railShown, railWidth, wide],
   );
 
-  // The widths this project was left at, read again whenever the rail moves to another project: they
-  // are kept per project, because what one project wants beside its panes is not what the next does
-  // (`AMB-D-835`, `../talk/columns`). A project nothing has been kept for is drawn at the defaults.
+  // The columns this project was left with, read again whenever the rail moves to another project:
+  // which of them is open, which half and face each is on, and how wide. They are kept per project,
+  // because what one project wants beside its panes is not what the next does (`AMB-D-835`,
+  // `AMB-D-1233`, `../talk/columns`). A project nothing has been kept for is drawn with what the
+  // device kept before these were per project, and at the default widths.
   useEffect(() => {
-    setRailWidthState(getRailWidth(layout.project, railTab));
+    const rail = getRailTab(layout.project);
+    const side = getSideShown(layout.project);
+    setRailShownState(getRailShown(layout.project));
+    setRailTabState(rail);
+    setSideShownState(side);
+    setTabState(getSideTab(layout.project));
+    // A project arrived at with the column closed closes it the way the cross does, taking the faces
+    // somebody pressed for with it (`wantSide`).
+    if (!side) {
+      setHistoryOpen(false);
+      setDiffOpen(false);
+      setSearchOpen(false);
+    }
+    // The rail's width is the half this project is on, not the half the last one was on.
+    setRailWidthState(getRailWidth(layout.project, rail));
     setNarrowWidthState(getSideNarrow(layout.project));
     setWideWidthState(getSideWide(layout.project));
     // And standing on the narrow step, which is where a project is arrived at: the wide one is asked
@@ -1463,8 +1482,6 @@ export function WorkspaceFace({
     // What the column is holding is not touched here at all: each project's files are kept under
     // that project and the face simply draws the one it is on, so moving away leaves them where
     // they are and coming back finds them (`Reading`).
-    // Only a move to another project; a change of tab reads the rail's width where it is made (`takeRailTab`).
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [layout.project]);
 
   // A window that has shrunk cannot leave a column with the middle's room in it. Each is measured

@@ -1,0 +1,140 @@
+# Whether each column beside the panes is open is the person's, and it is kept for the project they
+# opened or closed it in. This is the road that says so: columns put away in one project are still up
+# in the next, and still put away on coming back.
+#
+# ── Why it is kept per project at all ────────────────────────────────────────────────────────────
+# A reader who keeps the memo open beside one project's work and closed beside another's is saying
+# something about that project's work. One answer for the whole device would put whichever was touched
+# last on both, and the reader would be closing in one project what they had just opened in the other.
+# The widths were already kept this way; whether the column is there at all goes with them.
+#
+# ── Why both columns, and why closed rather than opened ──────────────────────────────────────────
+# They are put away by different controls and kept under different answers, so each is walked. Both
+# start open, so it is the close that says anything: a face that kept nothing would pass every reading
+# of an open column.
+#
+# ── Why the other project is read before coming back ─────────────────────────────────────────────
+# Coming back to the first project and finding the columns closed proves nothing on its own: a face
+# keeping one answer for the device would pass it. The reading in the second project is the half that
+# such a face fails — it would draw that project with both columns gone, though nobody closed them
+# there.
+#
+# ── The screen road alone ────────────────────────────────────────────────────────────────────────
+# Whether a column is open is a thing on a screen, and the binary is handed paths.
+id: find-each-projects-columns-open-or-closed-the-way-you-left-them
+title: Whether each column beside the panes is open is kept for the project it was opened or closed in, so another project keeps its own and the first is as it was left on coming back
+description: >
+  Raise two projects, each with a folder of its own. In the first, put the folders and the file panel
+  away. Go to the second project: both columns are up, nothing having been put away there. Go back to
+  the first: both are still put away.
+
+given:
+  - type: action
+    domain: project
+    op: create
+    with:
+      name: Greenhouse
+      dir: greenhouse
+    as: greenhouse
+
+  - type: action
+    domain: project
+    op: create
+    with:
+      name: Boathouse
+      dir: boathouse
+    as: boathouse
+
+steps_gui:
+  - type: action
+    domain: workspace
+    op: show-face
+    with:
+      face: workspace
+
+  # Which project the face opens on is the run's business, so the road presses for the one it means
+  # to close the columns in rather than reading whichever was selected.
+  - type: action
+    domain: workspace
+    op: go-project
+    with:
+      project: Greenhouse
+
+  # Both are there to begin with, which is the state the close is measured from.
+  - type: assert
+    domain: workspace
+    op: side
+    with:
+      side: rail
+
+  - type: assert
+    domain: workspace
+    op: side
+    with:
+      side: files
+
+  - type: action
+    domain: workspace
+    op: hide-side
+    with:
+      side: rail
+
+  - type: action
+    domain: workspace
+    op: hide-side
+    with:
+      side: files
+
+  - type: assert
+    domain: workspace
+    op: side
+    with:
+      side: rail
+      present: false
+
+  - type: assert
+    domain: workspace
+    op: side
+    with:
+      side: files
+      present: false
+
+  # The other project, where nothing was put away. The half a device-wide answer would fail.
+  - type: action
+    domain: workspace
+    op: go-project
+    with:
+      project: Boathouse
+
+  - type: assert
+    domain: workspace
+    op: side
+    with:
+      side: rail
+
+  - type: assert
+    domain: workspace
+    op: side
+    with:
+      side: files
+
+  # And back, where both were put away and still are.
+  - type: action
+    domain: workspace
+    op: go-project
+    with:
+      project: Greenhouse
+
+  - type: assert
+    domain: workspace
+    op: side
+    with:
+      side: rail
+      present: false
+
+  - type: assert
+    domain: workspace
+    op: side
+    with:
+      side: files
+      present: false

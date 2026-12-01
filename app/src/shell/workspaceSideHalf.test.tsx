@@ -4,8 +4,9 @@
 // The panel opens on the memo, and the reason is not which of the two is used more: the memo is
 // opened by a person who wants it, and nothing is lost by its being closed (`../talk/columns`).
 // After the first run the default has nothing to say — what is up is whichever half the person left
-// up, which is this device's own answer and is kept between runs. With no file open, the files half
-// is drawn as the memo.
+// up, which is the project's own answer and is kept between runs — or, for a project that has kept
+// none yet, the one this device kept before the answer was per project. With no file open, the files
+// half is drawn as the memo.
 //
 // **The top row does not choose a half.** It opens the column and closes it, and the half is the
 // column's own row of tabs (`../files/FilesPanel`), so what is pinned here is the answer being kept
@@ -68,7 +69,7 @@ const mount = async () => {
 };
 
 beforeEach(() => {
-  // What half is up is kept on the device, so a test that inherited the last one's answer would be
+  // What half is up is kept between runs, so a test that inherited the last one's answer would be
   // testing the run before it (`../talk/columns`).
   localStorage.clear();
   // Wide enough for the panes to have columns beside them rather than drawers.
@@ -96,9 +97,20 @@ describe("the half the file face opens on", () => {
   // was kept (`../files/FilesPanel`) — and drawing it leaves the kept answer as it was.
   it("is the memo while nothing is open, without rewriting the half that was up last", async () => {
     localStorage.setItem("amenbo.workspace.sideTab", "files");
+    localStorage.setItem("amenbo.workspace.sideTab.1", "files");
     await mount();
     expect(q(".memo__field")).not.toBeNull();
+    // Neither the project's answer nor the device's one it stands over.
+    expect(localStorage.getItem("amenbo.workspace.sideTab.1")).toBe("files");
     expect(localStorage.getItem("amenbo.workspace.sideTab")).toBe("files");
+  });
+
+  // Put away in this project, it stays put away in this project and nowhere else (`AMB-D-1233`).
+  it("keeps the column put away for the project it was put away in", async () => {
+    await mount();
+    await click(bar(t("files.side")));
+    expect(localStorage.getItem("amenbo.workspace.sideShown.1")).toBe("0");
+    expect(localStorage.getItem("amenbo.workspace.sideShown")).toBeNull();
   });
 
   it("is put away and brought back by the one control, on the half it was left on", async () => {

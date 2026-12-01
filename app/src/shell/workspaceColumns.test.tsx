@@ -17,8 +17,9 @@ const hoisted = vi.hoisted(() => ({ folders: [{ path: "/repo", exists: true }] }
 vi.mock("../talk/agent", () => ({
   mountAgentFrame: () => Promise.resolve(() => {}),
 }));
+// Two projects, because which columns are open is kept for each of them (`AMB-D-1233`).
 vi.mock("../mock/adapter", () => ({
-  dataAdapter: { listProjects: () => [{ id: 1, name: "amenbo" }] },
+  dataAdapter: { listProjects: () => [{ id: 1, name: "amenbo" }, { id: 2, name: "other" }] },
 }));
 vi.mock("../core/boundFolders", () => ({
   useBoundFolders: () => ({ all: hoisted.folders, live: hoisted.folders, answered: true }),
@@ -26,7 +27,7 @@ vi.mock("../core/boundFolders", () => ({
 
 import { WorkspaceFace } from "./WorkspaceFace";
 import {
-  RAIL_DEFAULT, SIDE_NARROW_DEFAULT, SIDE_WIDE_DEFAULT, TABS_COMPACT_WIDTH, TABS_DEFAULT,
+  RAIL_DEFAULT, RAIL_GIT_DEFAULT, SIDE_NARROW_DEFAULT, SIDE_WIDE_DEFAULT, TABS_COMPACT_WIDTH, TABS_DEFAULT,
 } from "../talk/columns";
 import { t } from "../core/i18n";
 
@@ -44,6 +45,12 @@ const click = async (el: HTMLElement | null) => {
 const bar = (name: string) =>
   [...container.querySelectorAll<HTMLElement>(".workspace__bar button")]
     .find((one) => (one.getAttribute("aria-label") ?? one.textContent) === name) ?? null;
+
+/** Go to the project named, by its tab. */
+const goTo = async (name: string) => {
+  await click([...container.querySelectorAll<HTMLElement>(".ptabs__tab")]
+    .find((one) => one.textContent?.includes(name)) ?? null);
+};
 
 const mount = async () => {
   await act(async () => {
@@ -171,6 +178,57 @@ describe("closing a column, and opening it again", () => {
     root = createRoot(container);
     await mount();
     expect(q(".workspace__column--rail")).toBeNull();
+  });
+
+  // The memo open in one project and closed in another: one answer for the device would put
+  // whichever was touched last on both (`AMB-D-1233`).
+  it("keeps the answer for the project it was given in, and brings each back on the way to it", async () => {
+    await mount();
+    await click(bar(t("face.railFolders")));
+    await click(bar(t("files.side")));
+    expect(q(".workspace__column--rail")).toBeNull();
+    expect(q(".workspace__column--side")).toBeNull();
+
+    await goTo("other");
+    expect(q(".workspace__column--rail")).not.toBeNull();
+    expect(q(".workspace__column--side")).not.toBeNull();
+
+    await goTo("amenbo");
+    expect(q(".workspace__column--rail")).toBeNull();
+    expect(q(".workspace__column--side")).toBeNull();
+  });
+
+  // The half of the rail is the project's too, and the width it is drawn at follows the half the
+  // project arrived at is on rather than the one the last project was on.
+  it("brings back the half of the rail each project was left on, at that half's width", async () => {
+    await mount();
+    const tabOn = () => container.querySelector(".rail__tab--on")?.textContent ?? null;
+    const railW = () => (q(".workspace") as HTMLElement).style.getPropertyValue("--rail-w");
+    await click([...container.querySelectorAll<HTMLElement>(".rail__tab")]
+      .find((one) => one.textContent === t("git.tabGit")) ?? null);
+    expect(tabOn()).toBe(t("git.tabGit"));
+    expect(railW()).toBe(`${RAIL_GIT_DEFAULT}px`);
+
+    await goTo("other");
+    expect(tabOn()).toBe(t("git.tabFiles"));
+    expect(railW()).toBe(`${RAIL_DEFAULT}px`);
+
+    await goTo("amenbo");
+    expect(tabOn()).toBe(t("git.tabGit"));
+    expect(railW()).toBe(`${RAIL_GIT_DEFAULT}px`);
+  });
+
+  // A build that opened every column on a project nothing had been kept for would undo, on every
+  // project at once, the columns a person had closed while the answer was the device's.
+  it("comes up on a project that has kept nothing with what the device kept", async () => {
+    localStorage.setItem("amenbo.workspace.railShown", "0");
+    localStorage.setItem("amenbo.workspace.sideShown", "0");
+    await mount();
+    expect(q(".workspace__column--rail")).toBeNull();
+    expect(q(".workspace__column--side")).toBeNull();
+    await goTo("other");
+    expect(q(".workspace__column--rail")).toBeNull();
+    expect(q(".workspace__column--side")).toBeNull();
   });
 });
 

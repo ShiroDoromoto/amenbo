@@ -41,7 +41,11 @@
 //
 // **A built-in's action is read as its definition** (`./AutomationBuiltinScreen`). Its rows are Amenbo's
 // own and core refuses every edit of them (`AMB-D-964`), so a box on a picture opening one lands on the
-// screen that draws what it does rather than on steps nobody can change.
+// screen that draws what it does rather than on steps nobody can change. **The split by its input is the
+// one exception** (`AMB-D-1234`): a person names each action of it and writes its ways out, so it keeps
+// this screen's head — what is saved, "Save" and "Discard changes" — and draws its name and ways out
+// where the picture would be (`./AutomationValueSplit`). The step inside stays Amenbo's, so there is no
+// picture of it and no "Edit".
 //
 // **Which step is pressed is the screen's, not the picture's**, for the automation screen's reason:
 // the picture marks that box and the panel draws that step, so it is held where both can see it. A
@@ -55,8 +59,8 @@
 // (`./AutomationBuildScreen`). "Discard changes" puts the draft back as the newest version holds it
 // (`AMB-D-961`). Save asks only what the action answers for on its own, and while there is something
 // unsaved its reasons are listed under the head; one about a step opens that step. Neither press is
-// held down by a run going on an automation placing the action (`AMB-D-1015`). A built-in never
-// reaches here, so it has neither.
+// held down by a run going on an automation placing the action (`AMB-D-1015`). A built-in reaches here
+// only as an action of the split by its input, which has both, since its ways out are saved as versions.
 import { useLayoutEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AutomationActionDeclaresPanel } from "./AutomationActionDeclaresPanel";
@@ -67,6 +71,7 @@ import { useSaved } from "./AutomationSaved";
 import { ReachChip, usedCount } from "./automationParts";
 import { AutomationPicture } from "./AutomationPicture";
 import { AutomationStepAdd, type AddTarget } from "./AutomationStepAdd";
+import { AutomationValueSplit, valueSplitKind } from "./AutomationValueSplit";
 import {
   discardAutomationAction,
   editAutomationAction,
@@ -76,7 +81,7 @@ import {
 } from "../core/automations";
 import { confirmDialog } from "../core/dialog";
 import type { WhereTo } from "./automationParts";
-import { actionGraph } from "./automationLayout";
+import { actionGraph, SPLIT_BY_VALUE } from "./automationLayout";
 import { errSentence, errText, t, tf } from "../core/i18n";
 import { asTyped } from "../core/keys";
 import { ErrorNote } from "../components/ErrorNote";
@@ -333,7 +338,10 @@ export function AutomationActionBuildScreen({
     out: t("auto.pic.actionOut"),
   };
 
-  if (action?.builtin !== undefined) {
+  // An action of the split by its input is written here, its name and ways out; any other built-in is
+  // read as its definition.
+  const splits = action?.builtin === SPLIT_BY_VALUE;
+  if (action?.builtin !== undefined && !splits) {
     return (
       <AutomationBuiltinScreen
         builtinKey={action.builtin}
@@ -357,6 +365,12 @@ export function AutomationActionBuildScreen({
         <span className="actbuild__name">{action?.name ?? ""}</span>
         {action !== null && (
           <>
+            {splits && (
+              <span className="actscope actscope--builtin">
+                <em aria-hidden="true" />
+                {valueSplitKind()}
+              </span>
+            )}
             <ReachChip global={action.global} />
             <span className="actdecl__used">{usedCount(action.usedBy)}</span>
             {saved.head}
@@ -381,14 +395,16 @@ export function AutomationActionBuildScreen({
               >
                 {t("auto.saved.discard")}
               </button>
-              <button
-                type="button"
-                className={part === "about" ? "btn btn--on" : "btn"}
-                aria-pressed={part === "about"}
-                onClick={() => pickPart("about")}
-              >
-                {t("auto.act.edit")}
-              </button>
+              {!splits && (
+                <button
+                  type="button"
+                  className={part === "about" ? "btn btn--on" : "btn"}
+                  aria-pressed={part === "about"}
+                  onClick={() => pickPart("about")}
+                >
+                  {t("auto.act.edit")}
+                </button>
+              )}
             </>
           )}
           {headEnd}
@@ -402,10 +418,11 @@ export function AutomationActionBuildScreen({
               <div className="autolaunch__head">{t("auto.saved.blocked")}</div>
               <ul className="autolaunch__blocks">
                 {saveBlocks.map((block, nth) => {
-                  // A reason about one step opens that step, the way pressing its box does.
-                  const inside = action?.steps.find(
-                    (one) => String(one.id) === block.fields.inside_step,
-                  );
+                  // A reason about one step opens that step, the way pressing its box does. The step
+                  // inside a split by its input is Amenbo's and is not drawn, so nothing opens it.
+                  const inside = splits
+                    ? undefined
+                    : action?.steps.find((one) => String(one.id) === block.fields.inside_step);
                   return (
                     <li key={`${block.code}-${nth}`}>
                       {inside === undefined ? (
@@ -435,114 +452,128 @@ export function AutomationActionBuildScreen({
 
       {action !== null && <AutomationHeldBy runs={action.heldBy} withAutomation onGoToRun={onGoToRun} />}
 
-      <div className="actbuild__canvashead">
-        <span className="actbuild__sec">{t("auto.act.stepsPlace")}</span>
-        {action !== null && action.steps.length > 0 && (
-          <button
-            type="button"
-            className="btn"
-            onClick={() => setAdding({ picture: "action", actionId: action.id })}
-          >
-            {t("auto.act.stepAdd")}
-          </button>
-        )}
-      </div>
-      <div className="actbuild__canvas">
-        <AutomationPicture
-          graph={actionGraph(action)}
-          insertLabel={t("auto.act.insert")}
-          selectedBoxId={step ?? undefined}
-          onPickBox={pickBox}
-          onInsert={(edgeId) => setAdding({ picture: "action", edgeId })}
-          onOpenExit={({ boxId, exitName }) => setAdding({ picture: "action", fromId: boxId, exitName })}
-          selectedPart={part === "in" || part === "out" ? part : undefined}
-          onPickPart={pickPart}
-        />
-        {action !== null && action.steps.length === 0 && (
-          <button
-            type="button"
-            className="btn btn--primary"
-            onClick={() => setAdding({ picture: "action", actionId: action.id })}
-          >
-            {t("auto.act.firstStep")}
-          </button>
-        )}
-      </div>
-
-      {action !== null && part !== null && (
-        <Panel
-          // Each part, and each step below, is its own panel, and opens at its head.
-          key={part}
-          place={partPlace[part]}
-          title={action.name}
-          onRename={
-            part === "about" ? (to) => void run(editAutomationAction(action.id, { name: to })) : undefined
+      {action !== null && splits && (
+        <AutomationValueSplit
+          action={action}
+          run={run}
+          placedOn={
+            <PlacedOn placedOn={action.placedOn} latest={action.saved?.version} onGoTo={onGoToAutomation} />
           }
-          onClose={() => setPart(null)}
-        >
-          {part === "about" ? (
-            <>
-              <Sec title={t("auto.actions.note")}>
-                <textarea
-                  {...asTyped}
-                  rows={3}
-                  aria-label={t("auto.actions.note")}
-                  placeholder={t("auto.actions.notePlaceholder")}
-                  value={note}
-                  onChange={(e) => setNote(e.target.value)}
-                  onBlur={() =>
-                    note !== action.note && void run(editAutomationAction(action.id, { note }))
-                  }
-                />
-              </Sec>
-              <div className="autostep__pair">
-                <span className="autostep__label">{t("auto.actions.reach")}</span>
-                <span>
-                  <ReachChip global={action.global} />
-                </span>
-              </div>
-              <div className="autostep__pair">
-                <span className="autostep__label">{t("auto.actions.oneAtATime")}</span>
-                <span>
-                  <button
-                    type="button"
-                    className={action.oneAtATime ? "autogive__tog autogive__tog--on" : "autogive__tog"}
-                    aria-pressed={action.oneAtATime}
-                    onClick={() =>
-                      void run(editAutomationAction(action.id, { oneAtATime: !action.oneAtATime }))
-                    }
-                  >
-                    {t("auto.actions.oneAtATimeWait")}
-                  </button>
-                </span>
-              </div>
-              <Sec title={t("auto.act.placedOn")}>
-                <PlacedOn placedOn={action.placedOn} latest={action.saved?.version} onGoTo={onGoToAutomation} />
-              </Sec>
-            </>
-          ) : (
-            <AutomationActionDeclaresPanel action={action} part={part} run={run} />
-          )}
-        </Panel>
+        />
       )}
 
-      {pressed !== null && part === null && (
-        <Panel
-          key={pressed.id}
-          place={t("auto.act.step")}
-          title={pressed.name}
-          onRename={(to) => void run(editAutomationStep(pressed.id, { name: to }))}
-          onClose={() => setStep(null)}
-        >
-          <AutomationActionStepPanel
-            action={action}
-            stepId={step}
-            onRemoved={() => setStep(null)}
-            onPutNext={(exitName) => {
-              if (step !== null) setAdding({ picture: "action", fromId: step, exitName });
-            }}
-          />
-        </Panel>
+      {!splits && (
+        <>
+          <div className="actbuild__canvashead">
+            <span className="actbuild__sec">{t("auto.act.stepsPlace")}</span>
+            {action !== null && action.steps.length > 0 && (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setAdding({ picture: "action", actionId: action.id })}
+              >
+                {t("auto.act.stepAdd")}
+              </button>
+            )}
+          </div>
+          <div className="actbuild__canvas">
+            <AutomationPicture
+              graph={actionGraph(action)}
+              insertLabel={t("auto.act.insert")}
+              selectedBoxId={step ?? undefined}
+              onPickBox={pickBox}
+              onInsert={(edgeId) => setAdding({ picture: "action", edgeId })}
+              onOpenExit={({ boxId, exitName }) => setAdding({ picture: "action", fromId: boxId, exitName })}
+              selectedPart={part === "in" || part === "out" ? part : undefined}
+              onPickPart={pickPart}
+            />
+            {action !== null && action.steps.length === 0 && (
+              <button
+                type="button"
+                className="btn btn--primary"
+                onClick={() => setAdding({ picture: "action", actionId: action.id })}
+              >
+                {t("auto.act.firstStep")}
+              </button>
+            )}
+          </div>
+
+          {action !== null && part !== null && (
+            <Panel
+              // Each part, and each step below, is its own panel, and opens at its head.
+              key={part}
+              place={partPlace[part]}
+              title={action.name}
+              onRename={
+                part === "about" ? (to) => void run(editAutomationAction(action.id, { name: to })) : undefined
+              }
+              onClose={() => setPart(null)}
+            >
+              {part === "about" ? (
+                <>
+                  <Sec title={t("auto.actions.note")}>
+                    <textarea
+                      {...asTyped}
+                      rows={3}
+                      aria-label={t("auto.actions.note")}
+                      placeholder={t("auto.actions.notePlaceholder")}
+                      value={note}
+                      onChange={(e) => setNote(e.target.value)}
+                      onBlur={() =>
+                        note !== action.note && void run(editAutomationAction(action.id, { note }))
+                      }
+                    />
+                  </Sec>
+                  <div className="autostep__pair">
+                    <span className="autostep__label">{t("auto.actions.reach")}</span>
+                    <span>
+                      <ReachChip global={action.global} />
+                    </span>
+                  </div>
+                  <div className="autostep__pair">
+                    <span className="autostep__label">{t("auto.actions.oneAtATime")}</span>
+                    <span>
+                      <button
+                        type="button"
+                        className={action.oneAtATime ? "autogive__tog autogive__tog--on" : "autogive__tog"}
+                        aria-pressed={action.oneAtATime}
+                        onClick={() =>
+                          void run(editAutomationAction(action.id, { oneAtATime: !action.oneAtATime }))
+                        }
+                      >
+                        {t("auto.actions.oneAtATimeWait")}
+                      </button>
+                    </span>
+                  </div>
+                  <Sec title={t("auto.act.placedOn")}>
+                    <PlacedOn placedOn={action.placedOn} latest={action.saved?.version} onGoTo={onGoToAutomation} />
+                  </Sec>
+                </>
+              ) : (
+                <AutomationActionDeclaresPanel action={action} part={part} run={run} />
+              )}
+            </Panel>
+          )}
+
+          {pressed !== null && part === null && (
+            <Panel
+              key={pressed.id}
+              place={t("auto.act.step")}
+              title={pressed.name}
+              onRename={(to) => void run(editAutomationStep(pressed.id, { name: to }))}
+              onClose={() => setStep(null)}
+            >
+              <AutomationActionStepPanel
+                action={action}
+                stepId={step}
+                onRemoved={() => setStep(null)}
+                onPutNext={(exitName) => {
+                  if (step !== null) setAdding({ picture: "action", fromId: step, exitName });
+                }}
+              />
+            </Panel>
+          )}
+        </>
       )}
 
       {adding !== null && (

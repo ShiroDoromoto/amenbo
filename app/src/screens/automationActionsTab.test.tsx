@@ -18,7 +18,9 @@
 //
 // And on the built-ins (`AMB-D-964`): **they are listed after the library's rows whichever is picked,
 // saying they are Amenbo's own** under a lock, narrowed by their own segment and by the box; **a press
-// opens one to be read**, by its key; and **nothing on the row moves one**.
+// opens one to be read**, by its key; and **nothing on the row moves one**. **The one that splits by its
+// input is made from its row** (`AMB-D-1234`): a name, the project where every project is picked, and
+// the action made is opened.
 //
 // And on the row's "⋯" (`AMB-T-5525`): **moving and deleting are each picked, then confirmed under
 // the row**, so nothing is written on the first press whichever it is — and **every row carries it,
@@ -39,6 +41,7 @@ const hoisted = vi.hoisted(() => ({
   add: vi.fn(async (_name: string, _project: number | null) => {}),
   scope: vi.fn(async (_id: number, _project: number | null) => {}),
   remove: vi.fn(async (_id: number) => {}),
+  makeSplit: vi.fn(async (_name: string, _project: number) => {}),
 }));
 
 vi.mock("../core/automations", () => ({
@@ -48,6 +51,7 @@ vi.mock("../core/automations", () => ({
   addAutomationAction: hoisted.add,
   setAutomationActionScope: hoisted.scope,
   removeAutomationAction: hoisted.remove,
+  addAutomationValueSplit: hoisted.makeSplit,
 }));
 vi.mock("../mock/adapter", () => ({
   dataAdapter: { listProjects: () => [{ id: 1, name: "amenbo" }, { id: 2, name: "site" }] },
@@ -557,5 +561,70 @@ describe("the built-ins", () => {
     });
     expect(container.textContent).not.toContain(t("auto.actions.makeFirst"));
     expect(rows()[0]).toContain("Take a task");
+  });
+});
+
+describe("making an action of the split by its input", () => {
+  const split: AutomationBuiltinDto = {
+    key: "split_by_value",
+    name: "Branch on input",
+    does: "leaves by the way out named as the value",
+    steps: [],
+    halts: [],
+    settings: [],
+    inputs: [{ name: "Value", kind: "value", required: false }],
+    exits: [{ name: "当てはまらない", outputs: [] }],
+    usedBy: 0,
+    startsARoleOnly: false,
+  };
+
+  beforeEach(() => {
+    hoisted.actions = [action({ id: 3, name: "Review" })];
+    hoisted.builtins = [split];
+    hoisted.makeSplit.mockClear();
+  });
+  afterEach(() => {
+    hoisted.builtins = [];
+  });
+
+  const splitName = () =>
+    container.querySelector<HTMLInputElement>(`input[aria-label="${t("auto.split.makeName")}"]`)!;
+
+  it("asks for a name on the row, makes it in the project picked and opens it", async () => {
+    await render();
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>(`button[aria-label="${t("auto.split.make")}"]`)!.click();
+    });
+    expect(exact(t("auto.actions.makeOpen")).disabled).toBe(true);
+    await act(async () => type(splitName(), " Verdict "));
+    await act(async () => { exact(t("auto.actions.makeOpen")).click(); });
+    expect(hoisted.makeSplit).toHaveBeenCalledWith("Verdict", 1);
+    hoisted.actions = [...hoisted.actions, action({ id: 8, name: "Verdict" })];
+    await render();
+    expect(opened).toEqual([8]);
+  });
+
+  it("asks which project where every project is picked", async () => {
+    await act(async () => {
+      root.render(
+        createElement(AutomationActionsTab, {
+          projectId: null,
+          onOpen: (id: number) => opened.push(id),
+          onOpenBuiltin: openBuiltin,
+        }),
+      );
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>(`button[aria-label="${t("auto.split.make")}"]`)!.click();
+    });
+    await act(async () => type(splitName(), "Verdict"));
+    expect(exact(t("auto.actions.makeOpen")).disabled).toBe(true);
+    const which = container.querySelector<HTMLSelectElement>(`select[aria-label="${t("auto.new.which")}"]`)!;
+    await act(async () => {
+      which.value = "2";
+      which.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => { exact(t("auto.actions.makeOpen")).click(); });
+    expect(hoisted.makeSplit).toHaveBeenCalledWith("Verdict", 2);
   });
 });

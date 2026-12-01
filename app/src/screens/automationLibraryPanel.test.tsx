@@ -15,7 +15,9 @@
 // own does**; and **placing one names it by
 // its key** through the built-in's own doors, on a line or after a way out; **the one that splits by
 // an axis asks which first**, offering only an axis a task holds one value of, opens with that axis's
-// values as its ways out, and is not placed until one is picked.
+// values as its ways out, and is not placed until one is picked; **the one that splits by its input is
+// made, not placed** (`AMB-D-1234`): it asks for a name, makes an action of it in this project's
+// library, and opens that action's row with the press that places it.
 //
 // And a role started by a trigger (`AMB-D-1127`): **what is picked for its start is put on as its start**
 // through the role's own doors, an action of one's own and a built-in alike, and **the built-in that
@@ -36,6 +38,7 @@ const hoisted = vi.hoisted(() => ({
   startAt: vi.fn((..._args: unknown[]) => Promise.resolve()),
   startAtBuiltin: vi.fn((..._args: unknown[]) => Promise.resolve()),
   dimensions: [] as DimensionDto[],
+  makeSplit: vi.fn((..._args: unknown[]) => Promise.resolve()),
 }));
 
 vi.mock("../core/automations", () => ({
@@ -49,6 +52,7 @@ vi.mock("../core/automations", () => ({
   insertAutomationBuiltinAtExit: hoisted.insertBuiltinAtExit,
   startAutomationRoleAt: hoisted.startAt,
   startAutomationRoleAtBuiltin: hoisted.startAtBuiltin,
+  addAutomationValueSplit: hoisted.makeSplit,
 }));
 // The project's axes are what the built-in that splits by one offers; nothing else here reads the snapshot.
 vi.mock("../core/snapshot", () => ({
@@ -455,5 +459,56 @@ describe("the built-in that splits by an axis", () => {
     await render();
     await act(async () => { button("Split by a classification").click(); });
     expect(container.querySelector(".autolib__picked")!.textContent).toContain(t("auto.lib.splitNoAxis"));
+  });
+});
+
+describe("the built-in that splits by its input", () => {
+  const split: AutomationBuiltinDto = {
+    key: "split_by_value",
+    name: "Branch on input",
+    does: "leaves by the way out named as the value",
+    steps: [],
+    halts: [],
+    settings: [],
+    inputs: [{ name: "Value", kind: "value", required: false }],
+    exits: [{ name: "当てはまらない", outputs: [] }],
+    usedBy: 0,
+    startsARoleOnly: false,
+  };
+
+  beforeEach(() => {
+    hoisted.builtins = [split];
+    hoisted.makeSplit.mockClear();
+    hoisted.insertBuiltin.mockClear();
+  });
+  afterEach(() => {
+    hoisted.builtins = [];
+  });
+
+  const nameBox = () =>
+    container.querySelector<HTMLInputElement>(`input[aria-label="${t("auto.split.makeName")}"]`)!;
+
+  it("asks for a name and makes an action of it in this project, rather than placing it", async () => {
+    await render();
+    await act(async () => { button("Branch on input").click(); });
+    expect(() => button(t("auto.pic.placeDo"))).toThrow();
+    expect(button(t("auto.split.make")).disabled).toBe(true);
+    await typeInto(nameBox(), "  Verdict ");
+    await act(async () => { button(t("auto.split.make")).click(); });
+    expect(hoisted.makeSplit).toHaveBeenCalledWith("Verdict", 1);
+    expect(hoisted.insertBuiltin).not.toHaveBeenCalled();
+  });
+
+  it("opens the action made, with the press that places it", async () => {
+    await render();
+    await act(async () => { button("Branch on input").click(); });
+    await typeInto(nameBox(), "Verdict");
+    await act(async () => { button(t("auto.split.make")).click(); });
+    hoisted.actions = [...hoisted.actions, card({ id: 7, name: "Verdict" })];
+    await render();
+    const opened = [...container.querySelectorAll(".autolib__row")].find((one) => one.textContent?.includes("Verdict"))!;
+    expect(opened.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => { button(t("auto.pic.placeDo")).click(); });
+    expect(hoisted.insert).toHaveBeenCalledWith(9, 7);
   });
 });

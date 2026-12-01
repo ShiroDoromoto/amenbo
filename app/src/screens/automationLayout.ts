@@ -383,6 +383,13 @@ export const ERROR_EXIT = "*";
 /** The built-in that splits by an axis (`amenbo_core::ops::automation_builtin_split::SPLIT_BY_DIM`). */
 export const SPLIT_BY_DIM = "split_by_dim";
 
+/** The built-in that splits by its input (`amenbo_core::ops::automation_builtin_split::SPLIT_BY_VALUE`). */
+export const SPLIT_BY_VALUE = "split_by_value";
+
+/** The way out `SPLIT_BY_VALUE` leaves by where no way out is named as the value — core's `UNMATCHED`.
+ *  Amenbo puts it on, last, and nothing renames, moves or deletes it. */
+export const UNMATCHED = "当てはまらない";
+
 /** The name core gives the way out every step and action is born with — core's `DONE_EXIT`. */
 export const DONE_EXIT = "完了";
 

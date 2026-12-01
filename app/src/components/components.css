@@ -1951,6 +1951,9 @@ button.feed__target:hover { color: var(--c-accent); }
 }
 .autoexit--error { border-style: dashed; border-color: color-mix(in srgb, var(--c-stop) 50%, transparent); }
 .autoexit .autostep__next { padding-inline-start: 0; }
+/* A way out Amenbo puts on and nobody changes — the split by its input's one for a value no way out is
+   named as (`../screens/AutomationValueSplit`) — dashed, as the error one is, in Amenbo's own colour. */
+.autoexit--fixed { border-style: dashed; border-color: color-mix(in srgb, var(--c-ai) 50%, transparent); }
 /* What a step is handed, as toggles: pressed is handed. */
 .autogive { display: flex; flex-wrap: wrap; gap: var(--s-1); }
 .autogive__tog {
@@ -2168,6 +2171,11 @@ button.feed__target:hover { color: var(--c-accent); }
 .actbuild__head > .actdecl__used:last-child { margin-inline-start: auto; }
 /* What a built-in does, as the first thing under its head — the sentence is the definition's own. */
 .actdecl__does { margin: 0 0 var(--s-2); font-size: var(--fs-md); }
+/* An action of the built-in that splits by its input: its name and ways out, standing where the picture
+   of steps would (`../screens/AutomationValueSplit`). */
+.actsplit { padding: var(--s-2) var(--s-3); max-width: 40rem; }
+.actsplit__name { flex: none; min-width: 0; }
+.actsplit__fixed { margin: 0; font-size: var(--fs-xs); color: var(--c-text-muted); }
 .actdecl .btn--on { border-color: var(--c-accent); color: var(--c-accent); background: var(--c-accent-weak); }
 .actdecl__rows {
   display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: var(--s-1) var(--s-3);

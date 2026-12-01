@@ -1065,7 +1065,8 @@ pub enum AgentEnded {
 /// in the files is not trusted then: the work it stands for did not finish (`AMB-D-1016`). How it fell
 /// over is put down on the outputs Amenbo fills on the error way out ([`failed`], `AMB-D-1234`):
 /// [`FailureKind::NotStarted`], [`FailureKind::ExitCode`], or [`FailureKind::Other`] for a `result` line
-/// that says it failed.
+/// that says it failed — or the kind what it printed says its provider refused it on, a usage limit
+/// with the time it lifts among them ([`agent_failed`]).
 ///
 /// Otherwise the way out is the one the file names ([`exit_named`]), and **each output it declares is
 /// read from the file the agent wrote it to**: a value as its text, the spaces and line breaks around it
@@ -1097,7 +1098,8 @@ pub fn room_left(
     tailed.updated_at = Timestamp::now();
     crate::ops::emit_update(tx, record::automation_run_step(&run_step), record::automation_run_step(&tailed))?;
 
-    let decided = match agent_failed(left) {
+    let launch = crate::harness::find_launch(&def.agent);
+    let decided = match agent_failed(left, launch) {
         Some(failure) => Err(failure),
         None => exit_named(&exits, left.exit_written.as_deref())
             .map_err(|why| Failure::new(FailureKind::BadOutput, why)),
@@ -1251,18 +1253,28 @@ fn names_turned_back(text: &str, run_step: &AutomationRunStep, exits: &[RunDefEx
 /// one, is not an error.
 ///
 /// Where it exited other than with 0, or its last `result` line is an error, what that line says is put
-/// after the reason (`the agent ended with exit code 1: …`), so the report tells why it fell.
-fn agent_failed(left: &RoomLeft) -> Option<Failure> {
+/// after the reason (`the agent ended with exit code 1: …`), so the report tells why it fell. **The kind
+/// is the one what it printed says it was refused on, where its provider's row reads one**
+/// ([`crate::harness::failure_in`]) — a usage limit, with the time it lifts — and otherwise
+/// [`FailureKind::ExitCode`] or [`FailureKind::Other`]. An agent that was never started printed nothing
+/// to read.
+fn agent_failed(left: &RoomLeft, launch: Option<&crate::harness::Launch>) -> Option<Failure> {
     let with_said = |why: String| match last_said(&left.output_tail) {
         Some(said) => format!("{why}: {said}"),
         None => why,
+    };
+    let refused = |otherwise: FailureKind, reason: String| {
+        match launch.and_then(|launch| crate::harness::failure_in(launch, &left.output_tail)) {
+            Some((kind, until)) => Failure { kind, reason, until },
+            None => Failure::new(otherwise, reason),
+        }
     };
     match &left.ended {
         AgentEnded::NotStarted(why) => {
             return Some(Failure::new(FailureKind::NotStarted, format!("the agent could not be started: {why}")))
         }
         AgentEnded::Exited(status) if !status.success() => {
-            return Some(Failure::new(
+            return Some(refused(
                 FailureKind::ExitCode,
                 with_said(match status.code() {
                     Some(code) => format!("the agent ended with exit code {code}"),
@@ -1276,7 +1288,7 @@ fn agent_failed(left: &RoomLeft) -> Option<Failure> {
     if result.get("is_error").and_then(serde_json::Value::as_bool) != Some(true) {
         return None;
     }
-    Some(Failure::new(FailureKind::Other, with_said("the agent ended with an error".to_string())))
+    Some(refused(FailureKind::Other, with_said("the agent ended with an error".to_string())))
 }
 
 /// What the agent's last `result` line says (its `result`, the spaces and line breaks around it

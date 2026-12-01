@@ -341,6 +341,68 @@ pub struct CleanRoom {
     /// the session going until that input is closed, so what the person types in the pane is handed on
     /// as it is sent ([`crate::ops::automation_clean_room::Talk::Turns`]).
     pub interactive_args: &'static [&'static str],
+    /// **How what the agent printed is read for the kind of failure it fell over on** (`AMB-D-1234`) —
+    /// the provider's own signs turned into Amenbo's words ([`failure_in`]).
+    pub failures: Failures,
+}
+
+/// **The signs a provider prints when it refuses an agent**, each turned into Amenbo's word for the
+/// kind ([`FailureKind`](crate::ops::automation_failure::FailureKind)), and where the time the refusal
+/// lifts stands — read off the lines of JSON a clean-room agent prints ([`failure_in`]).
+///
+/// A column and not a branch (`AMB-D-791`, `AMB-D-1234`): what each provider prints differs, and what
+/// it means is Amenbo's one list of words.
+pub struct Failures {
+    /// Each sign, the ones written first winning where one line carries two.
+    pub signs: &'static [FailureSign],
+    /// Where in a line that carries a sign the time it lifts stands, as Unix seconds — each tried in
+    /// order. A time not there, or not a whole number of seconds, is no time.
+    pub until: &'static [&'static [&'static str]],
+}
+
+/// One sign a provider prints when it refuses an agent: a string at `at` in a line of its JSON being
+/// `is`, exactly.
+pub struct FailureSign {
+    /// The keys leading to the string, from the top of the line.
+    pub at: &'static [&'static str],
+    pub is: &'static str,
+    pub kind: crate::ops::automation_failure::FailureKind,
+}
+
+/// **The kind of failure `tail` — the end of what a clean-room agent of `launch` printed — says it fell
+/// over on, and when that lifts**, read with the row's [`Failures`]; `None` where no line in it carries
+/// a sign, or the row has no clean-room line.
+///
+/// The kind is the last line carrying a sign's. The time is read off the lines carrying a sign, the
+/// last one first, and is `None` where none of them holds one. A line that is not a whole JSON object —
+/// the first one of a tail cut short among them — is passed over.
+pub fn failure_in(
+    launch: &Launch,
+    tail: &str,
+) -> Option<(crate::ops::automation_failure::FailureKind, Option<crate::time::Timestamp>)> {
+    let failures = &launch.clean_room.as_ref()?.failures;
+    let mut signed = tail.lines().rev().filter_map(|line| {
+        let value: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+        let sign = failures
+            .signs
+            .iter()
+            .find(|sign| json_at(&value, sign.at).and_then(serde_json::Value::as_str) == Some(sign.is))?;
+        Some((sign.kind, value))
+    });
+    let (kind, last) = signed.next()?;
+    let until_in = |value: &serde_json::Value| {
+        failures.until.iter().find_map(|keys| {
+            let secs = json_at(value, keys)?.as_i64()?;
+            chrono::DateTime::from_timestamp(secs, 0).map(crate::time::Timestamp)
+        })
+    };
+    let until = until_in(&last).or_else(|| signed.find_map(|(_, value)| until_in(&value)));
+    Some((kind, until))
+}
+
+/// What stands at `keys` in `value`, from its top.
+fn json_at<'a>(value: &'a serde_json::Value, keys: &[&str]) -> Option<&'a serde_json::Value> {
+    keys.iter().try_fold(value, |v, key| v.get(key))
 }
 
 /// **What `launch` is started with for a step run in a clean room** — the row's
@@ -773,6 +835,26 @@ pub static LAUNCHES: &[Launch] = &[
                 "--no-session-persistence",
             ],
             interactive_args: &["--input-format", "stream-json"],
+            // A usage limit is said twice over: the message it ends on carries `api_error`, and the
+            // `rate_limit_event` line before it a `rate_limit_info` whose `status` is `rejected` — the
+            // top-level one, not a window's in `unifiedWindows`. `allowed_warning` is not a refusal.
+            // Neither `error: "rate_limit"` nor the sentence it is told in is read: the one is said of
+            // other refusals too, and the other changes with the version. `resetsAt` is Unix seconds.
+            failures: Failures {
+                signs: &[
+                    FailureSign {
+                        at: &["api_error"],
+                        is: "usage_limit_reached",
+                        kind: crate::ops::automation_failure::FailureKind::Limit,
+                    },
+                    FailureSign {
+                        at: &["rate_limit_info", "status"],
+                        is: "rejected",
+                        kind: crate::ops::automation_failure::FailureKind::Limit,
+                    },
+                ],
+                until: &[&["rate_limit_info", "resetsAt"], &["api_error_params", "rate_limit_info", "resetsAt"]],
+            },
         }),
         // `--strict-mcp-config` on a clean room's line keeps out every server not in this file.
         mcp: Some(McpFlags { config: "--mcp-config", allowed_tools: "--allowedTools" }),
@@ -1715,6 +1797,57 @@ mod tests {
             turns[once.len()..],
             ["--input-format", "stream-json", "--model", "opus"].map(str::to_string),
         );
+    }
+
+    /// **A usage limit is read off what a Claude Code agent printed, with the time it lifts**
+    /// (`AMB-D-1234`) — on `api_error` being `usage_limit_reached`, or the top-level `status` of a
+    /// `rate_limit_info` being `rejected`. A warning, a window's own `rejected`, `error: "rate_limit"`
+    /// and the sentence it is told in are not one. A `resetsAt` that is not there or not a number leaves
+    /// the time out. The lines are stand-ins, in stream-json's snake case (`AMB-D-1169`).
+    #[test]
+    fn a_usage_limit_is_read_off_what_a_claude_code_agent_printed() {
+        use crate::ops::automation_failure::FailureKind;
+        let claude = find_launch("claude-code").expect("the row");
+        let event = |info: &str| format!(r#"{{"type":"rate_limit_event","rate_limit_info":{info}}}"#);
+        let limited = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"You've hit your limit"}]},"api_error":"usage_limit_reached","api_error_params":{"rate_limit_info":{"status":"rejected","resetsAt":1793903400}},"error":"rate_limit"}"#;
+        let result = r#"{"type":"result","is_error":true,"result":"You've hit your limit"}"#;
+        let at = "2026-11-05T18:30:00Z";
+        let cases: Vec<(&str, String, Option<Option<&str>>)> = vec![
+            ("api_error, the time beside it", format!("{limited}\n{result}\n"), Some(Some(at))),
+            (
+                "api_error with no time beside it, the rejected event before it",
+                format!(
+                    "{}\n{}\n{result}\n",
+                    event(r#"{"status":"rejected","resetsAt":1795906800}"#),
+                    r#"{"type":"assistant","api_error":"usage_limit_reached"}"#
+                ),
+                Some(Some("2026-11-28T23:00:00Z")),
+            ),
+            ("a rejected event", format!("{}\n{result}\n", event(r#"{"status":"rejected","resetsAt":1793903400}"#)), Some(Some(at))),
+            ("rejected, no resetsAt", event(r#"{"status":"rejected"}"#), Some(None)),
+            ("rejected, resetsAt not a number", event(r#"{"status":"rejected","resetsAt":"soon"}"#), Some(None)),
+            ("a warning", event(r#"{"status":"allowed_warning","resetsAt":1793903400}"#), None),
+            ("allowed", event(r#"{"status":"allowed","resetsAt":1793903400}"#), None),
+            (
+                "a window rejected, the top-level status allowed",
+                event(r#"{"status":"allowed","unifiedWindows":{"five_hour":{"status":"rejected","resetsAt":1793903400}}}"#),
+                None,
+            ),
+            ("error rate_limit alone", r#"{"type":"assistant","error":"rate_limit"}"#.to_string(), None),
+            ("the sentence alone", format!("{result}\n"), None),
+            ("the camelCase of the session record", r#"{"type":"assistant","apiError":"usage_limit_reached"}"#.to_string(), None),
+            ("nothing that is JSON", "Error: something\n".to_string(), None),
+            ("a line cut short before the sign", format!("{}\n{limited}\n", &limited[20..]), Some(Some(at))),
+        ];
+        for (case, tail, expected) in cases {
+            let read = failure_in(claude, &tail);
+            assert_eq!(read.map(|(k, _)| k), expected.map(|_| FailureKind::Limit), "{case}");
+            assert_eq!(read.and_then(|(_, t)| t).map(|t| t.to_rfc3339_z()).as_deref(), expected.flatten(), "{case}");
+        }
+
+        for launch in LAUNCHES.iter().filter(|l| l.clean_room.is_none()) {
+            assert_eq!(failure_in(launch, limited), None, "{} has no clean-room line to read", launch.id);
+        }
     }
 
     /// A step of an automation is started on the step's own text, and everything else about the line

@@ -41,8 +41,8 @@ use crate::error::{Error, Result};
 use crate::model::{
     AutomationAction, AutomationCfgKind, AutomationOwner, AutomationPictureOwner,
     AutomationPortDirection, AutomationPortKind, AutomationPortOwner, AutomationRun, AutomationRunDef,
-    AutomationRunStatus, AutomationRunStep, RunDefCfg, RunDefExit, RunDefKey, ACTION_BOUNDARY, DONE_EXIT,
-    ERROR_EXIT,
+    AutomationRunStatus, AutomationRunStep, RunDefCfg, RunDefExit, RunDefIn, RunDefKey, ACTION_BOUNDARY,
+    DONE_EXIT, ERROR_EXIT,
 };
 use crate::ops::automation::{self, EdgeTarget, NewStep};
 use crate::ops::automation_builtin_close::CLOSE_TASK;
@@ -129,11 +129,42 @@ pub enum Work {
     /// holds ([`Named`]) — the ways out of the built-in that splits by an axis are that axis's values
     /// (`AMB-D-972`), written onto its action from the axis rather than from [`Builtin::exits`].
     Named(fn(&Carry<'_, '_>) -> Result<Named>),
-    /// **Nothing carried out: its step is held open** for as long as the answers where it was placed
-    /// say ([`hold`]), and ended by the watch once that time has passed ([`time_up`]) — the built-in that
-    /// waits (`AMB-D-983`). The step stands under way in the meantime, as an agent's does while it works,
-    /// so a pause or a stop acts on it as on any other.
-    Holds(fn(&[RunDefCfg]) -> Result<chrono::Duration>),
+    /// **Nothing carried out: its step is held open** until the time it reads off what it was handed
+    /// and the answers where it was placed ([`Hold`], [`Until`]) — checked as it is opened ([`hold`]),
+    /// and ended by the watch once that time has passed ([`time_up`]) — the built-in that waits
+    /// (`AMB-D-983`). The step stands under way in the meantime, as an agent's does while it works, so a
+    /// pause or a stop acts on it as on any other.
+    Holds(fn(&Hold<'_>) -> Result<Until>),
+}
+
+/// **What a built-in that holds its step open is handed** ([`Work::Holds`]) — all of it written once
+/// and never changed, so the time it comes to is the same whenever it is asked.
+pub struct Hold<'a> {
+    /// The answers written where the step was placed.
+    pub cfg: &'a [RunDefCfg],
+    /// What was handed to each of its inputs, by the input's name.
+    pub(super) ins: &'a [(String, Option<String>)],
+    /// The moment the step was opened.
+    pub opened: Timestamp,
+    /// The version of the built-in the run's step was read from ([`Builtin::version`]).
+    pub version: i64,
+}
+
+impl Hold<'_> {
+    /// The value handed to one input, where something was.
+    pub fn input(&self, name: &str) -> Option<&str> {
+        self.ins.iter().find(|(n, _)| n == name).and_then(|(_, v)| v.as_deref())
+    }
+}
+
+/// **When a held step's time comes**, and how that was set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Until {
+    /// The moment the wait ends — already past, for a time handed in that was.
+    pub at: Timestamp,
+    /// The length of time the settings added up to, where they set it — `None` where an input named
+    /// the time.
+    pub set_for: Option<chrono::Duration>,
 }
 
 /// **How a built-in leaving by a way out the data names finished** — [`Carried`], with a name that is
@@ -822,24 +853,45 @@ pub(crate) enum Held {
     FellOver(Box<Next>),
 }
 
-/// How long this step is held open, or `None` for one that is not ([`Work::Holds`]).
-fn holds_for(def: &AutomationRunDef) -> Option<Result<chrono::Duration>> {
-    let Work::Holds(how_long) = def.builtin.as_deref().and_then(find)?.work else {
+/// When this step's time comes, or `None` for one that is not held ([`Work::Holds`]). What it was handed
+/// is read off the values written under its inputs as it was opened, and keyed by the name of the input
+/// each filled.
+fn holds_for(
+    conn: &Connection,
+    run_step: &AutomationRunStep,
+    def: &AutomationRunDef,
+) -> Option<Result<Until>> {
+    let Work::Holds(until) = def.builtin.as_deref().and_then(find)?.work else {
         return None;
     };
-    Some(serde_json::from_str::<Vec<RunDefCfg>>(&def.cfg).map_err(Error::from).and_then(|cfg| how_long(&cfg)))
+    let reading = || -> Result<Until> {
+        let cfg: Vec<RunDefCfg> = serde_json::from_str(&def.cfg).map_err(Error::from)?;
+        let ports: Vec<RunDefIn> = serde_json::from_str(&def.ins).map_err(Error::from)?;
+        let ins: Vec<(String, Option<String>)> = read::automation_run_values_of(conn, run_step.id)?
+            .into_iter()
+            .filter(|v| v.direction == AutomationPortDirection::In)
+            .filter_map(|v| {
+                let port = ports.iter().find(|p| p.port.id == v.port_id)?;
+                Some((port.port.name.clone(), v.value))
+            })
+            .collect();
+        let opened = run_step.started_at.unwrap_or(run_step.created_at);
+        until(&Hold { cfg: &cfg, ins: &ins, opened, version: version_of(def) })
+    };
+    Some(reading())
 }
 
 /// **Hold a built-in's step open** where [`carry_out`] would carry it out — `None` for a step that is not
 /// held. Nothing is written: the execution already stands under way, and when it ends is read off it
-/// ([`held_until`]). Answers that say no length of time leave by the error way out at once, saying why.
+/// ([`held_until`]). Answers or an input that say no time to wait for leave by the error way out at once,
+/// saying why. The values handed to its inputs are written before this, so they are read here.
 pub(crate) fn hold(
     tx: &WriteTx<'_>,
     run_step: &AutomationRunStep,
     def: &AutomationRunDef,
     exits: &[RunDefExit],
 ) -> Result<Option<Held>> {
-    match holds_for(def) {
+    match holds_for(tx.conn(), run_step, def) {
         None => Ok(None),
         Some(Ok(_)) => Ok(Some(Held::Holding)),
         Some(Err(e)) => {
@@ -849,18 +901,17 @@ pub(crate) fn hold(
     }
 }
 
-/// **When a held step's time comes** — the moment it was opened, plus how long the answers where it
-/// was placed say. Both are written once and never change, so this is read rather than kept. `None` for
-/// a step that is not held.
+/// **When a held step's time comes** — the time handed to it, or the moment it was opened plus how long
+/// the answers where it was placed say. All of them are written once and never change, so this is read
+/// rather than kept. A time already past is due on the next look. `None` for a step that is not held.
 pub fn held_until(conn: &Connection, run_step: &AutomationRunStep) -> Result<Option<Timestamp>> {
     let Some(def) = crate::ops::automation_run::def_of(conn, run_step)? else {
         return Ok(None);
     };
-    let Some(how_long) = holds_for(&def) else {
+    let Some(until) = holds_for(conn, run_step, &def) else {
         return Ok(None);
     };
-    let started = run_step.started_at.unwrap_or(run_step.created_at);
-    Ok(Some(Timestamp(started.0 + how_long?)))
+    Ok(Some(until?.at))
 }
 
 /// **The held step of this run whose time has come by `now`**, or `None` — asked by the thread that
@@ -883,9 +934,10 @@ pub fn due(conn: &Connection, run_id: i64, now: Timestamp) -> Result<Option<i64>
     })
 }
 
-/// **End a held step whose time has come**: it leaves by [`DONE_EXIT`] with how long it waited as its
-/// report, and the run walks on from there as after an agent's report — a pause asked for meanwhile
-/// takes hold here. A step that is not held, or whose time has not come ([`due`]), is refused.
+/// **End a held step whose time has come**: it leaves by [`DONE_EXIT`] with how long it waited — and from
+/// the second version on, until when — as its report, and the run walks on from there as after an
+/// agent's report — a pause asked for meanwhile takes hold here. A step that is not held, or whose time
+/// has not come ([`due`]), is refused.
 pub fn time_up(tx: &WriteTx<'_>, run_step_id: i64) -> Result<Next> {
     time_up_at(tx, run_step_id, Timestamp::now())
 }
@@ -900,24 +952,34 @@ pub(crate) fn time_up_at(tx: &WriteTx<'_>, run_step_id: i64, now: Timestamp) -> 
     }
     let def = crate::ops::automation_run::def_of(tx.conn(), &run_step)?
         .ok_or_else(|| Error::not_found(format!("the step execution '{run_step_id}' ran is not found")))?;
-    let how_long = holds_for(&def).ok_or_else(|| Error::invalid("the step is not held"))??;
+    let until = holds_for(tx.conn(), &run_step, &def).ok_or_else(|| Error::invalid("the step is not held"))??;
     let exits: Vec<RunDefExit> = serde_json::from_str(&def.exits).map_err(Error::from)?;
     let done = exits
         .iter()
         .find(|e| e.name == DONE_EXIT)
         .ok_or_else(|| Error::invalid("the step carries no done way out"))?;
-    automation_report::done(tx, run_step_id, Some(done.id), &waited(tx.language(), how_long))
+    let report = waited(tx.language(), version_of(&def), until);
+    automation_report::done(tx, run_step_id, Some(done.id), &report)
 }
 
-/// **The report a held step leaves with** — how long it waited, as it was set.
-fn waited(language: &str, how_long: chrono::Duration) -> String {
+/// **The report a held step leaves with** — how long it waited, as it was set; from the second version
+/// on, until when as well (`waitedFor`), or that alone where an input named the time (`waitedUntil`).
+/// The first version's report stays as it was.
+fn waited(language: &str, version: i64, until: Until) -> String {
+    let at = until.at.to_rfc3339_z();
+    let Some(how_long) = until.set_for else {
+        return crate::run_wording::builtin(language, "waitedUntil", &[("until", &at)]);
+    };
     let s = how_long.num_seconds();
     let [hours, minutes, seconds] = [s / 3600, s % 3600 / 60, s % 60].map(|n| n.to_string());
-    crate::run_wording::builtin(
-        language,
-        "waited",
-        &[("hours", &hours), ("minutes", &minutes), ("seconds", &seconds)],
-    )
+    let length = [("hours", hours.as_str()), ("minutes", minutes.as_str()), ("seconds", seconds.as_str())];
+    match version {
+        1 => crate::run_wording::builtin(language, "waited", &length),
+        _ => {
+            let slots = [length.as_slice(), &[("until", at.as_str())]].concat();
+            crate::run_wording::builtin(language, "waitedFor", &slots)
+        }
+    }
 }
 
 /// Leave by the error way out, saying why.
@@ -1321,6 +1383,10 @@ mod tests {
                 }
             }
             words.extend(builtin.ins.iter().map(|port| port.name.to_string()));
+            // An earlier version's words stay in the store for the placements still on it.
+            if builtin.key == WAIT.key {
+                words.insert(crate::ops::automation_builtin_wait::DOES_V1.to_string());
+            }
             for exit in builtin.exits {
                 words.insert(exit.name.to_string());
                 words.extend(exit.outs.iter().map(|port| port.name.to_string()));

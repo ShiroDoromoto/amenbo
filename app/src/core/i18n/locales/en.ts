@@ -1914,6 +1914,7 @@ const ui = {
   "auto.run.roles.letGo": "Cutting {u} → {n}. Seats still to go as their tasks end: {k}",
   "auto.run.roles.atRunLimit": "Waiting: the limit of {n} runs at once is reached",
   "auto.run.roles.lastTask": "Stops after this task",
+  "auto.run.roles.nextVersion": "Switches to version {version} from the next round",
   "auto.run.roles.stopped": "Stopped",
   "auto.run.roles.stoppedTasks": "Stopped {n}",
   "auto.run.roles.awaitsPerson": "Tasks waiting for a person: {n}",

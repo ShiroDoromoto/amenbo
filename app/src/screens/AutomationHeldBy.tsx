@@ -11,6 +11,7 @@
 import { useState } from "react";
 import { builtinWord } from "../core/builtinWords";
 import { errText, t, tf } from "../core/i18n";
+import { switchesTo } from "../core/runVersion";
 import { ErrorNote } from "../components/ErrorNote";
 import { RunActs } from "../shell/RunActs";
 import type { AutomationRunCardDto } from "../bindings/bindings";
@@ -83,11 +84,4 @@ export function AutomationHeldBy({
       </ul>
     </div>
   );
-}
-
-/** The saved version a run on version `current` moves to back at its entry, if any — the rule the run
- *  itself goes by (`take_up_newer`): a newer saved version than the one it points at. */
-function switchesTo(current: number | undefined, saved: number | undefined): number | undefined {
-  if (current === undefined || saved === undefined) return undefined;
-  return current < saved ? saved : undefined;
 }

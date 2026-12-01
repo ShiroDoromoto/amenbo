@@ -1669,6 +1669,7 @@ export const zhHans: Translation = {
     "auto.run.roles.letGo": "计划 {u} → {n} 人。任务完成的席位还将减少 {k} 个",
     "auto.run.roles.atRunLimit": "已达到同时运行上限 {n} 个，正在等待",
     "auto.run.roles.lastTask": "此任务结束后停止",
+    "auto.run.roles.nextVersion": "从下一轮起切换到版本 {version}",
     "auto.run.roles.stopped": "已停止",
     "auto.run.roles.stoppedTasks": "已停止 {n} 件",
     "auto.run.roles.awaitsPerson": "等待人处理的任务 {n} 件",

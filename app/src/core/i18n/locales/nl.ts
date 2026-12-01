@@ -1667,6 +1667,7 @@ export const nl: Translation = {
     "auto.run.roles.letGo": "Verlaging {u} → {n} gepland. Nog {k} plekken vallen weg zodra hun taak klaar is",
     "auto.run.roles.atRunLimit": "Wacht: limiet van {n} gelijktijdige runs bereikt",
     "auto.run.roles.lastTask": "Stopt na deze taak",
+    "auto.run.roles.nextVersion": "Schakelt vanaf de volgende ronde over op versie {version}",
     "auto.run.roles.stopped": "Gestopt",
     "auto.run.roles.stoppedTasks": "Gestopt: {n}",
     "auto.run.roles.awaitsPerson": "Taken die op een persoon wachten: {n}",

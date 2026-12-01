@@ -1668,6 +1668,7 @@ export const vi: Translation = {
     "auto.run.roles.letGo": "Sẽ giảm {u} → {n}. Còn {k} chỗ sẽ bớt khi xong tác vụ",
     "auto.run.roles.atRunLimit": "Đang chờ: đã đạt giới hạn {n} lần chạy đồng thời",
     "auto.run.roles.lastTask": "Sẽ dừng khi xong tác vụ này",
+    "auto.run.roles.nextVersion": "Từ vòng sau sẽ chuyển sang phiên bản {version}",
     "auto.run.roles.stopped": "Đang dừng",
     "auto.run.roles.stoppedTasks": "Đang dừng: {n}",
     "auto.run.roles.awaitsPerson": "Tác vụ chờ một người: {n}",

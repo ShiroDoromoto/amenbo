@@ -1667,6 +1667,7 @@ export const hi: Translation = {
     "auto.run.roles.letGo": "{u} → {n} घटाना तय। काम पूरा होते ही {k} और सीटें हटेंगी",
     "auto.run.roles.atRunLimit": "प्रतीक्षा में: एक साथ {n} रन की सीमा पूरी हो गई है",
     "auto.run.roles.lastTask": "यह काम पूरा होने पर रुकेगा",
+    "auto.run.roles.nextVersion": "अगले दौर से संस्करण {version} पर बदल जाएगा",
     "auto.run.roles.stopped": "रुका है",
     "auto.run.roles.stoppedTasks": "रुके हुए: {n}",
     "auto.run.roles.awaitsPerson": "व्यक्ति की प्रतीक्षा में काम: {n}",

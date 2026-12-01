@@ -1667,6 +1667,7 @@ export const tr: Translation = {
     "auto.run.roles.letGo": "{u} → {n} azaltma planlandı. Görevi biten {k} koltuk daha düşecek",
     "auto.run.roles.atRunLimit": "Bekliyor: aynı anda {n} çalıştırma sınırına ulaşıldı",
     "auto.run.roles.lastTask": "Bu görev bitince duracak",
+    "auto.run.roles.nextVersion": "Sonraki turdan itibaren {version} sürümüne geçer",
     "auto.run.roles.stopped": "Durdu",
     "auto.run.roles.stoppedTasks": "Duran: {n}",
     "auto.run.roles.awaitsPerson": "Bir kişiyi bekleyen görevler: {n}",

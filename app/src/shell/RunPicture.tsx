@@ -132,6 +132,7 @@ import {
 import { errText, t, tf } from "../core/i18n";
 import { pushNotice } from "../core/notice";
 import { formatNumber } from "../core/i18n/format";
+import { switchesTo } from "../core/runVersion";
 import { Icon } from "../components/Icon";
 import { Menu, MenuItem } from "../components/Menu";
 import { Stepper } from "../components/Stepper";
@@ -171,6 +172,9 @@ export type Seat = {
   readonly to: readonly string[];
   /** Asked to pause once the action under way ends, and still on it (`AutomationRunCardDto.pauseRequested`). */
   readonly pausing: boolean;
+  /** The saved version its run moves to as it starts its next round, where a newer one than its own is
+   *  saved (`AMB-D-1236`); null where it goes on with its own. */
+  readonly next: number | null;
 };
 
 /** One task waiting for a role to take it. */
@@ -300,6 +304,7 @@ export function desksOf(launch: AutomationLaunchStateDto, front: Say | null): { 
         state: seatStateOf(seat, front),
         since: seatSince(seat),
         pausing: seat.status === "running" && seat.pauseRequested,
+        next: switchesTo(seat.version, launch.version) ?? null,
         to: [...new Set(seat.passes.flatMap((pass) => {
           const to = pass.current === true ? nameOf(pass.toRole) : undefined;
           return to === undefined ? [] : [to];
@@ -350,6 +355,7 @@ export function runDesks(run: Say, roles: readonly TaskRoleDto[]): { desks: Desk
     since: run.round?.startedAt ?? null,
     to: [],
     pausing: status === "running" && run.state?.pauseRequested === true,
+    next: null,
   };
   const deskOf = (role: number | null, order: number, name: string, icon: string | null): Desk => ({
     role, order, name, icon, headcount: 1, held: false, heldAlone: false, seats: [seat], waiting: 0, first: [], stopped: [], awaits: null,
@@ -658,6 +664,9 @@ function SeatRow({ role, n, seat, held, front, now, silence, onOpen }: {
         <span key={to} className="runseat__hand">{tf("auto.run.roles.handsTo", { role: to })}</span>
       ))}
       {held && going && <span className="runseat__last">{t("auto.run.roles.lastTask")}</span>}
+      {seat.next !== null && (
+        <span className="runseat__next">{tf("auto.run.roles.nextVersion", { version: seat.next })}</span>
+      )}
     </>
   );
   const shared = {

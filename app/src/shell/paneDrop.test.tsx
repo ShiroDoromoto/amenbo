@@ -250,7 +250,7 @@ describe("removing a launch's pane", () => {
   };
   /** The launch 5, standing as `status`, with no roles drawn. */
   const launchOf = (status: AutomationLaunchStateDto["status"]): AutomationLaunchStateDto => ({
-    launch: 5, project: 1, automation: 3, automationName: "Nightly", status, maxHeadcount: 10, maxRunLimit: 100,
+    launch: 5, project: 1, automation: 3, automationName: "Nightly", version: 1, status, maxHeadcount: 10, maxRunLimit: 100,
     underWay: 0, roles: [], attention: [],
   } as AutomationLaunchStateDto);
 

@@ -1664,6 +1664,7 @@ export const ko: Translation = {
     "auto.run.roles.letGo": "{u} → {n}명으로 줄일 예정. 작업을 마친 자리부터 {k}자리 더 줄임",
     "auto.run.roles.atRunLimit": "동시 실행 제한 {n}개에 도달해 기다리는 중",
     "auto.run.roles.lastTask": "이 작업이 끝나면 멈춥니다",
+    "auto.run.roles.nextVersion": "다음 회차부터 버전 {version}(으)로 바뀝니다",
     "auto.run.roles.stopped": "멈춤",
     "auto.run.roles.stoppedTasks": "멈춘 작업 {n}건",
     "auto.run.roles.awaitsPerson": "사람의 대응을 기다리는 작업 {n}건",

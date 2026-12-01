@@ -1680,6 +1680,7 @@ export const ptBR: Translation = {
     "auto.run.roles.letGo": "Redução prevista {u} → {n}. Faltam {k} postos para sair ao terminar a tarefa",
     "auto.run.roles.atRunLimit": "Aguardando: o limite de {n} execuções ao mesmo tempo foi atingido",
     "auto.run.roles.lastTask": "Para após esta tarefa",
+    "auto.run.roles.nextVersion": "Passa para a versão {version} a partir da próxima volta",
     "auto.run.roles.stopped": "Parado",
     "auto.run.roles.stoppedTasks": "Paradas: {n}",
     "auto.run.roles.awaitsPerson": "Tarefas aguardando uma pessoa: {n}",

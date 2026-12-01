@@ -325,6 +325,15 @@ impl IdSet {
         self.0.filter(p);
         self
     }
+
+    /// A second column read beside the id — `SELECT <id>, <col> FROM …` — so the set comes back as
+    /// pairs: which record, and the row of the joined table that took it there. A set of pairs is no
+    /// longer one an outer id can be a member of, so it goes only where pairs are read, as the body of a
+    /// `WITH` that names both columns ([`id_union`]), never into [`Pred::is_in_any`].
+    pub fn paired_with<N: Nullability>(mut self, col: Col<Int, N>) -> Self {
+        self.0.projection = format!("{}, {}", self.0.projection, col.to_sql());
+        self
+    }
 }
 
 /// These sets as **one statement**: `<set> UNION <set>…`, the very rows [`Pred::is_in_any`] tests
@@ -406,6 +415,7 @@ impl Count {
 /// callers that do.
 #[derive(Debug, Clone)]
 struct Correlated {
+    projection: String,
     from: Sql,
     filter: Option<Pred>,
 }
@@ -413,7 +423,8 @@ struct Correlated {
 impl Correlated {
     fn over(projection: &str, table: Table) -> Self {
         Self {
-            from: Sql::new(format!("SELECT {projection} FROM {}", table.to_sql())),
+            projection: projection.to_owned(),
+            from: Sql::new(format!(" FROM {}", table.to_sql())),
             filter: None,
         }
     }
@@ -440,9 +451,10 @@ impl Correlated {
 
     /// The subquery without the parentheses — what a union's arms are written into, where the brackets
     /// belong to the `IN (…)` around the whole list rather than to each arm.
-    fn open(mut self) -> Sql {
-        self.from.push_where(self.filter.as_ref());
-        self.from
+    fn open(self) -> Sql {
+        let mut sql = Sql::new(format!("SELECT {}", self.projection));
+        sql.push_sql(&self.from).push_where(self.filter.as_ref());
+        sql
     }
 }
 

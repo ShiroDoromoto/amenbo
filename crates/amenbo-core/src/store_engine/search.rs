@@ -396,8 +396,16 @@ pub(crate) fn term_pred(sd: col::search_doc::Cols, term: &str) -> Pred {
 /// a name the statement made at its head ([`terms_head`]) — so the two forms cannot come to match
 /// different rows: they are the same statement, one of them named.
 fn term_lookup(term: &str) -> Sql {
+    tagged_lookup(term, None)
+}
+
+/// The same lookup, with the term's position read beside each row it finds where `tag` names one — the
+/// form [`terms_head`] writes, so that one name can carry every term and still say which term a row was
+/// found for. The tag is a column of the projection and nothing else: the rows found are the same.
+fn tagged_lookup(term: &str, tag: Option<usize>) -> Sql {
+    let tag = tag.map(|i| format!(", {i}")).unwrap_or_default();
     if term.chars().count() >= TRIGRAM_MIN_CHARS {
-        let mut sql = Sql::new(format!("SELECT rowid FROM {FTS_TABLE} WHERE {FTS_TABLE} MATCH "));
+        let mut sql = Sql::new(format!("SELECT rowid{tag} FROM {FTS_TABLE} WHERE {FTS_TABLE} MATCH "));
         sql.bind(Value::Text(fts_phrase(term)));
         sql
     } else {
@@ -405,27 +413,29 @@ fn term_lookup(term: &str) -> Sql {
         // than of the row the caller correlated.
         const DOC: col::search_doc::Cols = col::search_doc::ALL;
         let scan = Pred::like(DOC.norm, format!("%{}%", escape_like(term)));
-        let mut sql = Sql::new(format!("SELECT {} FROM {} WHERE ", DOC.id.to_sql(), DOC.table.to_sql()));
+        let mut sql =
+            Sql::new(format!("SELECT {}{tag} FROM {} WHERE ", DOC.id.to_sql(), DOC.table.to_sql()));
         sql.push_pred(&scan);
         sql
     }
 }
 
-/// How a statement asks for one term's lookup — the two are the same question, and differ only in how
+/// How a statement asks for a term's lookup — the two are the same question, and differ only in how
 /// many times the statement can end up running it.
 ///
-/// A read that names a term **once** writes the lookup where it asks it. A read that names the same term
-/// in many places — the word search puts every term to fourteen arms, twice over (the count and the page)
-/// — makes the lookup once at its head instead and asks the arms for membership of that: written into
+/// A read that names a term **once** writes the lookup where it asks it. A read that names the same terms
+/// in many places — the word search puts them to fourteen arms, twice over (the count and the page) —
+/// makes the lookups once at its head instead and asks the arms for membership of that: written into
 /// each arm, the copy is walked once per arm, and no order the tables are named in changes that
 /// (`AMB-D-511`). The wording is the caller's because only the caller knows how many arms it has.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Term<'a> {
     /// The lookup written where it is asked.
     Inline(&'a str),
-    /// Membership of the lookup this statement already made at its head, named by the term's position in
-    /// what [`terms_head`] was given — so the two sides agree by construction, not by spelling.
-    Named(usize),
+    /// Membership of what this statement already looked up at its head ([`terms_head`]) — the rows that
+    /// carry **any** of the terms it was given. Which term a row carries is read from the head's `term`
+    /// column, by the caller that needs to know ([`TERMS_CTE`]).
+    AnyAtHead,
 }
 
 impl Term<'_> {
@@ -434,37 +444,41 @@ impl Term<'_> {
     pub(crate) fn pred(self, sd: col::search_doc::Cols) -> Pred {
         match self {
             Term::Inline(term) => term_pred(sd, term),
-            Term::Named(i) => {
-                Pred::plain(format!("{} IN (SELECT id FROM {})", sd.id.to_sql(), term_cte(i)))
-            }
+            Term::AnyAtHead => Pred::plain(format!("{} IN (SELECT id FROM {TERMS_CTE})", sd.id.to_sql())),
         }
     }
 }
 
-/// The name one term's hoisted lookup goes under, by its position. Namespaced so it cannot collide with a
-/// table: a `WITH` name shadows a real table of the same name, silently and for the whole statement.
-fn term_cte(i: usize) -> String {
-    format!("search_term_{i}")
-}
+/// The name the hoisted lookups go under: `(id, term)` — the copy's row, and the position of the term it
+/// was found for in what [`terms_head`] was given. Namespaced so it cannot collide with a table: a `WITH`
+/// name shadows a real table of the same name, silently and for the whole statement.
+///
+/// **One name for every term, not one per term.** SQLite writes a `WITH` name's body out again at every
+/// place that names it — `MATERIALIZED` decides how often it runs, not how much of the statement it
+/// takes up — and counts what that spells out against a ceiling of its own. A name per term put into
+/// every place that asks is a statement that grows with the product of the two, and three words were
+/// enough to reach the ceiling. One name grows with the terms alone, wherever it is asked.
+pub(crate) const TERMS_CTE: &str = "search_terms";
 
 /// The `WITH …` clause a statement puts at its head to look each term up once ([`Sql::with_head`]),
-/// against which [`Term::Named`] then asks membership. `None` when there are no terms — no words is no
-/// search, and an empty clause is not valid SQL.
+/// against which [`Term::AnyAtHead`] then asks membership. `None` when there are no terms — no words is
+/// no search, and an empty clause is not valid SQL.
 ///
 /// `MATERIALIZED` is the point of the clause, not decoration: left to itself SQLite may inline a CTE into
-/// each place that names it, which is the very repetition being taken out.
+/// each place that names it, which is the very repetition being taken out. `UNION ALL`, because a row two
+/// terms both find is a row found for each of them, and the tag is what tells them apart.
 pub(crate) fn terms_head(terms: &[String]) -> Option<Sql> {
     if terms.is_empty() {
         return None;
     }
-    let mut sql = Sql::default();
+    let mut sql = Sql::new(format!("WITH {TERMS_CTE}(id, term) AS MATERIALIZED ("));
     for (i, term) in terms.iter().enumerate() {
-        sql.push(if i == 0 { "WITH " } else { ", " })
-            .push(format!("{}(id) AS MATERIALIZED (", term_cte(i)))
-            .push_sql(&term_lookup(term))
-            .push(")");
+        if i > 0 {
+            sql.push(" UNION ALL ");
+        }
+        sql.push_sql(&tagged_lookup(term, Some(i)));
     }
-    sql.push(" ");
+    sql.push(") ");
     Some(sql)
 }
 
@@ -754,14 +768,20 @@ mod tests {
             let inline = term_pred(SD, term);
             let head = terms_head(std::slice::from_ref(&term.to_string())).expect("one term, one head");
             let lookup = term_lookup(term);
+            let tagged = tagged_lookup(term, Some(0));
             assert!(inline.sql().contains(lookup.text()), "{term} inline: {}", inline.sql());
-            assert!(head.text().contains(lookup.text()), "{term} hoisted: {}", head.text());
+            assert!(head.text().contains(tagged.text()), "{term} hoisted: {}", head.text());
+            assert_eq!(
+                tagged.text().replacen(", 0 FROM", " FROM", 1),
+                lookup.text(),
+                "{term}: the tag is a column beside what is found, and the lookup is otherwise the same"
+            );
             assert_eq!(inline.params(), lookup.params(), "{term}: the inline form binds the lookup's values");
             assert_eq!(head.params(), lookup.params(), "{term}: and so does the head");
             assert!(head.text().contains("MATERIALIZED"), "{term}: the head is computed once, not inlined per use");
             // And the arms reach it by the name the head made, rather than by looking anything up again.
-            let named = Term::Named(0).pred(SD);
-            assert_eq!(named.sql(), format!("{} IN (SELECT id FROM {})", SD.id.to_sql(), term_cte(0)));
+            let named = Term::AnyAtHead.pred(SD);
+            assert_eq!(named.sql(), format!("{} IN (SELECT id FROM {TERMS_CTE})", SD.id.to_sql()));
             assert!(named.params().is_empty(), "a name binds nothing");
         }
     }

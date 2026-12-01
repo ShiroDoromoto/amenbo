@@ -141,8 +141,8 @@ pub fn automation_step() -> Option<i64> {
     var(crate::session::STEP_VAR)?.trim().parse().ok()
 }
 
-/// `AMENBO_RUN_STEP` — the step execution a script step's program was started for
-/// ([`crate::session::RUN_STEP_VAR`]). `None` everywhere but in that program and what it starts. A value
+/// `AMENBO_RUN_STEP` — the step execution a script step's program, or a clean-room step's MCP server, was
+/// started for ([`crate::session::RUN_STEP_VAR`]). `None` everywhere but in those and what they start. A value
 /// that is not a number reads as `None`, for the reason [`automation_step`] gives.
 pub fn run_step() -> Option<i64> {
     var(crate::session::RUN_STEP_VAR)?.trim().parse().ok()

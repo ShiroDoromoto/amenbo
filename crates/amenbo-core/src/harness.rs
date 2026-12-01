@@ -374,18 +374,51 @@ pub struct McpFlags {
     pub allowed_tools: &'static str,
 }
 
+/// **Where a clean-room step stands**, as its MCP servers are told it: the working folder of the step,
+/// where it has one, the run, and the step execution.
+///
+/// The agent is started without these ([`crate::ops::automation_clean_room::start`]), and an MCP server
+/// takes its environment from the agent, so they are written into each server's `env` instead. Only the
+/// server's process reads them; they never reach the agent's context (`AMB-D-1225`).
+#[derive(Clone, Copy, Debug)]
+pub struct McpEnv<'a> {
+    /// The step's working folder — [`crate::session::FOLDER_VAR`]. `None` is a step with none, and the
+    /// variable is left out rather than set empty.
+    pub folder: Option<&'a str>,
+    /// The run — [`crate::session::RUN_VAR`].
+    pub run: i64,
+    /// The step execution — [`crate::session::RUN_STEP_VAR`].
+    pub run_step: i64,
+}
+
+impl McpEnv<'_> {
+    /// The `env` each server is handed. [`crate::session::STEP_VAR`] is never in it: it is what makes an
+    /// `amenbo` speak for a step, and a server is not the step (`AMB-D-1016`).
+    fn vars(&self) -> serde_json::Map<String, serde_json::Value> {
+        let mut vars = serde_json::Map::new();
+        if let Some(folder) = self.folder {
+            vars.insert(crate::session::FOLDER_VAR.into(), folder.into());
+        }
+        vars.insert(crate::session::RUN_VAR.into(), self.run.to_string().into());
+        vars.insert(crate::session::RUN_STEP_VAR.into(), self.run_step.to_string().into());
+        vars
+    }
+}
+
 /// **The file a provider reads its MCP servers from**, for the servers a clean-room step is handed —
-/// `{"mcpServers": {"<name>": {"type": "stdio", "command": …, "args": […]}}}`.
+/// `{"mcpServers": {"<name>": {"type": "stdio", "command": …, "args": […], "env": {…}}}}`, the `env`
+/// being where the step stands ([`McpEnv`]).
 ///
 /// Only the servers declared on the step are written here, and nothing else: no server of the person's
 /// own settings and not Amenbo's own (`AMB-D-1225`). The file is for the provider and not for the agent:
 /// whoever writes it puts it outside the room the agent works in.
-pub fn mcp_config(servers: &[crate::model::RunDefMcp]) -> String {
+pub fn mcp_config(servers: &[crate::model::RunDefMcp], env: &McpEnv<'_>) -> String {
+    let vars = env.vars();
     let mut by_name = serde_json::Map::new();
     for server in servers {
         by_name.insert(
             server.name.clone(),
-            serde_json::json!({ "type": "stdio", "command": server.command, "args": server.args }),
+            serde_json::json!({ "type": "stdio", "command": server.command, "args": server.args, "env": vars }),
         );
     }
     serde_json::json!({ "mcpServers": by_name }).to_string()
@@ -2480,16 +2513,29 @@ mod tests {
     #[test]
     fn the_mcp_file_and_the_tools_let_through_are_what_the_step_declares() {
         let servers = [server(1, "lint", "lint-mcp", &["--stdio"], &["check", "fix"]), server(2, "words", "/opt/words", &[], &[])];
-        let config: serde_json::Value = serde_json::from_str(&mcp_config(&servers)).expect("JSON");
+        let env = McpEnv { folder: Some("/work/alice"), run: 7, run_step: 42 };
+        let config: serde_json::Value = serde_json::from_str(&mcp_config(&servers, &env)).expect("JSON");
+        let vars = serde_json::json!({ "AMENBO_STEP_FOLDER": "/work/alice", "AMENBO_RUN": "7", "AMENBO_RUN_STEP": "42" });
         assert_eq!(
             config,
             serde_json::json!({ "mcpServers": {
-                "lint": { "type": "stdio", "command": "lint-mcp", "args": ["--stdio"] },
-                "words": { "type": "stdio", "command": "/opt/words", "args": [] },
+                "lint": { "type": "stdio", "command": "lint-mcp", "args": ["--stdio"], "env": vars },
+                "words": { "type": "stdio", "command": "/opt/words", "args": [], "env": vars },
             } })
         );
         assert_eq!(mcp_allowed_tools(&servers), ["mcp__lint__check", "mcp__lint__fix", "mcp__words"]);
-        assert_eq!(mcp_config(&[]), r#"{"mcpServers":{}}"#);
+        assert_eq!(mcp_config(&[], &env), r#"{"mcpServers":{}}"#);
+    }
+
+    /// **A step with no working folder hands its servers no folder variable**, not an empty one; and no
+    /// server is ever handed the variable that makes an `amenbo` speak for the step.
+    #[test]
+    fn a_server_is_told_the_run_and_the_folder_only_where_there_is_one() {
+        let servers = [server(1, "lint", "lint-mcp", &[], &[])];
+        let env = McpEnv { folder: None, run: 3, run_step: 9 };
+        let config: serde_json::Value = serde_json::from_str(&mcp_config(&servers, &env)).expect("JSON");
+        assert_eq!(config["mcpServers"]["lint"]["env"], serde_json::json!({ "AMENBO_RUN": "3", "AMENBO_RUN_STEP": "9" }));
+        assert!(config["mcpServers"]["lint"]["env"].get(crate::session::STEP_VAR).is_none());
     }
 
     /// **A step handed no server is started with neither flag**, on every row, and a row with no way to
@@ -2544,7 +2590,8 @@ mod tests {
         let servers = [server(1, "lint", "lint-mcp", &["--stdio", "a b"], &["check"]), server(2, "words", "words-mcp", &[], &[])];
         let config = dir.join("outside-the-room").join("mcp.json");
         std::fs::create_dir_all(config.parent().unwrap()).unwrap();
-        std::fs::write(&config, mcp_config(&servers)).expect("write the file");
+        let env = McpEnv { folder: Some("/work/alice"), run: 1, run_step: 2 };
+        std::fs::write(&config, mcp_config(&servers, &env)).expect("write the file");
         let args = mcp_args(claude, &servers, &config).expect("Claude Code takes servers");
         assert_eq!(run(&args), args, "every argument reaches it whole");
         let read: serde_json::Value =

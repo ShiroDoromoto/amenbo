@@ -3466,8 +3466,10 @@ fn start_clean_room(
         return RoomStart::NotStarted(format!("its room could not be made: {e}"));
     }
     // The MCP servers it is handed go in a file beside the room and not in it, which goes with the
-    // room (`AMB-D-1225`).
-    if let Err(e) = clean_room::write_mcp_config(&ready.run_def.read_mcp(), &dir) {
+    // room (`AMB-D-1225`). Each is told the step's folder, the run and the step in its `env`, which the
+    // agent is started without.
+    let env = amenbo_core::harness::McpEnv { folder, run: run_id, run_step: ready.run_step.id };
+    if let Err(e) = clean_room::write_mcp_config(&ready.run_def.read_mcp(), &env, &dir) {
         return RoomStart::NotStarted(format!("the file of its MCP servers could not be written: {e}"));
     }
     let placing = match room.place(&dir, folder.map(std::path::Path::new), &store.blobs()) {

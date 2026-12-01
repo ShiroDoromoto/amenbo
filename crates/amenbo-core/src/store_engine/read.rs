@@ -450,7 +450,7 @@ const SD: col::search_doc::Cols = col::search_doc::of("sd");
 ///
 /// Which faces those are is [`search::FACES`]'s to say; whose they are is [`task_word_sets`]'s. The
 /// question is asked **where it is written** here; a statement asking it in a dozen places makes the set
-/// once at its head instead ([`push_words_cte`]) and probes that, which is the same set either way.
+/// once at its head instead ([`push_words_cte`]) and asks that, which reaches the record the same ways.
 fn task_text_term(term: search::Term<'_>) -> Pred {
     Pred::is_in_any(T.id, task_word_sets(term))
 }
@@ -2206,46 +2206,65 @@ fn hit_slots(
 }
 
 /// Does this record's own copy of `columns` carry any of the terms — the question that makes one arm's
-/// row a hit. Any term, not every one: what has to carry them all is the **record**, and that is the
-/// caller's other predicate ([`task_text_term`] / [`decision_text_term`]).
+/// row a hit. Any term, not every one: what has to carry them all is the **record**, by the same six ways
+/// in the list filters match by ([`task_word_sets`] / [`decision_word_sets`]), and that is asked of the
+/// hits the arms found ([`kept_hits`]).
 ///
 /// Membership of a set, not an `EXISTS` correlated to the arm's row, for the reason the record-level
 /// predicate is one too (`AMB-D-511`): the term lookup inside a correlated subquery is a lookup the
 /// statement can be made to repeat once per candidate row.
-fn face_hit(dataset: &str, id: Col<Int>, columns: &[&str], terms: &[search::Term<'_>]) -> Pred {
+///
+/// The terms are the ones the statement looked up at its head ([`search::Term::AnyAtHead`]): one name for
+/// all of them, so what an arm writes does not grow with the number of words.
+fn face_hit(dataset: &str, id: Col<Int>, columns: &[&str]) -> Pred {
     let any_column = Pred::any(columns.iter().map(|c| Pred::eq(SD.field, *c)));
-    let any_term = Pred::any(terms.iter().map(|t| t.pred(SD)));
     let mut carriers = IdSet::of(SD.table, SD.owner_id)
         .filter(Pred::eq(SD.owner_kind, dataset))
-        .filter(any_term.unwrap_or_else(Pred::never));
+        .filter(search::Term::AnyAtHead.pred(SD));
     if let Some(p) = any_column {
         carriers = carriers.filter(p);
     }
     Pred::is_in_any(id, [carriers])
 }
 
-/// The name one side's record-level word set goes under at a statement's head, by the term's position.
-/// Namespaced the way the term lookups are, and for the same reason: a `WITH` name shadows a real table
-/// of that name, silently and for the whole statement.
-fn words_cte(owner_kind: &str, i: usize) -> String {
-    format!("search_words_{owner_kind}_{i}")
+/// The name one side's record-level word set goes under: the records of that side that carry **every**
+/// term. Namespaced the way the term lookups are, and for the same reason: a `WITH` name shadows a real
+/// table of that name, silently and for the whole statement.
+fn words_cte(owner_kind: &str) -> String {
+    format!("search_words_{owner_kind}")
 }
 
-/// One side's record-level word set, put at the head under that name — the union
-/// ([`task_word_sets`] / [`decision_word_sets`]) made once instead of in each place that asks.
-/// `MATERIALIZED` for the reason the term lookups carry it: left to itself SQLite may inline a `WITH`
-/// name into every use, which is the repetition being taken out.
-fn push_words_cte(head: &mut Sql, owner_kind: &str, i: usize, sets: impl IntoIterator<Item = IdSet>) {
-    let Some(union) = id_union(sets) else { return };
-    head.push(format!(", {}(id) AS MATERIALIZED (", words_cte(owner_kind, i)))
+/// The name of what the set above is counted from: `(id, doc)`, a record of that side and a row of the
+/// copy carrying one of the terms that reaches it by one of the six ways in.
+fn reach_cte(owner_kind: &str) -> String {
+    format!("search_reach_{owner_kind}")
+}
+
+/// One side's record-level word set, put at the head under [`words_cte`] — made once instead of in each
+/// place that asks.
+///
+/// **One set for every term, not one per term.** The six ways in ([`task_word_sets`] /
+/// [`decision_word_sets`]) are walked once, for the rows of the copy that carry any of the terms, and read
+/// as pairs of the record and the row that took the walk there. Each row's term is then read off the head
+/// ([`search::TERMS_CTE`]), and a record is in the set when all `terms` of them reached it — the AND, over
+/// the record, that a set per term ANDed together says. Written as a set per term, every place that asks
+/// names one per word, and SQLite writes each name's body out again at every one of them: three words over
+/// fourteen arms was past its ceiling. `MATERIALIZED` for the reason the term lookups carry it: left to
+/// itself SQLite may inline a `WITH` name into every use, which is the repetition being taken out.
+fn push_words_cte(
+    head: &mut Sql,
+    owner_kind: &str,
+    terms: usize,
+    sets: impl IntoIterator<Item = IdSet>,
+) {
+    let Some(union) = id_union(sets.into_iter().map(|set| set.paired_with(SD.id))) else { return };
+    let (reach, words, found) = (reach_cte(owner_kind), words_cte(owner_kind), search::TERMS_CTE);
+    head.push(format!(", {reach}(id, doc) AS ("))
         .push_sql(&union)
-        .push(") ");
-}
-
-/// Membership of that set: what an arm asks of a record in place of building the set for itself. The
-/// column arrives already written, since the two sides name their id through different aliases.
-fn words_named(id: String, owner_kind: &str, i: usize) -> Pred {
-    Pred::plain(format!("{id} IN (SELECT id FROM {})", words_cte(owner_kind, i)))
+        .push(format!(
+            "), {words}(id) AS MATERIALIZED (SELECT r.id FROM {reach} r JOIN {found} f ON f.id = r.doc \
+             GROUP BY r.id HAVING COUNT(DISTINCT f.term) = {terms}) "
+        ));
 }
 
 /// One arm's `WHERE`: this face carries a term, the record it belongs to answers everything asked of
@@ -2321,15 +2340,16 @@ pub struct SearchQuery<'a> {
 /// that were asked for ([`kept_by_axes`]).
 ///
 /// **The order arrives with the rows.** The page is cut in SQL, so the sort cannot be something the
-/// reader applies to what it was handed. The compound query names its order by position, which is the
-/// projection's to say ([`Slot::ordinal`]).
+/// reader applies to what it was handed. The arms' union has no column names of its own, so the order
+/// over it ([`kept_hits`]) names its columns by position, which is the projection's to say
+/// ([`Slot::ordinal`]).
 pub fn search_hits(conn: &Connection, q: &SearchQuery) -> Result<SearchPage> {
     // No words is no search — and, unlike a filter, not "no constraint": every record's every face is not
     // an answer to "where is this written".
     let terms = q.terms;
-    if terms.is_empty() {
+    let Some(mut head) = search::terms_head(terms) else {
         return Ok(SearchPage { total_matched: 0, hits: Vec::new() });
-    }
+    };
     // The scope the arms narrow by: what the caller asked for, with the reach folded in here as well as
     // where it was asked. The fold is idempotent, and doing it at the engine is the same containment
     // `list_task_ids` keeps — a caller that leaves the slot empty gets its bound project, never
@@ -2350,62 +2370,101 @@ pub fn search_hits(conn: &Connection, q: &SearchQuery) -> Result<SearchPage> {
     // Which is also the shape a person searches in — the first thing typed is one ordinary word.
     let record_level = terms.len() > 1;
 
-    let head = search_head(terms, record_level, sides);
-    let asked: Vec<search::Term<'_>> = (0..terms.len()).map(search::Term::Named).collect();
-    let (task_side, decision_side) = search_sides(q, project_id, record_level, sides);
-    let arms = HitArms { q, asked: asked.as_slice(), task_side, decision_side };
-    let (slots, mut sql) = hit_union(&arms);
+    if record_level {
+        push_record_words(&mut head, terms.len(), sides);
+    }
+    let (task_side, decision_side) = search_sides(q, project_id);
+    let arms = HitArms { q, task_side, decision_side };
+    let (slots, union) = hit_union(&arms);
+    let mut sql = kept_hits(&mut head, &union, &slots, record_level.then_some(sides));
 
-    let total = count_hits(conn, &sql, head.as_ref())?;
+    let total = count_hits(conn, &sql, &head)?;
 
     sql.push(hit_order(q.sort, &slots))
         .limit(q.limit.map(|n| n as i64).unwrap_or(-1))
         .offset(q.offset as i64);
-    if let Some(head) = &head {
-        sql.with_head(head);
-    }
+    sql.with_head(&head);
     let hits = read_hits(conn, &sql, &slots)?;
 
     crate::perf::record_query("engine.search_hits", total, hits.len(), started.elapsed());
     Ok(SearchPage { total_matched: total, hits })
 }
 
-/// The words are looked up **once for the statement**, at its head, and every arm asks membership of that
-/// (`AMB-D-511`). Fourteen arms put the same words to the same copy, and the statement is built twice over
-/// — the count and the page — so a lookup written where it is asked is a walk of the copy per arm,
-/// whichever path the term's length takes it down. What each arm means is untouched.
+/// The words are looked up **once for the statement**, at its head ([`search::terms_head`]), and every
+/// arm asks membership of that (`AMB-D-511`). Fourteen arms put the same words to the same copy, and the
+/// statement is built twice over — the count and the page — so a lookup written where it is asked is a
+/// walk of the copy per arm, whichever path the term's length takes it down. What each arm means is
+/// untouched.
 ///
 /// With several words the record-level set is still needed, and then it goes to the head for the same
-/// reason the lookups do: "this record carries the word somewhere" is a union over six ways in — its own
+/// reason the lookups do: "this record carries every word somewhere" is a walk over six ways in — its own
 /// copy, its comments, its labels, the axis behind them, what is attached to it and to those comments —
-/// on either record side, and written into the arms it is built by each of the fourteen, twice over.
-/// Named here, each is built once.
-/// Only for a side that still has an arm standing, which is the gate [`search_sides`] asks it under too.
-fn search_head(terms: &[String], record_level: bool, sides: Sides) -> Option<Sql> {
-    let mut head = search::terms_head(terms);
-    if let Some(head) = &mut head {
-        if record_level {
-            for i in 0..terms.len() {
-                if sides.task {
-                    push_words_cte(head, search::DATASET_TASK, i, task_word_sets(search::Term::Named(i)));
-                }
-                if sides.decision {
-                    push_words_cte(
-                        head,
-                        search::DATASET_DECISION,
-                        i,
-                        decision_word_sets(search::Term::Named(i)),
-                    );
-                }
-            }
-        }
+/// on either record side. Named here, each side's is built once ([`push_words_cte`]). Only for a side that
+/// still has an arm standing, which is the gate [`kept_hits`] asks it under too.
+fn push_record_words(head: &mut Sql, terms: usize, sides: Sides) {
+    if sides.task {
+        push_words_cte(head, search::DATASET_TASK, terms, task_word_sets(search::Term::AnyAtHead));
     }
-    head
+    if sides.decision {
+        let sets = decision_word_sets(search::Term::AnyAtHead);
+        push_words_cte(head, search::DATASET_DECISION, terms, sets);
+    }
+}
+
+/// The name the fourteen arms go under at the head, with their columns named by position ([`hit_col`]).
+const HIT_CTE: &str = "search_hit";
+
+/// A column of [`HIT_CTE`], by its slot's position. The arms spell their own expressions, so the union
+/// has no column names of its own to read; the `WITH` gives it these, and the position ties each to the
+/// slot that reads it.
+fn hit_col(ordinal: usize) -> String {
+    format!("c{ordinal}")
+}
+
+/// The hits the search answers with: the arms, put at the head under [`HIT_CTE`], and the record-level
+/// AND asked **once, of the rows they found**, where `record_sides` says it is to be asked at all.
+///
+/// The AND is asked out here rather than inside each arm because of what asking costs the statement, not
+/// what it finds. A face is a hit when it carries a term and its record carries them all (`AMB-D-449`);
+/// that is the same rows whether the record's half is asked by the arm or of the arm's rows. But SQLite
+/// writes a `WITH` name's body out again at every place that names it, and counts what that spells out
+/// against a ceiling — so the set named in fourteen arms is the set written fourteen times, and three
+/// words were enough to reach it. Named here, each side's set is written once.
+///
+/// Only the sides that were built are named. A side the caller narrowed away has no set at the head, and a
+/// `WITH` name that was never pushed is a table SQLite cannot find — the whole search would fail to
+/// prepare rather than the dead side going quiet. Its arms are all gated off, so it has no rows here to
+/// keep anyway: the gate that decided whether to build the set is the gate that decides whether to ask it.
+fn kept_hits(head: &mut Sql, union: &Sql, slots: &HitSlots, record_sides: Option<Sides>) -> Sql {
+    let (_, kind, owner_id, .., text) = slots;
+    let columns = (1..=text.ordinal()).map(hit_col).collect::<Vec<_>>().join(", ");
+    head.push(format!(", {HIT_CTE}({columns}) AS (")).push_sql(union).push(") ");
+
+    let (kind, owner_id) = (hit_col(kind.ordinal()), hit_col(owner_id.ordinal()));
+    let side = |owner_kind: &str| {
+        Pred::plain(format!(
+            "({kind} = '{owner_kind}' AND {owner_id} IN (SELECT id FROM {}))",
+            words_cte(owner_kind)
+        ))
+    };
+    let kept = record_sides.and_then(|sides| {
+        Pred::any(
+            [
+                sides.task.then(|| side(search::DATASET_TASK)),
+                sides.decision.then(|| side(search::DATASET_DECISION)),
+            ]
+            .into_iter()
+            .flatten(),
+        )
+    });
+    let mut sql = Sql::new(format!("SELECT * FROM {HIT_CTE}"));
+    sql.push_where(kept.as_ref());
+    sql
 }
 
 /// Which sides still have an arm standing, once `kind` has narrowed. Carried as one value rather than as
 /// a flag per side, because every place that asks has to ask for all of them: a side whose set is not
-/// built at the head is a side no arm may name ([`search_sides`]).
+/// built at the head is a side nothing may name ([`kept_hits`]).
 #[derive(Clone, Copy)]
 struct Sides {
     task: bool,
@@ -2423,27 +2482,13 @@ impl Sides {
     }
 }
 
-/// Everything asked of each side, folded once and cloned into every arm that owns that side: the
-/// record-level AND, the reach, and the structural narrowing, which lands on the side whose grammar it
-/// was written in and is the very predicate that side's own listing narrows by ([`filter_preds`] /
-/// [`decision_filter_preds`]), so the two reads cannot come to read one expression differently.
-fn search_sides(
-    q: &SearchQuery,
-    project_id: Option<i64>,
-    record_level: bool,
-    sides: Sides,
-) -> (Option<Pred>, Option<Pred>) {
-    // Named only where it was built. A side the caller narrowed away has no set at the head, so nothing
-    // may name one: the arms of that side are all gated off and never answer, but the reference stands in
-    // the statement all the same, and a `WITH` name that was never pushed is a table SQLite cannot find —
-    // the whole search fails to prepare rather than the dead side going quiet. So the gate that decided
-    // whether to build the set is the gate that decides whether to ask it.
-    let side_words = |wanted: bool, id: String, owner_kind: &'static str| {
-        (record_level && wanted).then(|| {
-            Pred::all((0..q.terms.len()).map(|i| words_named(id.clone(), owner_kind, i)))
-        })
-    };
-
+/// Everything asked of each side, folded once and cloned into every arm that owns that side: the reach,
+/// and the structural narrowing, which lands on the side whose grammar it was written in and is the very
+/// predicate that side's own listing narrows by ([`filter_preds`] / [`decision_filter_preds`]), so the two
+/// reads cannot come to read one expression differently.
+fn search_sides(q: &SearchQuery, project_id: Option<i64>) -> (Option<Pred>, Option<Pred>) {
+    // The record-level AND is not here: it is asked once, of the rows the arms found (`kept_hits`).
+    // Named in each arm, the set behind it would be written out once per arm.
     let task_filter = match q.filter {
         Some(crate::query::SearchNarrowing::Task(f)) => Some(filter_preds(&TaskQuery {
             reach: q.reach,
@@ -2459,7 +2504,6 @@ fn search_sides(
     };
     let task_side = Pred::all(
         [
-            side_words(sides.task, T.id.to_sql(), search::DATASET_TASK).flatten(),
             project_id.map(|pid| Pred::eq(T.project_id, pid)),
             task_filter.and_then(Pred::all),
         ]
@@ -2473,7 +2517,6 @@ fn search_sides(
     };
     let decision_side = Pred::all(
         [
-            side_words(sides.decision, DEC.id.to_sql(), search::DATASET_DECISION).flatten(),
             project_id.map(|pid| Pred::eq(DEC.project_id, pid)),
             decision_filter.and_then(Pred::all),
         ]
@@ -2484,12 +2527,11 @@ fn search_sides(
     (task_side, decision_side)
 }
 
-/// What every arm of the hit query is handed: the words as a face is asked about them, and the predicate
-/// the record behind the arm has to answer, one per side. Each arm names its own face and owner kind, and
-/// everything else it needs is here.
+/// What every arm of the hit query is handed: the predicate the record behind the arm has to answer, one
+/// per side. The words a face is asked about are the head's ([`face_hit`]). Each arm names its own face
+/// and owner kind, and everything else it needs is here.
 struct HitArms<'a> {
     q: &'a SearchQuery<'a>,
-    asked: &'a [search::Term<'a>],
     task_side: Option<Pred>,
     decision_side: Option<Pred>,
 }
@@ -2530,7 +2572,7 @@ fn own_face_arms(a: &HitArms) -> Union<HitSlots> {
             hit_slots(sel, HitFace::Title, TASK, T.id, T.title, None, T.updated_at, T.title.to_sql());
         let mut tail = Sql::from_table(T.table);
         tail.push_where(
-            a.r#where(face_hit(TASK, T.id, &["title"], a.asked), HitFace::Title, TASK).as_ref(),
+            a.r#where(face_hit(TASK, T.id, &["title"]), HitFace::Title, TASK).as_ref(),
         );
         (slots, tail)
     })
@@ -2540,7 +2582,7 @@ fn own_face_arms(a: &HitArms) -> Union<HitSlots> {
             hit_slots(sel, HitFace::Body, TASK, T.id, T.title, None, T.updated_at, T.notes.to_sql());
         let mut tail = Sql::from_table(T.table);
         tail.push_where(
-            a.r#where(face_hit(TASK, T.id, &["notes"], a.asked), HitFace::Body, TASK).as_ref(),
+            a.r#where(face_hit(TASK, T.id, &["notes"]), HitFace::Body, TASK).as_ref(),
         );
         (slots, tail)
     })
@@ -2558,7 +2600,7 @@ fn own_face_arms(a: &HitArms) -> Union<HitSlots> {
         );
         let mut tail = Sql::from_table(DEC.table);
         tail.push_where(
-            a.r#where(face_hit(DECISION, DEC.id, &["title"], a.asked), HitFace::Title, DECISION)
+            a.r#where(face_hit(DECISION, DEC.id, &["title"]), HitFace::Title, DECISION)
                 .as_ref(),
         );
         (slots, tail)
@@ -2577,7 +2619,7 @@ fn own_face_arms(a: &HitArms) -> Union<HitSlots> {
         );
         let mut tail = Sql::from_table(DEC.table);
         tail.push_where(
-            a.r#where(face_hit(DECISION, DEC.id, &["body"], a.asked), HitFace::Body, DECISION)
+            a.r#where(face_hit(DECISION, DEC.id, &["body"]), HitFace::Body, DECISION)
                 .as_ref(),
         );
         (slots, tail)
@@ -2607,7 +2649,7 @@ fn comment_arms(a: &HitArms, union: Union<HitSlots>) -> Union<HitSlots> {
             let mut tail = Sql::from_table(TC.table);
             tail.join(T.table, same(T.id, TC.task_id)).push_where(
                 a.r#where(
-                    face_hit(search::DATASET_TASK_COMMENT, TC.id, &["text"], a.asked),
+                    face_hit(search::DATASET_TASK_COMMENT, TC.id, &["text"]),
                     HitFace::Comment,
                     TASK,
                 )
@@ -2630,7 +2672,7 @@ fn comment_arms(a: &HitArms, union: Union<HitSlots>) -> Union<HitSlots> {
             let mut tail = Sql::from_table(DC.table);
             tail.join(DEC.table, same(DEC.id, DC.decision_id)).push_where(
                 a.r#where(
-                    face_hit(search::DATASET_DECISION_COMMENT, DC.id, &["text"], a.asked),
+                    face_hit(search::DATASET_DECISION_COMMENT, DC.id, &["text"]),
                     HitFace::Comment,
                     DECISION,
                 )
@@ -2660,7 +2702,7 @@ fn label_arms(a: &HitArms, union: Union<HitSlots>) -> Union<HitSlots> {
                 .join(DV.table, same(DV.id, TDV.value_id))
                 .push_where(
                     a.r#where(
-                        face_hit(search::DATASET_DIMENSION_VALUE, DV.id, &["name"], a.asked),
+                        face_hit(search::DATASET_DIMENSION_VALUE, DV.id, &["name"]),
                         HitFace::Label,
                         TASK,
                     )
@@ -2677,7 +2719,7 @@ fn label_arms(a: &HitArms, union: Union<HitSlots>) -> Union<HitSlots> {
                 .join(DIM.table, same(DIM.id, TDV.dimension_id))
                 .push_where(
                     a.r#where(
-                        face_hit(search::DATASET_DIMENSION, DIM.id, &["name"], a.asked),
+                        face_hit(search::DATASET_DIMENSION, DIM.id, &["name"]),
                         HitFace::Label,
                         TASK,
                     )
@@ -2702,7 +2744,7 @@ fn label_arms(a: &HitArms, union: Union<HitSlots>) -> Union<HitSlots> {
                 .join(DV.table, same(DV.id, DDV.value_id))
                 .push_where(
                     a.r#where(
-                        face_hit(search::DATASET_DIMENSION_VALUE, DV.id, &["name"], a.asked),
+                        face_hit(search::DATASET_DIMENSION_VALUE, DV.id, &["name"]),
                         HitFace::Label,
                         DECISION,
                     )
@@ -2727,7 +2769,7 @@ fn label_arms(a: &HitArms, union: Union<HitSlots>) -> Union<HitSlots> {
                 .join(DIM.table, same(DIM.id, DDV.dimension_id))
                 .push_where(
                     a.r#where(
-                        face_hit(search::DATASET_DIMENSION, DIM.id, &["name"], a.asked),
+                        face_hit(search::DATASET_DIMENSION, DIM.id, &["name"]),
                         HitFace::Label,
                         DECISION,
                     )
@@ -2758,7 +2800,7 @@ fn attachment_arms(a: &HitArms, union: Union<HitSlots>) -> Union<HitSlots> {
             let mut tail = Sql::from_table(A.table);
             tail.join(T.table, hangs_off(AttachmentTarget::Task, T.id)).push_where(
                 a.r#where(
-                    face_hit(search::DATASET_ATTACHMENT, A.id, &["filename", "url"], a.asked),
+                    face_hit(search::DATASET_ATTACHMENT, A.id, &["filename", "url"]),
                     HitFace::Attachment,
                     TASK,
                 )
@@ -2781,7 +2823,7 @@ fn attachment_arms(a: &HitArms, union: Union<HitSlots>) -> Union<HitSlots> {
             let mut tail = Sql::from_table(A.table);
             tail.join(DEC.table, hangs_off(AttachmentTarget::Decision, DEC.id)).push_where(
                 a.r#where(
-                    face_hit(search::DATASET_ATTACHMENT, A.id, &["filename", "url"], a.asked),
+                    face_hit(search::DATASET_ATTACHMENT, A.id, &["filename", "url"]),
                     HitFace::Attachment,
                     DECISION,
                 )
@@ -2817,7 +2859,7 @@ fn comment_attachment_arms(a: &HitArms, union: Union<HitSlots>) -> Union<HitSlot
                 .join(T.table, same(T.id, TC.task_id))
                 .push_where(
                     a.r#where(
-                        face_hit(search::DATASET_ATTACHMENT, A.id, &["filename", "url"], a.asked),
+                        face_hit(search::DATASET_ATTACHMENT, A.id, &["filename", "url"]),
                         HitFace::Attachment,
                         TASK,
                     )
@@ -2842,7 +2884,7 @@ fn comment_attachment_arms(a: &HitArms, union: Union<HitSlots>) -> Union<HitSlot
                 .join(DEC.table, same(DEC.id, DC.decision_id))
                 .push_where(
                     a.r#where(
-                        face_hit(search::DATASET_ATTACHMENT, A.id, &["filename", "url"], a.asked),
+                        face_hit(search::DATASET_ATTACHMENT, A.id, &["filename", "url"]),
                         HitFace::Attachment,
                         DECISION,
                     )
@@ -2852,16 +2894,14 @@ fn comment_attachment_arms(a: &HitArms, union: Union<HitSlots>) -> Union<HitSlot
         })
 }
 
-/// The total, counted over the arms as they stand, before the page is cut from them. The head goes on
+/// The total, counted over the hits as they stand, before the page is cut from them. The head goes on
 /// each statement rather than inside the arms: the lookups are the whole statement's, and the count reads
-/// the arms through a derived table, which the head reaches into just the same.
-fn count_hits(conn: &Connection, sql: &Sql, head: Option<&Sql>) -> Result<usize> {
+/// the hits through a derived table, which the head reaches into just the same.
+fn count_hits(conn: &Connection, sql: &Sql, head: &Sql) -> Result<usize> {
     let mut counted = Select::new();
     let matched = counted.count_all();
     let mut count = Sql::from_sub(&counted, sql, "hit");
-    if let Some(head) = head {
-        count.with_head(head);
-    }
+    count.with_head(head);
     let total = conn
         .query_row(count.text(), rusqlite::params_from_iter(count.params()), |r| matched.get(r))
         .map_err(StoreEngineError::from)?;
@@ -2870,7 +2910,7 @@ fn count_hits(conn: &Connection, sql: &Sql, head: Option<&Sql>) -> Result<usize>
 
 /// Newest first within whatever leads: the current context is on the new side of a store that only
 /// accumulates. The id breaks the remaining ties so a page boundary never wobbles between two reads. The
-/// compound query names its order by position, which is the projection's to say ([`Slot::ordinal`]).
+/// arms' union is read by position ([`kept_hits`]), which is the projection's to say ([`Slot::ordinal`]).
 fn hit_order(sort: crate::query::SearchSort, slots: &HitSlots) -> String {
     let (tier, _, owner_id, _, _, at, _) = slots;
     let (tier_n, at_n, id_n) = (tier.ordinal(), at.ordinal(), owner_id.ordinal());
@@ -9325,6 +9365,56 @@ mod tests {
         );
         let t = search::terms("索引 存在しない語");
         assert!(found(&e, &ask(&t)).1.is_empty(), "a word nothing carries empties the answer");
+    }
+
+    /// Three words and more are the same AND as two. Each count from three to ten is asked on both sides at
+    /// once and on each side alone, since what a statement spells out grows with the words and with the
+    /// sides it builds — and three words over both sides used to be past SQLite's ceiling, failing the
+    /// whole search with "VIEWs and/or subqueries nested too deep".
+    #[test]
+    fn three_to_ten_terms_are_anded_over_the_record_as_two_are() {
+        use crate::query::SearchKind;
+        let e = search_store();
+        // Every word below is on the first task — some in its title, some in its notes, some only in its comment
+        // — and both paths are taken: two characters and fewer is a scan, three and more the index.
+        let words = ["索引", "全文", "走査", "経路", "話", "ここ", "全文検索", "持つ", "する", "の"];
+        for n in 3..=words.len() {
+            let t = search::terms(&words[..n].join(" "));
+            assert_eq!(t.len(), n, "{n} words reach the read as {n} terms");
+            let (total, hits) = found(&e, &ask(&t));
+            assert_eq!(
+                hits,
+                vec!["Title AMB-T-1", "Body AMB-T-1", "Comment AMB-T-1 #5"],
+                "{n} words: the faces of the one record that carries them all"
+            );
+            assert_eq!(total, hits.len(), "{n} words: the count reads the same hits");
+            let (_, tasks) = found(&e, &SearchQuery { kind: Some(SearchKind::Task), ..ask(&t) });
+            assert_eq!(tasks, hits, "{n} words: the task side alone answers the same");
+            let (_, decisions) = found(&e, &SearchQuery { kind: Some(SearchKind::Decision), ..ask(&t) });
+            assert!(decisions.is_empty(), "{n} words: the decision carries only one of them");
+
+            // One word nothing carries holds every record back, however many the others are.
+            let mut missing = words[..n - 1].join(" ");
+            missing.push_str(" 存在しない語");
+            let t = search::terms(&missing);
+            assert!(found(&e, &ask(&t)).1.is_empty(), "{n} words, one of them nowhere: no answer");
+        }
+    }
+
+    /// The words may each land on a different face — a title, a label, an attachment's name — and the
+    /// record still carries them all; each face is then shown for the one it carries.
+    #[test]
+    fn three_terms_on_three_faces_are_one_record() {
+        let e = search_store();
+        let t = search::terms("名前 索引の期 ログ");
+        assert_eq!(found(&e, &ask(&t)).1, vec!["Title AMB-T-2", "Label AMB-T-2", "Attachment AMB-T-2"]);
+
+        // And on the decision's side, the same: its title and its body between them.
+        let t = search::terms("索引 退役 読み手");
+        let (_, hits) = found(&e, &ask(&t));
+        assert_eq!(hits, vec!["Title AMB-D-1", "Body AMB-D-1"]);
+        let decisions = SearchQuery { kind: Some(crate::query::SearchKind::Decision), ..ask(&t) };
+        assert_eq!(found(&e, &decisions).1, hits, "the decision side alone answers the same");
     }
 
     /// `--sort` takes the face's weight off and reads the plain timeline, by the hit's **own** instant: a

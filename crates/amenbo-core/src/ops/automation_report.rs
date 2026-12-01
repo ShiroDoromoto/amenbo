@@ -967,8 +967,9 @@ pub enum AgentEnded {
 ///
 /// **A failed agent leaves by the error way out before its way-out file is read**, the report saying
 /// why: it could not be started, it exited other than with 0, or the `result` line it printed last says
-/// `"is_error": true` — which is how an agent that is not logged in ends, too. Whatever it wrote in the
-/// files is not trusted then: the work it stands for did not finish (`AMB-D-1016`).
+/// `"is_error": true` — which is how an agent that is not logged in ends, too. Where that `result` line
+/// says something, the report carries it after the reason, the exit code's included. Whatever it wrote
+/// in the files is not trusted then: the work it stands for did not finish (`AMB-D-1016`).
 ///
 /// Otherwise the way out is the one the file names ([`exit_named`]), and **each output it declares is
 /// read from the file the agent wrote it to**: a value as its text, the spaces and line breaks around it
@@ -1011,10 +1012,7 @@ pub fn room_left(
     let (exit_id, report) = match handed {
         Ok((taken, outs)) => {
             hand_on(tx, &tailed, taken, &outs)?;
-            let said = last_result(&left.output_tail)
-                .and_then(|r| r.get("result").and_then(serde_json::Value::as_str).map(str::trim).map(str::to_string))
-                .filter(|said| !said.is_empty());
-            let report = said.unwrap_or_else(|| format!("The clean-room step left through {}.", named(&taken.name)));
+            let report = last_said(&left.output_tail).unwrap_or_else(|| format!("The clean-room step left through {}.", named(&taken.name)));
             (taken.id, report)
         }
         Err(why) => (error_exit(&exits)?.id, why),
@@ -1149,14 +1147,21 @@ fn names_turned_back(text: &str, run_step: &AutomationRunStep, exits: &[RunDefEx
 
 /// **Why the agent failed**, or `None` where it exited with 0 and its last `result` line, if it printed
 /// one, is not an error.
+///
+/// Where it exited other than with 0, or its last `result` line is an error, what that line says is put
+/// after the reason (`the agent ended with exit code 1: …`), so the report tells why it fell.
 fn agent_failed(left: &RoomLeft) -> Option<String> {
+    let with_said = |why: String| match last_said(&left.output_tail) {
+        Some(said) => format!("{why}: {said}"),
+        None => why,
+    };
     match &left.ended {
         AgentEnded::NotStarted(why) => return Some(format!("the agent could not be started: {why}")),
         AgentEnded::Exited(status) if !status.success() => {
-            return Some(match status.code() {
+            return Some(with_said(match status.code() {
                 Some(code) => format!("the agent ended with exit code {code}"),
                 None => format!("the agent ended without an exit code ({status})"),
-            })
+            }))
         }
         AgentEnded::Exited(_) => {}
     }
@@ -1164,10 +1169,15 @@ fn agent_failed(left: &RoomLeft) -> Option<String> {
     if result.get("is_error").and_then(serde_json::Value::as_bool) != Some(true) {
         return None;
     }
-    Some(match result.get("result").and_then(serde_json::Value::as_str).map(str::trim) {
-        Some(said) if !said.is_empty() => format!("the agent ended with an error: {said}"),
-        _ => "the agent ended with an error".to_string(),
-    })
+    Some(with_said("the agent ended with an error".to_string()))
+}
+
+/// What the agent's last `result` line says (its `result`, the spaces and line breaks around it
+/// dropped), or `None` where it printed none or that says nothing.
+fn last_said(tail: &str) -> Option<String> {
+    let result = last_result(tail)?;
+    let said = result.get("result").and_then(serde_json::Value::as_str)?.trim();
+    (!said.is_empty()).then(|| said.to_string())
 }
 
 /// The last `{"type":"result",…}` line the agent printed, where the end of what it printed still holds

@@ -3116,9 +3116,12 @@ mod tests {
     }
 
     /// **A script step's result is recorded once the store is let go of** (`AMB-D-1237`). Another
-    /// connection holds the write lock for 6 seconds — past the store's 5-second `busy_timeout` — so the
-    /// first try answers `store_busy`, and a try after it records the result: the step does not stay
-    /// `running`.
+    /// connection holds the write lock until the first try has answered `store_busy`, and a try after it
+    /// records the result: the step does not stay `running`.
+    ///
+    /// Nothing here leans on time. The trying connection's `busy_timeout` is 0, so the first try is
+    /// refused at once rather than waiting the lock out, and the holder lets go only once it has heard
+    /// that refusal — however slow the machine, the first try meets the held lock and a later one does not.
     #[test]
     fn a_script_result_the_store_is_too_busy_for_is_recorded_on_a_later_try() {
         use crate::ops::automation_script::{retry_while_busy, RECORD_WAITS};
@@ -3137,31 +3140,48 @@ mod tests {
         };
 
         let (taken, held) = std::sync::mpsc::channel();
+        let (refused, heard) = std::sync::mpsc::channel();
         let holding = std::thread::spawn({
             let path = path.clone();
             move || {
                 let holder = StoreEngine::open(&path).expect("open the store again");
                 let lock = holder.write().expect("hold the write lock");
                 taken.send(()).expect("say it is held");
-                std::thread::sleep(std::time::Duration::from_secs(6));
+                heard.recv().expect("the first try was refused");
                 drop(lock);
             }
         });
         held.recv().expect("the lock is held");
+        engine.conn().busy_timeout(std::time::Duration::ZERO).expect("refuse a held lock at once");
 
         let came = wrote(serde_json::json!({"version": 1, "exit": "red", "outs": {"count": "3"}}));
+        let record = || -> crate::error::Result<()> {
+            let tx = engine.write()?;
+            crate::ops::automation_report::script_ran(&tx, run_step_id, &came, &[])?;
+            tx.commit()?;
+            Ok(())
+        };
         let mut tries = 0;
+        let mut refused = Some(refused);
         let recorded = retry_while_busy(
             &RECORD_WAITS,
             |e: &crate::error::Error| e.code() == "store_busy",
             || -> crate::error::Result<()> {
                 tries += 1;
-                let tx = engine.write()?;
-                crate::ops::automation_report::script_ran(&tx, run_step_id, &came, &[])?;
-                tx.commit()?;
-                Ok(())
+                let tried = record();
+                if let Err(e) = &tried {
+                    if e.code() == "store_busy" {
+                        if let Some(refused) = refused.take() {
+                            refused.send(()).expect("say the first try was refused");
+                        }
+                    }
+                }
+                tried
             },
         );
+        // Should the first try not have been refused, the holder hears the sender go and fails, rather
+        // than waiting for ever.
+        drop(refused);
         holding.join().expect("the holder let go");
         recorded.expect("recorded once the lock was let go of");
         assert!(tries >= 2, "the first try ran into the held lock, so it was tried again: {tries}");

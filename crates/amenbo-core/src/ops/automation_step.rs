@@ -3551,8 +3551,8 @@ mod tests {
     /// **A clean-room step whose agent failed, or wrote no way out the step declares, leaves by the error
     /// way out** — not started, exited other than with 0, a `result` line that says it is an error (as
     /// one not logged in ends), a way-out file left empty, or one naming something else, the error way
-    /// out included. The report says why and carries what the file held; the end of what it printed is
-    /// kept.
+    /// out included. The report says why, with what the last `result` line says after it, and carries
+    /// what the file held; the end of what it printed is kept.
     #[test]
     fn a_clean_room_step_whose_agent_failed_or_named_no_way_out_leaves_by_the_error_way_out() {
         use crate::ops::automation_report::{AgentEnded, RoomLeft};
@@ -3564,6 +3564,11 @@ mod tests {
                 "could not be started: No such file",
             ),
             ("exited with 1, its file not read", left(1, Some("完了"), "out\nerr\n"), "exit code 1"),
+            (
+                "exited with 1, its last result line saying why",
+                left(1, Some("完了"), "{\"type\":\"result\",\"is_error\":true,\"result\":\" There's an issue with the model \"}\n"),
+                "the agent ended with exit code 1: There's an issue with the model",
+            ),
             ("not logged in", left(0, Some("完了"), login), "ended with an error: Invalid API key · Please run /login"),
             ("empty", left(0, Some(" \n\n"), ""), "left its way-out file empty"),
             ("quoted", left(0, Some("「完了」\n"), ""), "What it wrote:\n「完了」\n"),

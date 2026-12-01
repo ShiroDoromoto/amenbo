@@ -19,9 +19,10 @@
 //! **The ways out follow the axis** ([`follow`]). A value added, renamed, moved or deleted is written
 //! onto every action that splits by the axis in the same transaction — renamed rather than rewritten, so
 //! the lines an automation hangs on it stay. A run reads a split's ways out as they stand, not as they
-//! were saved (`automation_run::run_defs`), so a value added after a run was launched is a way out of
-//! that run's split too. A task carrying a value the split has no way out for leaves by [`UNSORTED`], as
-//! a task carrying no value does.
+//! were saved, so a value added after a run was launched is a way out of that run's split too
+//! (`AMB-D-1238`). The definition a run reads is kept in memory (`automation_run::run_defs`), and it is
+//! assembled again where the split's ways out are no longer what it read. A task carrying a value the
+//! split has no way out for leaves by [`UNSORTED`], as a task carrying no value does.
 //!
 //! **A way out left without a line is not refused** (`AMB-D-1140`). A value added to the axis adds a
 //! way out to every split by it, and refusing the save and the launch until a line is drawn from it
@@ -644,6 +645,47 @@ mod tests {
         });
     }
 
+    /// **What is kept of a definition with a split by an axis follows the axis** (`AMB-D-1238`): read
+    /// twice as it stands, it is assembled once; a value added, renamed — twice within one second
+    /// included — or deleted, and the axis itself deleted, has it assembled again with the split's ways
+    /// out as they now stand.
+    #[test]
+    fn what_is_kept_of_a_split_by_an_axis_follows_the_axis() {
+        with_tx(|tx| {
+            let p = picture(tx);
+            let version = automation::save(tx, p.automation.id, None).expect("save").version;
+            let cache = crate::ops::automation_run::RunDefCache::new();
+            let fetch = || cache.defs(Some("store"), true, tx.conn(), p.automation.id, version, None).expect("read");
+            let ways_of = |defs: &[crate::model::AutomationRunDef]| -> Vec<String> {
+                let split = defs.iter().find(|d| d.placement_id == Some(p.split.id)).expect("the split");
+                let exits: Vec<RunDefExit> = serde_json::from_str(&split.exits).expect("exits");
+                exits.into_iter().map(|e| e.name).filter(|n| n != ERROR_EXIT).collect()
+            };
+
+            let first = fetch();
+            assert!(std::sync::Arc::ptr_eq(&first, &fetch()), "nothing changed, so it is not assembled again");
+            assert_eq!(ways_of(&first), names(&["技術", "デザイン", UNSORTED]));
+
+            let planning = dimension::value_add(tx, p.role, "企画", None).expect("add");
+            let added = fetch();
+            assert!(!std::sync::Arc::ptr_eq(&first, &added));
+            assert_eq!(ways_of(&added), names(&["技術", "デザイン", "企画", UNSORTED]));
+            assert!(std::sync::Arc::ptr_eq(&added, &fetch()), "the one assembled again is kept");
+
+            dimension::value_rename(tx, planning.id, "計画").expect("rename");
+            assert_eq!(ways_of(&fetch()), names(&["技術", "デザイン", "計画", UNSORTED]));
+            dimension::value_rename(tx, planning.id, "構想").expect("rename again, within the same second or not");
+            assert_eq!(ways_of(&fetch()), names(&["技術", "デザイン", "構想", UNSORTED]));
+
+            dimension::value_delete(tx, planning.id, None).expect("delete");
+            let deleted = fetch();
+            assert_eq!(ways_of(&deleted), names(&["技術", "デザイン", UNSORTED]));
+
+            dimension::delete(tx, p.role).expect("delete the axis");
+            assert!(!std::sync::Arc::ptr_eq(&deleted, &fetch()), "the split lost its axis, so it is assembled again");
+        });
+    }
+
     /// **A value named as a way out the split already has is not said to have come after the launch.**
     /// One named [`UNSORTED`] leaves by that way out as its own; one named as the error way out has none
     /// and leaves by [`UNSORTED`], and the report says why.
@@ -1035,14 +1077,15 @@ mod value_tests {
     /// **A run leaves by the ways out of the version it was launched on** (`AMB-D-1219`): a way out renamed
     /// and another deleted under it, and saved, change nothing for it. The placement moved onto the new
     /// version keeps the line on the renamed way out and loses the one on the deleted one. Its placement
-    /// points at a saved version, so what the run reads never changes (`automation_run::stands_still`).
+    /// points at a saved version, so the run reads nothing that may change under it (`automation_run::moving`).
     #[test]
     fn a_run_goes_by_the_ways_out_of_the_version_it_was_launched_on() {
         with_tx(|tx| {
             let p = picture(tx);
             let placed = read::automation_placement(tx.conn(), p.split.id).expect("read").expect("row");
             assert_eq!(placed.version, Some(2), "the newest saved version");
-            assert!(crate::ops::automation_run::stands_still(tx.conn(), std::slice::from_ref(&placed)).expect("read"));
+            let moving = crate::ops::automation_run::moving(tx.conn(), std::slice::from_ref(&placed)).expect("read");
+            assert_eq!(moving, Some(vec![]));
 
             let run = launched(tx, &p.automation);
             let renamed = way(tx, p.action.id, "要修正");

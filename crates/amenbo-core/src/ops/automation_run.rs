@@ -5310,17 +5310,23 @@ pub fn assemble(
     Ok(assembled(conn, automation_id, version, default_agent)?.0)
 }
 
-/// [`assemble`], and whether what it read can never change — so may be kept ([`stands_still`]).
+/// [`assemble`], and what to watch where it is kept ([`Watch`]) — `None` where it may not be kept.
 fn assembled(
     conn: &Connection,
     automation_id: i64,
     version: i64,
     default_agent: Option<&str>,
-) -> Result<(Vec<AutomationRunDef>, bool)> {
+) -> Result<(Vec<AutomationRunDef>, Option<Watch>)> {
     let saved = read::automation_version_at(conn, automation_id, version)?.ok_or_else(|| {
         Error::not_found(format!("version {version} of automation '{automation_id}' not found"))
     })?;
     let pic = Picture::saved(&saved)?;
+    // Read before the steps, so a change made between the two is caught on the next read rather than
+    // kept as if it were already in.
+    let watch = match moving(conn, &pic.placements)? {
+        Some(actions) => Some(Watch { seen: standing(conn, &actions)?, actions }),
+        None => None,
+    };
     let defs = defs_of(conn, &pic.placements)?;
     let by_id: BTreeMap<i64, &AutomationPlacement> = pic.placements.iter().map(|p| (p.id, p)).collect();
     let roles = roles_by_placement(&pic, &by_id, &defs);
@@ -5333,25 +5339,43 @@ fn assembled(
             }
         }
     }
-    Ok((steps, stands_still(conn, &pic.placements)?))
+    Ok((steps, watch))
 }
 
-/// **Whether every action these placements stand on can never change** — each placement points at a
-/// saved version of its action, or stands on a built-in that follows no axis's values: a built-in's
-/// `action_id` already names one version of it (`AMB-D-1000`). The built-in that splits by its input is
-/// no exception: a person writes its ways out and saves them as versions, and its placement points at
-/// one. The rows of an action nobody has saved, and those of a built-in that splits by an axis
-/// ([`crate::model::AutomationAction::builtin_dimension_id`]), are read as they stand now
-/// ([`ActionDef::placed`]) and may be written on afterwards.
-pub(crate) fn stands_still(conn: &Connection, placements: &[AutomationPlacement]) -> Result<bool> {
+/// **The actions these placements stand on that may still be written on** — `None` where one of them
+/// is an action nobody has saved, whose rows anybody may write on at any time.
+///
+/// A placement pointing at a saved version of its action reads nothing that changes, and nor does one on
+/// a built-in that follows no axis's values: a built-in's `action_id` already names one version of it
+/// (`AMB-D-1000`). The built-in that splits by its input is no exception: a person writes its ways out
+/// and saves them as versions, and its placement points at one. The built-in that splits by an axis
+/// ([`crate::model::AutomationAction::builtin_dimension_id`]) is read as it stands now
+/// ([`ActionDef::placed`]), and its ways out follow the axis's values ([`crate::ops::automation_builtin_split`]):
+/// those are the actions answered.
+pub(crate) fn moving(conn: &Connection, placements: &[AutomationPlacement]) -> Result<Option<Vec<i64>>> {
+    let mut moving = BTreeSet::new();
     for placement in placements.iter().filter(|p| p.version.is_none()) {
         let action =
             read::automation_action(conn, placement.action_id)?.ok_or_else(|| not_found("action", placement.action_id))?;
-        if action.builtin.is_none() || action.builtin_dimension_id.is_some() {
-            return Ok(false);
+        if action.builtin.is_none() {
+            return Ok(None);
+        }
+        if action.builtin_dimension_id.is_some() {
+            moving.insert(action.id);
         }
     }
-    Ok(true)
+    Ok(Some(moving.into_iter().collect()))
+}
+
+/// **Everything read off these actions as they stand now** — each one's row and all that is inside it
+/// ([`ActionDef::live`]), written out as one string. It is what [`assemble`] reads of them, so two
+/// readings that are equal assemble the same.
+fn standing(conn: &Connection, actions: &[i64]) -> Result<String> {
+    let mut read_now = Vec::with_capacity(actions.len());
+    for &id in actions {
+        read_now.push((read::automation_action(conn, id)?, ActionDef::live(conn, id)?));
+    }
+    Ok(serde_json::to_string(&read_now)?)
 }
 
 /// How many assembled definitions [`run_defs`] keeps at once. A run points at one version, and the runs
@@ -5363,11 +5387,18 @@ const RUN_DEFS_KEPT: usize = 16;
 static RUN_DEFS: RunDefCache = RunDefCache::new();
 
 /// **The definition a run reads** — [`assemble`], kept in memory under the automation, the version and
-/// `default_agent`, so the runs pointing at one version read it without assembling it again.
+/// `default_agent`, so the runs pointing at one version read it without assembling it again. A run asks
+/// for it every time it looks at where it stands, so a round reads what was assembled as it started,
+/// and assembles it again only where something it leans on has changed since.
 ///
-/// **Only what can never change is kept**, so nothing kept ever has to be put right:
-/// - A saved version is never written on, and neither is a saved version of an action. One that leans
-///   on rows that may still change ([`stands_still`]) is assembled every time.
+/// **What is kept is only what can be told apart from what has changed since:**
+/// - A saved version is never written on, and neither is a saved version of an action.
+/// - A split by an axis is read as it stands ([`moving`]), so a value added to the axis after the launch
+///   is a way out of the run's split too (`AMB-D-1238`). What was read of it is kept beside the
+///   definition ([`Watch`]) and read again each time; where it differs, the definition is assembled
+///   again. It is compared as written, not by when it was written: a value renamed twice within one
+///   second leaves its `updated_at` as it was.
+/// - One that stands on an action nobody has saved is assembled every time: any of its rows may change.
 /// - It is kept only when it is read with no transaction open. A version saved inside one that is then
 ///   rolled back — a test run's (`AMB-D-1219`) — leaves its number free for the next save, which may
 ///   hold something else. Inside a transaction what was kept is still read: anything kept was read
@@ -5394,28 +5425,46 @@ struct KeptUnder {
     default_agent: Option<String>,
 }
 
+/// **What a kept definition leans on that may still change** ([`moving`]), and what it read of them
+/// ([`standing`]) as it was assembled.
+struct Watch {
+    actions: Vec<i64>,
+    seen: String,
+}
+
+impl Watch {
+    /// Whether these actions still stand as they were read.
+    fn holds(&self, conn: &Connection) -> Result<bool> {
+        Ok(self.actions.is_empty() || standing(conn, &self.actions)? == self.seen)
+    }
+}
+
 /// **Assembled definitions kept in memory** ([`run_defs`]), at most [`RUN_DEFS_KEPT`] of them.
-struct RunDefCache {
+pub(crate) struct RunDefCache {
     held: std::sync::Mutex<RunDefsHeld>,
 }
+
+/// One assembled definition kept, with what it leans on.
+type Kept = (std::sync::Arc<[AutomationRunDef]>, std::sync::Arc<Watch>);
 
 struct RunDefsHeld {
     /// Counts up on every read, so the one read longest ago can be told.
     tick: u64,
     /// Each definition, with the tick it was last read at.
-    defs: BTreeMap<KeptUnder, (u64, std::sync::Arc<[AutomationRunDef]>)>,
+    defs: BTreeMap<KeptUnder, (u64, Kept)>,
 }
 
 impl RunDefCache {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         RunDefCache { held: std::sync::Mutex::new(RunDefsHeld { tick: 0, defs: BTreeMap::new() }) }
     }
 
-    /// The definition kept for `store` and the rest, or else [`assembled`] — and kept, where `keep` says
-    /// it may be and it [`stands_still`]. `store` is `None` for a database with no file: nothing is
-    /// looked up or kept for it. It is assembled with no lock held, so two reads that miss at once
-    /// both assemble it, and the second one kept stays.
-    fn defs(
+    /// The definition kept for `store` and the rest, where what it leans on still stands as it was read
+    /// ([`Watch::holds`]), or else [`assembled`] — and kept, where `keep` says it may be and nothing it
+    /// leans on is an action nobody has saved. `store` is `None` for a database with no file: nothing is
+    /// looked up or kept for it. It is compared and assembled with no lock held, so two reads that miss
+    /// at once both assemble it, and the second one kept stays.
+    pub(crate) fn defs(
         &self,
         store: Option<&str>,
         keep: bool,
@@ -5431,13 +5480,16 @@ impl RunDefCache {
             version,
             default_agent: default_agent.map(str::to_string),
         };
-        if let Some(kept) = self.held().read(&key) {
-            return Ok(kept);
+        let kept = self.held().read(&key);
+        if let Some((defs, watch)) = kept {
+            if watch.holds(conn)? {
+                return Ok(defs);
+            }
         }
-        let (defs, still) = assembled(conn, automation_id, version, default_agent)?;
+        let (defs, watch) = assembled(conn, automation_id, version, default_agent)?;
         let defs: std::sync::Arc<[AutomationRunDef]> = defs.into();
-        if keep && still {
-            self.held().keep(key, defs.clone());
+        if let (true, Some(watch)) = (keep, watch) {
+            self.held().keep(key, (defs.clone(), std::sync::Arc::new(watch)));
         }
         Ok(defs)
     }
@@ -5450,18 +5502,18 @@ impl RunDefCache {
 }
 
 impl RunDefsHeld {
-    fn read(&mut self, key: &KeptUnder) -> Option<std::sync::Arc<[AutomationRunDef]>> {
+    fn read(&mut self, key: &KeptUnder) -> Option<Kept> {
         self.tick += 1;
         let tick = self.tick;
-        self.defs.get_mut(key).map(|(read_at, defs)| {
+        self.defs.get_mut(key).map(|(read_at, kept)| {
             *read_at = tick;
-            defs.clone()
+            kept.clone()
         })
     }
 
-    fn keep(&mut self, key: KeptUnder, defs: std::sync::Arc<[AutomationRunDef]>) {
+    fn keep(&mut self, key: KeptUnder, kept: Kept) {
         self.tick += 1;
-        self.defs.insert(key, (self.tick, defs));
+        self.defs.insert(key, (self.tick, kept));
         while self.defs.len() > RUN_DEFS_KEPT {
             let Some(oldest) = self.defs.iter().min_by_key(|(_, (read_at, _))| *read_at).map(|(k, _)| k.clone())
             else {

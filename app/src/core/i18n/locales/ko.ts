@@ -1512,7 +1512,7 @@ export const ko: Translation = {
     "auto.bi.fetch.halt5": "파일을 열 수 없다",
     "auto.bi.fetch.halt6": "명령을 시작할 수 없다. 또는 60초가 지나도 끝나지 않거나, 0이 아닌 값으로 끝났다",
     "auto.bi.fetch.halt7": "돌아온 것이 1024 KiB를 넘었거나, UTF-8 텍스트가 아니다",
-    "auto.bi.splitByDim.name": "분류로 나누기",
+    "auto.bi.splitByDim.name": "분류로 분기하기",
     "auto.bi.splitByDim.does": "지금 다루는 작업을 선택한 축의 값에 따라 나눈다. 값마다 출구가 있고, 값이 없는 작업은 「분류 없음」으로 나간다",
     "auto.bi.splitByDim.unsorted": "분류 없음",
     "auto.bi.splitByDim.step1": "지금 다루는 작업의, 고른 축의 값을 읽는다",

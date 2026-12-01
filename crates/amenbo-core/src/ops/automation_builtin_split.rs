@@ -79,7 +79,7 @@ pub const SPLIT_INPUT: &str = "値";
 pub(crate) const SPLIT_BY_DIM: Builtin = Builtin {
     key: "split_by_dim",
     version: 1,
-    name: "分類で分ける",
+    name: "分類で分岐する",
     does: "いま扱っているタスクを、選んだ軸の値で分ける。値ごとに出口があり、値が付いていないタスクは「分類なし」から出る",
     steps: &[
         "いま扱っているタスクの、選んだ軸の値を読む",

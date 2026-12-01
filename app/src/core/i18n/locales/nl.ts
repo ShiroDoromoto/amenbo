@@ -1515,7 +1515,7 @@ export const nl: Translation = {
     "auto.bi.fetch.halt5": "Het bestand kan niet worden geopend",
     "auto.bi.fetch.halt6": "De opdracht kan niet starten, is niet binnen 60 seconden klaar, of eindigt met een status anders dan nul",
     "auto.bi.fetch.halt7": "Wat terugkwam is groter dan 1024 KiB, of is geen UTF-8-tekst",
-    "auto.bi.splitByDim.name": "Splitsen op categorie",
+    "auto.bi.splitByDim.name": "Vertakken op categorie",
     "auto.bi.splitByDim.does": "Splitst de huidige taak op haar waarde op de gekozen as. Elke waarde heeft een uitgang, en een taak zonder waarde gaat via ‘Geen categorie’",
     "auto.bi.splitByDim.unsorted": "Geen categorie",
     "auto.bi.splitByDim.step1": "Leest de waarde die de taak waar de run aan werkt op de gekozen as heeft",

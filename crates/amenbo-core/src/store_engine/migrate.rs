@@ -1757,7 +1757,87 @@ pub const STEPS: &[Step] = &[
         // names on an error way out is renamed. No task is touched.
         apply: Apply::Custom(give_each_error_way_out_its_failure_outputs),
     },
+    Step {
+        to: 161,
+        name: "rename the built-in that splits by an axis from 分類で分ける to 分類で分岐する",
+        // `AMB-D-1234`. Only the name moves: the key `split_by_dim`, its way out for a task carrying no
+        // value and every line drawn from it stay. No task is touched.
+        apply: Apply::Custom(rename_the_split_by_an_axis),
+    },
 ];
+
+/// The name the built-in that splits by an axis was written under before v161.
+const V161_SPLIT_BY_DIM_BEFORE: &str = "分類で分ける";
+
+/// The name v161 gives it, so it reads beside the built-in that branches on its input (`AMB-D-1234`).
+const V161_SPLIT_BY_DIM_AFTER: &str = "分類で分岐する";
+
+/// v161: **the built-in that splits by an axis is renamed** from [`V161_SPLIT_BY_DIM_BEFORE`] to
+/// [`V161_SPLIT_BY_DIM_AFTER`] (`AMB-D-1234`). The screen reads a built-in's name through the Japanese
+/// dictionary (`AMB-D-964`), so a row left under the old name would show untranslated.
+///
+/// What is renamed, wherever it still holds the old name — found through the `builtin` key
+/// [`V147_SPLIT_BY_DIM`], so a person's action under the same name keeps its own:
+///
+/// - each library action of the built-in, and its one step;
+/// - that step in every saved version of those actions, so a draft that read as its newest version
+///   still does (`ops::automation::unsaved`);
+/// - a run's copy of that step, so a run that has ended still draws the name the screen translates.
+///
+/// **A name a person gave the action is kept.** The action keeps its version, its ways out, their ids
+/// and every line drawn from them. No `updated_at` is moved.
+fn rename_the_split_by_an_axis(ctx: &Ctx<'_>) -> Result<()> {
+    let tx = ctx.tx;
+    let actions: Vec<i64> = {
+        let mut stmt = tx.prepare("SELECT id FROM automation_action WHERE builtin = ?1 ORDER BY id")?;
+        let rows = stmt.query_map([V147_SPLIT_BY_DIM], |r| r.get::<_, i64>(0))?;
+        rows.collect::<std::result::Result<Vec<i64>, _>>()?
+    };
+    if actions.is_empty() {
+        return Ok(());
+    }
+    let list = actions.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+    tx.execute(
+        &format!("UPDATE automation_action SET name = ?1 WHERE id IN ({list}) AND name = ?2"),
+        rusqlite::params![V161_SPLIT_BY_DIM_AFTER, V161_SPLIT_BY_DIM_BEFORE],
+    )?;
+    tx.execute(
+        &format!("UPDATE automation_action_step SET name = ?1 WHERE action_id IN ({list}) AND name = ?2"),
+        rusqlite::params![V161_SPLIT_BY_DIM_AFTER, V161_SPLIT_BY_DIM_BEFORE],
+    )?;
+    tx.execute(
+        "UPDATE automation_run_def SET name = ?1 WHERE builtin = ?2 AND name = ?3",
+        rusqlite::params![V161_SPLIT_BY_DIM_AFTER, V147_SPLIT_BY_DIM, V161_SPLIT_BY_DIM_BEFORE],
+    )?;
+
+    let mut versions: Vec<(i64, String)> = Vec::new();
+    {
+        let mut stmt = tx.prepare(&format!(
+            "SELECT id, steps FROM automation_action_version WHERE action_id IN ({list}) ORDER BY id"
+        ))?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        for row in rows {
+            versions.push(row?);
+        }
+    }
+    for (version_id, steps) in versions {
+        let Ok(mut steps) = serde_json::from_str::<Vec<serde_json::Value>>(&steps) else { continue };
+        let mut renamed = false;
+        for step in &mut steps {
+            if step.get("name").and_then(serde_json::Value::as_str) == Some(V161_SPLIT_BY_DIM_BEFORE) {
+                step["name"] = serde_json::Value::from(V161_SPLIT_BY_DIM_AFTER);
+                renamed = true;
+            }
+        }
+        if renamed {
+            tx.execute(
+                "UPDATE automation_action_version SET steps = ?1 WHERE id = ?2",
+                rusqlite::params![serde_json::Value::Array(steps).to_string(), version_id],
+            )?;
+        }
+    }
+    Ok(())
+}
 
 /// The three outputs v160 gives every error way out, as `automation_port.fills` and the name each is
 /// declared under — frozen text, like every step's.
@@ -17933,6 +18013,78 @@ mod tests {
 
         let refused = conn.execute("UPDATE automation_port SET fills = 'when' WHERE id = 7", []);
         assert!(refused.is_err(), "fills is one of the three: {refused:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// v161: the built-in that splits by an axis is renamed on its action, its step, the step in each
+    /// saved version and a run's copy of it — and nothing else moves: a person's action under the old
+    /// name, the ways out, the version and every `updated_at` stay as they were.
+    #[test]
+    fn the_split_by_an_axis_is_renamed_at_v161() {
+        let dir = scratch("split-by-dim-renamed");
+        let engine = store_at(&dir, 160);
+        let at = "2026-12-01T00:00:00Z";
+        let steps = |id: i64, action: i64| {
+            format!(r#"[{{"id":{id},"action_id":{action},"name":"分類で分ける","builtin":"split_by_dim"}}]"#)
+        };
+        engine
+            .conn()
+            .execute_batch(&format!(
+                r#"BEGIN;
+                 INSERT INTO project (id, name) VALUES (1, 'A');
+                 INSERT INTO automation_action
+                     (id, project_id, name, entry_step_id, builtin, builtin_version, order_key, created_at, updated_at)
+                 VALUES (1, 1, '分類で分ける', 1, 'split_by_dim', 1, 'm', '{at}', '{at}'),
+                        (2, 1, '分類で分ける', 2, NULL, NULL, 'n', '{at}', '{at}');
+                 INSERT INTO automation_action_step (id, action_id, name, builtin, created_at, updated_at)
+                 VALUES (1, 1, '分類で分ける', 'split_by_dim', '{at}', '{at}'), (2, 2, '分類で分ける', NULL, '{at}', '{at}');
+                 INSERT INTO automation_exit (id, owner_kind, owner_id, name, order_key)
+                 VALUES (1, 'action', 1, '分類なし', 'm'), (2, 'step', 1, '分類なし', 'm');
+                 INSERT INTO automation_action_version
+                     (id, action_id, version, steps, exits, ports, cfgs, edges, wires, files, mcp, created_at, updated_at)
+                     VALUES (1, 1, 1, '{s1}', '[]', '[]', '[]', '[]', '[]', '[]', '[]', '{at}', '{at}'),
+                            (2, 2, 1, '{s2}', '[]', '[]', '[]', '[]', '[]', '[]', '[]', '{at}', '{at}');
+                 INSERT INTO automation (id, project_id, name) VALUES (1, 1, 'A');
+                 INSERT INTO automation_run (id, automation_id, project_id, status) VALUES (1, 1, 1, 'completed');
+                 INSERT INTO automation_run_def (id, run_id, placement_id, step_id, name, builtin, agent) VALUES
+                     (1, 1, 1, 1, '分類で分ける', 'split_by_dim', ''), (2, 1, 2, 2, '分類で分ける', NULL, '');
+                 COMMIT;"#,
+                s1 = steps(1, 1),
+                s2 = steps(2, 2).replace(r#""split_by_dim""#, "null"),
+            ))
+            .unwrap();
+
+        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+
+        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        let conn = engine.conn();
+        let names = |sql: &str| -> Vec<String> {
+            let mut stmt = conn.prepare(sql).unwrap();
+            stmt.query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect()
+        };
+        let renamed = ["分類で分岐する", "分類で分ける"];
+        assert_eq!(names("SELECT name FROM automation_action ORDER BY id"), renamed, "a person's action keeps its name");
+        assert_eq!(names("SELECT name FROM automation_action_step ORDER BY id"), renamed);
+        assert_eq!(names("SELECT name FROM automation_run_def ORDER BY id"), renamed, "a run's copy too");
+        let saved: Vec<String> = names("SELECT steps FROM automation_action_version ORDER BY id")
+            .iter()
+            .map(|steps| {
+                let steps: Vec<serde_json::Value> = serde_json::from_str(steps).unwrap();
+                steps[0]["name"].as_str().unwrap().to_string()
+            })
+            .collect();
+        assert_eq!(saved, renamed, "the step in each saved version too");
+        assert_eq!(names("SELECT name FROM automation_exit ORDER BY id"), ["分類なし", "分類なし"], "the ways out stay");
+        assert_eq!(names("SELECT builtin FROM automation_action WHERE id = 1"), ["split_by_dim"]);
+        let version: i64 =
+            conn.query_row("SELECT builtin_version FROM automation_action WHERE id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, 1, "the action keeps the version its placements stand on");
+        for table in ["automation_action", "automation_action_step", "automation_action_version"] {
+            let moved: i64 = conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table} WHERE updated_at <> ?1"), [at], |r| r.get(0))
+                .unwrap();
+            assert_eq!(moved, 0, "no updated_at is moved in {table}");
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 }

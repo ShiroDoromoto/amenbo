@@ -1519,7 +1519,7 @@ export const de: Translation = {
     "auto.bi.fetch.halt5": "Die Datei lässt sich nicht öffnen",
     "auto.bi.fetch.halt6": "Der Befehl lässt sich nicht starten, ist nicht innerhalb von 60 Sekunden fertig oder endet mit einem Status ungleich null",
     "auto.bi.fetch.halt7": "Was zurückkam, ist größer als 1024 KiB oder kein UTF-8-Text",
-    "auto.bi.splitByDim.name": "Nach Kategorie aufteilen",
+    "auto.bi.splitByDim.name": "Nach Kategorie verzweigen",
     "auto.bi.splitByDim.does": "Teilt die aktuelle Aufgabe nach ihrem Wert auf der gewählten Achse auf. Jeder Wert hat einen Ausgang, und eine Aufgabe ohne Wert geht über „Nicht kategorisiert“ hinaus",
     "auto.bi.splitByDim.unsorted": "Nicht kategorisiert",
     "auto.bi.splitByDim.step1": "Liest den Wert, den die Aufgabe, an der der Lauf arbeitet, auf der gewählten Achse hat",

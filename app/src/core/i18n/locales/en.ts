@@ -1762,7 +1762,7 @@ const ui = {
   "auto.bi.fetch.halt5": "The file cannot be opened",
   "auto.bi.fetch.halt6": "The command cannot be started, does not finish within 60 seconds, or exits with a non-zero status",
   "auto.bi.fetch.halt7": "What came back is over 1024 KiB, or is not UTF-8 text",
-  "auto.bi.splitByDim.name": "Split by category",
+  "auto.bi.splitByDim.name": "Branch on category",
   "auto.bi.splitByDim.does": "Sends the task in hand down the way out named by its value on the chosen axis. Each value has a way out, and a task with no value leaves by “Unsorted”",
   "auto.bi.splitByDim.unsorted": "Unsorted",
   "auto.bi.splitByDim.step1": "Reads the value the task the run is on has on the chosen axis",

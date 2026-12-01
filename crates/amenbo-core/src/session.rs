@@ -73,8 +73,9 @@ pub const PANE_VAR: &str = "AMENBO_PANE";
 pub const STEP_VAR: &str = "AMENBO_AUTOMATION_STEP";
 
 /// The variable naming the **run** a script step's program was started for
-/// ([`crate::model::AutomationRun`]). Set beside [`RUN_STEP_VAR`] on that program alone
-/// ([`crate::ops::automation_script::prepare`]), for the program to read.
+/// ([`crate::model::AutomationRun`]). Set beside [`RUN_STEP_VAR`] on that program
+/// ([`crate::ops::automation_script::prepare`]), for the program to read, and written into the `env` of
+/// each MCP server a clean-room step is handed ([`crate::harness::McpEnv`]) — never on the agent itself.
 pub const RUN_VAR: &str = "AMENBO_RUN";
 
 /// The variable naming the **step execution** a script step's program was started for — what an
@@ -84,7 +85,15 @@ pub const RUN_VAR: &str = "AMENBO_RUN";
 /// step-done` and the like speak for a step, and a script step reports by what its program leaves, not
 /// by an `amenbo` it calls, so it is started without `STEP_VAR` (`AMB-D-1016`). This one says where a
 /// task was filed and nothing else: no command reports, waits or ends a step by it.
+///
+/// Written, beside [`RUN_VAR`], into the `env` of each MCP server a clean-room step is handed
+/// ([`crate::harness::McpEnv`]).
 pub const RUN_STEP_VAR: &str = "AMENBO_RUN_STEP";
+
+/// The variable naming the **working folder** of a clean-room step. Written into the `env` of each MCP
+/// server the step is handed ([`crate::harness::McpEnv`]), and set nowhere else: the agent works in its
+/// room and is not told the folder (`AMB-D-1225`). Left out for a step with no folder.
+pub const FOLDER_VAR: &str = "AMENBO_STEP_FOLDER";
 
 /// The variable the way back into that pane's conversation is carried in — the handle its provider
 /// is resumed from ([`crate::frames::SavedPane::resume`]).

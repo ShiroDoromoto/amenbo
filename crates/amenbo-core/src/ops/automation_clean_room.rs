@@ -66,9 +66,13 @@ pub fn line(
 
 /// **Write the file of MCP servers a clean-room step's agent is handed** ([`crate::harness::mcp_config`])
 /// beside its room at `room` ([`crate::tmpdir::room_mcp_config`]), where [`line()`] points the provider
-/// at it. A step handed no server has no file. On Unix only its owner may read it. It is removed with
-/// the room ([`crate::tmpdir::clear_room`]).
-pub fn write_mcp_config(servers: &[crate::model::RunDefMcp], room: &Path) -> std::io::Result<()> {
+/// at it, each server told where the step stands (`env`). A step handed no server has no file. On Unix
+/// only its owner may read it. It is removed with the room ([`crate::tmpdir::clear_room`]).
+pub fn write_mcp_config(
+    servers: &[crate::model::RunDefMcp],
+    env: &crate::harness::McpEnv<'_>,
+    room: &Path,
+) -> std::io::Result<()> {
     if servers.is_empty() {
         return Ok(());
     }
@@ -80,7 +84,7 @@ pub fn write_mcp_config(servers: &[crate::model::RunDefMcp], room: &Path) -> std
         options.mode(0o600);
     }
     let mut file = options.open(crate::tmpdir::room_mcp_config(room))?;
-    file.write_all(crate::harness::mcp_config(servers).as_bytes())
+    file.write_all(crate::harness::mcp_config(servers, env).as_bytes())
 }
 
 /// **How a clean-room step's agent is handed what it is told.**
@@ -190,7 +194,9 @@ pub struct Waited {
 /// It is started in a group of its own, so stopping it stops every process it started. It is started
 /// without the variables that tie a process to a run ([`crate::session::STEP_VAR`],
 /// [`crate::session::RUN_VAR`], [`crate::session::RUN_STEP_VAR`]): what it hands back is the files it
-/// writes in the room, and an Amenbo it reached would have nothing of this step to answer. On macOS it is
+/// writes in the room, and an Amenbo it reached would have nothing of this step to answer. The MCP
+/// servers it is handed are told the run and the step in their `env` instead ([`write_mcp_config`]),
+/// which reaches their processes and not the agent's context. On macOS it is
 /// handed the user's login-shell `PATH` where that can be read, as a script step's program is
 /// ([`crate::sys::login_shell_path`]).
 ///
@@ -326,7 +332,8 @@ mod tests {
 
         let (_, bare) = line(claude, None, true, &[], &room).expect("a line");
         assert_eq!(Some(bare.clone()), crate::harness::clean_room_line(claude, None, true), "unchanged");
-        write_mcp_config(&[], &room).expect("nothing to write");
+        let env = crate::harness::McpEnv { folder: Some("/work/alice"), run: 7, run_step: 42 };
+        write_mcp_config(&[], &env, &room).expect("nothing to write");
         assert!(!config.exists(), "no file for no server");
 
         let (program, args) = line(claude, None, true, &servers, &room).expect("a line");
@@ -336,9 +343,10 @@ mod tests {
         assert_eq!(&args[bare.len()..], ["--mcp-config", config_text.as_str(), "--allowedTools", "mcp__lint__check"]);
 
         crate::tmpdir::make_room(&room).expect("a room");
-        write_mcp_config(&servers, &room).expect("written");
+        write_mcp_config(&servers, &env, &room).expect("written");
         let read: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
         assert_eq!(read["mcpServers"]["lint"]["command"], "lint-mcp");
+        assert_eq!(read["mcpServers"]["lint"]["env"][crate::session::RUN_STEP_VAR], "42");
         assert!(std::fs::read_dir(&room).unwrap().next().is_none(), "nothing in the room");
         crate::tmpdir::clear_room(&room);
         assert!(!config.exists(), "the file went with the room");

@@ -1662,6 +1662,37 @@ mod tests {
         });
     }
 
+    /// **A write on a run handed the definitions it reads assembles none inside its transaction**
+    /// ([`crate::ops::automation_run::DefsTaken`]) — opening a step and reporting it, as the store's
+    /// writes on a run do. Handed nothing, opening the next step assembles them inside.
+    #[test]
+    fn a_write_handed_its_definitions_assembles_none_inside_the_transaction() {
+        use crate::ops::automation_run::{assembled_in_a_transaction, take_defs};
+        with_tx(|tx| {
+            let p = picture(tx, false, true);
+            let run = a_run(tx, &p.automation);
+            let at = def_of(tx, &run, &p.first).key();
+
+            let taken = take_defs(tx.conn(), run.id).expect("take");
+            let before = assembled_in_a_transaction();
+            let first = taken.hand_in(|| ready(open(tx, run.id, at, None).expect("open")));
+            assert_eq!(assembled_in_a_transaction(), before, "the open assembled nothing");
+
+            let exit = crate::ops::test_support::way_out(tx, first.run_step.id, "found");
+            let taken = take_defs(tx.conn(), run.id).expect("take");
+            let before = assembled_in_a_transaction();
+            let _next = taken.hand_in(|| {
+                crate::ops::automation_report::done(tx, first.run_step.id, exit, "Alice looked").expect("done")
+            });
+            assert_eq!(assembled_in_a_transaction(), before, "the report assembled nothing");
+
+            let at = def_of(tx, &run, &p.second).key();
+            let before = assembled_in_a_transaction();
+            ready(open(tx, run.id, at, None).expect("open the second"));
+            assert!(assembled_in_a_transaction() > before, "handed nothing, the open assembles inside");
+        });
+    }
+
     /// **A round goes to the run log when the next one begins** — with every step it walked, their
     /// reports and values, and the steps they ran as the run read them — and not before.
     #[test]

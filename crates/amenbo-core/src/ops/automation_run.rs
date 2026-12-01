@@ -5325,6 +5325,10 @@ fn assembled(
     version: i64,
     default_agent: Option<&str>,
 ) -> Result<(Vec<AutomationRunDef>, Option<Watch>)> {
+    #[cfg(test)]
+    if !conn.is_autocommit() {
+        ASSEMBLED_IN_A_TRANSACTION.with(|n| n.set(n.get() + 1));
+    }
     let saved = read::automation_version_at(conn, automation_id, version)?.ok_or_else(|| {
         Error::not_found(format!("version {version} of automation '{automation_id}' not found"))
     })?;
@@ -5411,6 +5415,9 @@ static RUN_DEFS: RunDefCache = RunDefCache::new();
 ///   rolled back — a test run's (`AMB-D-1219`) — leaves its number free for the next save, which may
 ///   hold something else. Inside a transaction what was kept is still read: anything kept was read
 ///   outside one, so it was committed, and a number once committed is never given out again.
+/// - **A write on a run takes it before its transaction opens** ([`DefsTaken`]), and inside the write
+///   what was taken is read first, so the store is not held while a definition is assembled. Where it
+///   watches something ([`Watch`]), it is read only where that still stands ([`Watch::holds`]).
 /// - It is kept per database file, under its path. A database held only in memory has none, and is
 ///   assembled every time.
 pub fn run_defs(
@@ -5419,8 +5426,107 @@ pub fn run_defs(
     version: i64,
     default_agent: Option<&str>,
 ) -> Result<std::sync::Arc<[AutomationRunDef]>> {
+    if let Some(defs) = DefsTaken::handed_in(conn, automation_id, version, default_agent)? {
+        return Ok(defs);
+    }
     let store = conn.path().filter(|path| !path.is_empty());
     RUN_DEFS.defs(store, conn.is_autocommit(), conn, automation_id, version, default_agent)
+}
+
+/// One definition taken, with what it leans on where that may still change ([`assembled`]).
+type Taken = (std::sync::Arc<[AutomationRunDef]>, Option<std::sync::Arc<Watch>>);
+
+/// **The definitions a write on one run reads, taken before its transaction opens** ([`take_defs`]) —
+/// so the transaction does not hold every other writer to the store while one is assembled
+/// (`AMB-D-154`). [`DefsTaken::hand_in`] hands them to the write, and [`run_defs`] reads them first.
+///
+/// What is taken is only saved versions, read with no transaction open: a test run's version, saved
+/// inside one that is rolled back (`AMB-D-1219`), is never taken, and is assembled inside as before.
+/// One that stands on an action nobody has saved, which is never kept ([`run_defs`]), is taken too, for
+/// this one write only: it is read just before the transaction opens, and a write on a run writes on no
+/// action.
+#[derive(Default)]
+pub struct DefsTaken {
+    defs: BTreeMap<(i64, i64, Option<String>), Taken>,
+}
+
+thread_local! {
+    /// What the write under way on this thread was handed ([`DefsTaken::hand_in`]).
+    static HANDED_IN: std::cell::RefCell<Option<std::rc::Rc<DefsTaken>>> = const { std::cell::RefCell::new(None) };
+}
+
+impl DefsTaken {
+    /// **Run `write` with these definitions handed in** — [`run_defs`] reads them first for as long as it
+    /// runs, on this thread. What was handed in before is handed back as `write` ends, a panic and all.
+    pub fn hand_in<T>(self, write: impl FnOnce() -> T) -> T {
+        struct HandBack(Option<std::rc::Rc<DefsTaken>>);
+        impl Drop for HandBack {
+            fn drop(&mut self) {
+                let before = self.0.take();
+                HANDED_IN.with(|h| *h.borrow_mut() = before);
+            }
+        }
+        let before = HANDED_IN.with(|h| h.borrow_mut().replace(std::rc::Rc::new(self)));
+        let _back = HandBack(before);
+        write()
+    }
+
+    /// The definition handed in under these, where what it leans on still stands as it was read
+    /// ([`Watch::holds`]) — a write may itself add a value to the axis a split follows.
+    fn handed_in(
+        conn: &Connection,
+        automation_id: i64,
+        version: i64,
+        default_agent: Option<&str>,
+    ) -> Result<Option<std::sync::Arc<[AutomationRunDef]>>> {
+        let Some(taken) = HANDED_IN.with(|h| h.borrow().clone()) else { return Ok(None) };
+        let Some((defs, watch)) = taken.defs.get(&(automation_id, version, default_agent.map(str::to_string))) else {
+            return Ok(None);
+        };
+        if let Some(watch) = watch {
+            if !watch.holds(conn)? {
+                return Ok(None);
+            }
+        }
+        Ok(Some(defs.clone()))
+    }
+}
+
+/// **Take, before a write on run `run_id` opens its transaction, the definitions it will read**
+/// ([`DefsTaken`]) — the version the run points at, and every version a step it ran names, which for a
+/// step of an earlier round may be older (`AMB-D-1236`, `AMB-D-1015`), each read with the run's default
+/// agent as [`defs_at`] reads it. Read through what is kept ([`run_defs`]), so a version already read
+/// is not assembled again.
+///
+/// **Nothing that cannot be taken here is an error here**: a run that is gone, or a version that cannot
+/// be assembled, is left out, and the write reads it inside as it did before — and answers whatever
+/// it answered.
+pub fn take_defs(conn: &Connection, run_id: i64) -> Result<DefsTaken> {
+    let mut taken = DefsTaken::default();
+    let Some(run) = read::automation_run(conn, run_id)? else { return Ok(taken) };
+    let mut versions: BTreeSet<i64> =
+        read::automation_run_steps_of(conn, run_id)?.iter().filter_map(|step| step.automation_version).collect();
+    versions.extend(run.automation_version);
+    let store = conn.path().filter(|path| !path.is_empty());
+    for version in versions {
+        let agent = run.default_agent.as_deref();
+        if let Ok(one) = RUN_DEFS.taken(store, conn.is_autocommit(), conn, run.automation_id, version, agent) {
+            taken.defs.insert((run.automation_id, version, run.default_agent.clone()), one);
+        }
+    }
+    Ok(taken)
+}
+
+/// How many definitions were assembled on this thread with a transaction open — for a test that a write
+/// handed what it reads ([`DefsTaken`]) assembles none.
+#[cfg(test)]
+pub(crate) fn assembled_in_a_transaction() -> u64 {
+    ASSEMBLED_IN_A_TRANSACTION.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+thread_local! {
+    static ASSEMBLED_IN_A_TRANSACTION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// What one assembled definition is kept under ([`run_defs`]).
@@ -5481,7 +5587,24 @@ impl RunDefCache {
         version: i64,
         default_agent: Option<&str>,
     ) -> Result<std::sync::Arc<[AutomationRunDef]>> {
-        let Some(store) = store else { return Ok(assemble(conn, automation_id, version, default_agent)?.into()) };
+        Ok(self.taken(store, keep, conn, automation_id, version, default_agent)?.0)
+    }
+
+    /// [`Self::defs`], with what it leans on that may still change ([`Watch`]) — `None` where it may not
+    /// be kept.
+    fn taken(
+        &self,
+        store: Option<&str>,
+        keep: bool,
+        conn: &Connection,
+        automation_id: i64,
+        version: i64,
+        default_agent: Option<&str>,
+    ) -> Result<Taken> {
+        let Some(store) = store else {
+            let (defs, watch) = assembled(conn, automation_id, version, default_agent)?;
+            return Ok((defs.into(), watch.map(std::sync::Arc::new)));
+        };
         let key = KeptUnder {
             store: store.to_string(),
             automation_id,
@@ -5491,15 +5614,16 @@ impl RunDefCache {
         let kept = self.held().read(&key);
         if let Some((defs, watch)) = kept {
             if watch.holds(conn)? {
-                return Ok(defs);
+                return Ok((defs, Some(watch)));
             }
         }
         let (defs, watch) = assembled(conn, automation_id, version, default_agent)?;
         let defs: std::sync::Arc<[AutomationRunDef]> = defs.into();
-        if let (true, Some(watch)) = (keep, watch) {
-            self.held().keep(key, (defs.clone(), std::sync::Arc::new(watch)));
+        let watch = watch.map(std::sync::Arc::new);
+        if let (true, Some(watch)) = (keep, &watch) {
+            self.held().keep(key, (defs.clone(), watch.clone()));
         }
-        Ok(defs)
+        Ok((defs, watch))
     }
 
     /// What is kept. A thread that panicked holding it left nothing half-written — each change is one
@@ -5779,8 +5903,16 @@ fn copy_of(
 /// `None` where that version names no such step or the run sits in the seats of no role.
 pub fn entry_def(conn: &Connection, run_id: i64) -> Result<Option<AutomationRunDef>> {
     let run = read::automation_run(conn, run_id)?.ok_or_else(|| not_found("run", run_id))?;
-    let Some(role) = run.role_id else { return Ok(None) };
-    Ok(current_defs(conn, run_id)?.into_iter().find(|def| def.role_ids().contains(&role)))
+    if run.role_id.is_none() {
+        return Ok(None);
+    }
+    Ok(entry_in(&run, &current_defs(conn, run_id)?))
+}
+
+/// [`entry_def`], found in `defs` — the steps `run` reads now ([`current_defs`]).
+fn entry_in(run: &AutomationRun, defs: &[AutomationRunDef]) -> Option<AutomationRunDef> {
+    let role = run.role_id?;
+    defs.iter().find(|def| def.role_ids().contains(&role)).cloned()
 }
 
 /// **Whether a run starts its rounds by taking a task** — where its round starts ([`entry_def`]) is the
@@ -6006,33 +6138,41 @@ pub fn next_def(conn: &Connection, run_id: i64) -> Result<Waiting> {
     if run.status != AutomationRunStatus::Running {
         return Ok(Waiting::Nothing);
     }
-    let Some(last) = read::automation_run_steps_of(conn, run_id)?.pop() else {
-        // Nothing has run yet, so what is waiting to be opened is where the run starts. A run whose
-        // version marks none cannot start at all.
-        return Ok(entry_def(conn, run_id)?
-            .map_or(Waiting::NoWayOn, |def| Waiting::Step(Box::new(def))));
-    };
-    if last.status == AutomationRunStepStatus::Running {
+    let last = read::automation_run_steps_of(conn, run_id)?.pop();
+    if last.as_ref().is_some_and(|last| last.status == AutomationRunStepStatus::Running) {
         return Ok(Waiting::Nothing);
     }
+    // The version the run points at is read once. Where its round starts is found in it, and so is the
+    // step the run stands after, which is looked for only where it ran on that version.
+    let defs = current_defs(conn, run_id)?;
+    let start = || entry_in(&run, &defs).map_or(Waiting::NoWayOn, |def| Waiting::Step(Box::new(def)));
+    // Nothing has run yet, so what is waiting to be opened is where the run starts. A run whose
+    // version marks none cannot start at all.
+    let Some(last) = last else { return Ok(start()) };
     // A step opened on an earlier version is behind a run pointed at a newer one as it was picked up
     // (`AMB-D-1015`), which starts afresh where its round starts on that version.
     if last.automation_version != run.automation_version {
-        return Ok(entry_def(conn, run_id)?
-            .map_or(Waiting::NoWayOn, |def| Waiting::Step(Box::new(def))));
+        return Ok(start());
     }
     // Everything below is a run standing between two steps. A way out that closed or halted the run
     // would have done so in the report that took it, so a run still `running` here is standing
     // towards the step the version says comes next — or towards nothing, where it says nothing.
-    let Some(from) = def_of(conn, &last)? else {
+    let at = last.def_key();
+    let found = at.automation_version.and_then(|_| {
+        defs.iter().find(|def| def.placement_id == at.placement_id && def.step_id == at.step_id)
+    });
+    let Some(from) = found else {
         return Ok(Waiting::NoWayOn);
     };
-    Ok(match onward(conn, &from, last.exit_id)? {
+    Ok(match onward(conn, from, last.exit_id)? {
         Onward::Go { def, .. } => Waiting::Step(def),
         // A round that came to the end of the picture is over, and the run goes round again where its
         // round starts (`goes_round`) — the report that took the way out left it `running` for that.
-        Onward::Done if goes_round(conn, run_id, &last)? => {
-            entry_def(conn, run_id)?.map_or(Waiting::NoWayOn, |def| Waiting::Step(Box::new(def)))
+        Onward::Done
+            if closed_its_task(conn, &last)?
+                && entry_in(&run, &defs).is_some_and(|start| crate::ops::automation_stop::takes_a_task(&start)) =>
+        {
+            start()
         }
         Onward::Done | Onward::Halt | Onward::Nowhere => Waiting::NoWayOn,
     })
@@ -6059,14 +6199,17 @@ pub(crate) fn goes_round(
     run_id: i64,
     ended: &crate::model::AutomationRunStep,
 ) -> Result<bool> {
+    Ok(closed_its_task(conn, ended)? && starts_by_taking_a_task(conn, run_id)?)
+}
+
+/// **Whether the step that came to the end of the picture belongs to a stretch whose task was closed** —
+/// the half of [`goes_round`] that does not read the definition.
+fn closed_its_task(conn: &Connection, ended: &crate::model::AutomationRunStep) -> Result<bool> {
     let Some(stretch) = ended.run_task_id else { return Ok(false) };
     let Some(task_id) = read::automation_run_task(conn, stretch)?.and_then(|s| s.task_id) else {
         return Ok(false);
     };
-    if !read::task_status(conn, task_id)?.is_some_and(|s| s.is_closed()) {
-        return Ok(false);
-    }
-    starts_by_taking_a_task(conn, run_id)
+    Ok(read::task_status(conn, task_id)?.is_some_and(|s| s.is_closed()))
 }
 
 /// **Whether this run stands before a built-in that would wait** for something to turn up

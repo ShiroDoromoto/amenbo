@@ -98,6 +98,33 @@ impl Store {
         Ok(out)
     }
 
+    /// [`Self::write_one`] **for a write on one run**, with the definitions it reads taken before the
+    /// transaction opens and handed in ([`crate::ops::automation_run::take_defs`]) — so the store is
+    /// not held while a definition is assembled.
+    fn write_on_run<T>(
+        &mut self,
+        run_id: i64,
+        targets: &[WriteTarget],
+        op: impl FnOnce(&WriteTx<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let taken = crate::ops::automation_run::take_defs(self.engine.conn(), run_id)?;
+        taken.hand_in(|| self.write_one(targets, op))
+    }
+
+    /// [`Self::write_on_run`] for a write on one execution of a run, on the run it belongs to. One that
+    /// does not exist is left for `op` to answer.
+    fn write_on_run_step<T>(
+        &mut self,
+        run_step_id: i64,
+        op: impl FnOnce(&WriteTx<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let targets = [WriteTarget::AttachTo(crate::model::AttachmentTarget::AutomationRunStep, run_step_id)];
+        match crate::store_engine::read::automation_run_step(self.engine.conn(), run_step_id)? {
+            Some(step) => self.write_on_run(step.run_id, &targets, op),
+            None => self.write_one(&targets, op),
+        }
+    }
+
     /// Create a task (one operation = one transaction). Both the conversational number
     /// (`next_id`) and the placement sibling's `order_key` are read-then-write, and those reads
     /// happen inside this transaction. Once the task exists, if its project has a time axis
@@ -2015,10 +2042,7 @@ impl Store {
         port_id: i64,
         produced: crate::ops::automation_report::Produced<'_>,
     ) -> Result<crate::model::AutomationRunValue> {
-        self.write_one(
-            &[WriteTarget::AttachTo(crate::model::AttachmentTarget::AutomationRunStep, run_step_id)],
-            |tx| crate::ops::automation_report::out(tx, run_step_id, port_id, produced),
-        )
+        self.write_on_run_step(run_step_id, |tx| crate::ops::automation_report::out(tx, run_step_id, port_id, produced))
     }
 
     /// **A step has finished**: stamp the way out it left through, keep its report, and answer with
@@ -2029,10 +2053,7 @@ impl Store {
         exit_id: Option<i64>,
         report: &str,
     ) -> Result<crate::ops::automation_report::Next> {
-        self.write_one(
-            &[WriteTarget::AttachTo(crate::model::AttachmentTarget::AutomationRunStep, run_step_id)],
-            |tx| crate::ops::automation_report::done(tx, run_step_id, exit_id, report),
-        )
+        self.write_on_run_step(run_step_id, |tx| crate::ops::automation_report::done(tx, run_step_id, exit_id, report))
     }
 
     /// **A script step's program has ended**: write down what it came to, and answer with what the run
@@ -2054,10 +2075,7 @@ impl Store {
                 .collect::<Result<Vec<_>>>()?,
             _ => Vec::new(),
         };
-        self.write_one(
-            &[WriteTarget::AttachTo(crate::model::AttachmentTarget::AutomationRunStep, run_step_id)],
-            |tx| crate::ops::automation_report::script_ran(tx, run_step_id, ran, &kept),
-        )
+        self.write_on_run_step(run_step_id, |tx| crate::ops::automation_report::script_ran(tx, run_step_id, ran, &kept))
     }
 
     /// **A clean-room step's files have been put down in its room**: write down what came of it, and
@@ -2078,10 +2096,7 @@ impl Store {
             .iter()
             .map(|one| one.read.as_deref().map(|bytes| blobs.ingest_bytes(bytes)).transpose())
             .collect::<Result<Vec<_>>>()?;
-        self.write_one(
-            &[WriteTarget::AttachTo(crate::model::AttachmentTarget::AutomationRunStep, run_step_id)],
-            |tx| crate::ops::automation_report::room_placed(tx, run_step_id, placing, &kept),
-        )
+        self.write_on_run_step(run_step_id, |tx| crate::ops::automation_report::room_placed(tx, run_step_id, placing, &kept))
     }
 
     /// **A clean-room step's agent has ended**: write down what it came to, and answer with what the
@@ -2101,20 +2116,14 @@ impl Store {
             .iter()
             .map(|one| one.written.as_deref().map(|bytes| blobs.ingest_bytes(bytes)).transpose())
             .collect::<Result<Vec<_>>>()?;
-        self.write_one(
-            &[WriteTarget::AttachTo(crate::model::AttachmentTarget::AutomationRunStep, run_step_id)],
-            |tx| crate::ops::automation_report::room_left(tx, run_step_id, left, &kept),
-        )
+        self.write_on_run_step(run_step_id, |tx| crate::ops::automation_report::room_left(tx, run_step_id, left, &kept))
     }
 
     /// **End a held step whose time has come** — the built-in that waits (`AMB-D-983`) — by its done
     /// way out, and answer with what the run does next, as [`Self::automation_done`] does
     /// ([`crate::ops::automation_builtin::time_up`]).
     pub fn automation_time_up(&mut self, run_step_id: i64) -> Result<crate::ops::automation_report::Next> {
-        self.write_one(
-            &[WriteTarget::AttachTo(crate::model::AttachmentTarget::AutomationRunStep, run_step_id)],
-            |tx| crate::ops::automation_builtin::time_up(tx, run_step_id),
-        )
+        self.write_on_run_step(run_step_id, |tx| crate::ops::automation_builtin::time_up(tx, run_step_id))
     }
 
     /// **Ask a run to pause.** An action under way finishes first; a run with none under way pauses now.
@@ -2404,7 +2413,7 @@ impl Store {
     ) -> Result<crate::ops::automation_step::Opened> {
         let language = self.config.language.as_deref().unwrap_or("en");
         let outside = crate::ops::automation_builtin::work_outside(self.engine.conn(), language, run_id, at)?;
-        self.write_one(&[WriteTarget::AutomationPart(AutomationPart::Run, run_id)], |tx| {
+        self.write_on_run(run_id, &[WriteTarget::AutomationPart(AutomationPart::Run, run_id)], |tx| {
             crate::ops::automation_step::open(tx, run_id, at, startable, outside)
         })
     }

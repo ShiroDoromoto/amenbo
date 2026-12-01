@@ -222,8 +222,8 @@ steps_gui:
       side: files
       cover: all
 
-  # The other project, which was never dragged in. The column is up here because being open at all is
-  # how this reader likes to work, wherever they are — it is the *width* that belongs to the project.
+  # The other project, which was never dragged in. The column is up here because nobody has put it
+  # away in this project — whether it is open is the project's, the way the width is.
   #
   # This is also what takes the face off the covered width: a project is arrived at on its narrow
   # step, so nothing has to be pressed to leave a column with the work behind it.

@@ -29,13 +29,17 @@
 // is the one exception, and it is a chosen one: it covers the panes and stops at the rail and the
 // tabs, neither of which is ever covered (`AMB-D-835`, `AMB-D-838`).
 //
-// **Whether a column was asked for, which half of the file face is up, and how the project tabs are
-// drawn, are kept for the device.** They are not among the answers the decision made per project
-// (`AMB-D-835`), and the reason is what each of them is: a width is how much room this project's work
-// wants, where a column being open at all is how the person likes to work, wherever they are. The tab
-// column's own width goes with these rather than with the widths above, for the same reason: what it
-// draws is one row per project, the same list whichever project is on the screen, so how wide it wants
-// to be is not something any one project has an answer to (`AMB-D-848`).
+// **Whether each column is open, and which half of the rail and which face of the file face are up,
+// are kept per project too** (`AMB-D-1233`). A person who keeps the memo open in one project and
+// closed in another is answering for that project's work, and one answer for the device would put
+// whichever was touched last on both. A project nothing has been kept for yet reads what this device
+// kept before these were per project, rather than starting every column open: a build that opened
+// them all would undo, on every project at once, the columns a person had closed.
+//
+// **How the project tabs are drawn is kept for the device.** It is how the person likes to work
+// rather than what any project's work wants, and the column draws one row per project — the same list
+// whichever project is on the screen — so neither whether it is folded nor how wide it is named is
+// something any one project has an answer to (`AMB-D-848`, `AMB-D-1233`).
 //
 // **The tab column is the one thing here that is never closed** (`AMB-D-838`). Its named width is
 // dragged and kept the way the others are (`AMB-D-848`); its compact width is not, being the mark and
@@ -52,18 +56,18 @@
  */
 export const PANE_MIN = 320;
 
-/** The widths kept per project — the project is the last part of the key (`keyOf`). */
+/** The answers kept per project — the project is the last part of the key (`keyOf`). */
 const SIDE_NARROW = "sideNarrow";
 const SIDE_WIDE = "sideWide";
+const RAIL_SHOWN = "railShown";
+const RAIL_TAB = "railTab";
+const SIDE_SHOWN = "sideShown";
+const SIDE_TAB = "sideTab";
 
 /** What every answer on this face is kept under, per device and per project alike. */
 const KEPT = "amenbo.workspace.";
 
 /** Kept for the device, so these are whole keys rather than stems. */
-const RAIL_SHOWN = `${KEPT}railShown`;
-const RAIL_TAB = `${KEPT}railTab`;
-const SIDE_SHOWN = `${KEPT}sideShown`;
-const SIDE_TAB = `${KEPT}sideTab`;
 const TABS_COMPACT = `${KEPT}tabsCompact`;
 const TABS_WIDTH = `${KEPT}tabsWidth`;
 
@@ -185,6 +189,18 @@ function keyOf(name: string, project: number | null): string | null {
 function kept(key: string | null): string | null {
   if (key === null || typeof localStorage === "undefined") return null;
   return localStorage.getItem(key);
+}
+
+/**
+ * What this project has kept under a stem, or — where it has kept nothing, or there is no project —
+ * what the device kept under the same name while it was one answer for every project (`AMB-D-1233`).
+ *
+ * The device's answer is only read. Nothing writes it any more, so it stays what the person had left
+ * before the answers moved to each project, and every project they have not touched since comes up
+ * the way they all looked then.
+ */
+function keptFor(name: string, project: number | null): string | null {
+  return kept(keyOf(name, project)) ?? kept(`${KEPT}${name}`);
 }
 
 /** Keep an answer where there is a key to keep it under, and where the device allows it. */
@@ -332,23 +348,23 @@ export function setSideWide(project: number | null, px: number, rail: number = R
   return keepWidth(SIDE_WIDE, project, px, (one) => clampSideWide(one, rail));
 }
 
-/** Whether a column has been asked for. Both start shown: the face has always drawn them, and a
- *  first run that came up with two closed columns would be hiding what it is offering. */
-function keptShown(key: string): boolean {
-  return kept(key) !== "0";
+/** Whether a column has been asked for in this project. Both start shown: the face has always drawn
+ *  them, and a first run that came up with two closed columns would be hiding what it is offering. */
+function keptShown(name: string, project: number | null): boolean {
+  return keptFor(name, project) !== "0";
 }
 
-function keepShown(key: string, want: boolean): boolean {
-  keep(key, want ? "1" : "0");
+function keepShown(name: string, project: number | null, want: boolean): boolean {
+  keep(keyOf(name, project), want ? "1" : "0");
   return want;
 }
 
-export function getRailShown(): boolean {
-  return keptShown(RAIL_SHOWN);
+export function getRailShown(project: number | null): boolean {
+  return keptShown(RAIL_SHOWN, project);
 }
 
 /**
- * The half of the rail this device had up, or the one it opens on where nothing has been kept.
+ * The half of the rail this project had up, or the one it opens on where nothing has been kept.
  *
  * **It opens on the folder.** That is what the rail has always drawn, and a build that came up on
  * the git half would take away, without being asked, the thing every reader of this column already
@@ -357,26 +373,26 @@ export function getRailShown(): boolean {
  * Anything else kept reads as the folder, for the reason the other tab's does: the value is one of
  * two words, and a word from an older build or a hand-edited store is not an answer.
  */
-export function getRailTab(): RailTab {
-  return kept(RAIL_TAB) === "git" ? "git" : "files";
+export function getRailTab(project: number | null): RailTab {
+  return keptFor(RAIL_TAB, project) === "git" ? "git" : "files";
 }
 
 /** Keep the half that was asked for, and answer with it — a half even where nothing can be kept. */
-export function setRailTab(which: RailTab): RailTab {
-  keep(RAIL_TAB, which);
+export function setRailTab(project: number | null, which: RailTab): RailTab {
+  keep(keyOf(RAIL_TAB, project), which);
   return which;
 }
 
-export function setRailShown(want: boolean): boolean {
-  return keepShown(RAIL_SHOWN, want);
+export function setRailShown(project: number | null, want: boolean): boolean {
+  return keepShown(RAIL_SHOWN, project, want);
 }
 
-export function getSideShown(): boolean {
-  return keptShown(SIDE_SHOWN);
+export function getSideShown(project: number | null): boolean {
+  return keptShown(SIDE_SHOWN, project);
 }
 
-export function setSideShown(want: boolean): boolean {
-  return keepShown(SIDE_SHOWN, want);
+export function setSideShown(project: number | null, want: boolean): boolean {
+  return keepShown(SIDE_SHOWN, project, want);
 }
 
 /**
@@ -433,7 +449,7 @@ export function setTabsCompact(want: boolean): boolean {
 export type SideTab = "files" | "memo" | "history" | "diff" | "search";
 
 /**
- * The half this device had up, or the one the face opens on where nothing has been kept.
+ * The half this project had up, or the one the face opens on where nothing has been kept.
  *
  * **It opens on the memo**, and the reason is not which of the two is used more. It is who starts:
  * the memo is opened by a person who wants it, and nothing is lost by its being closed — it is there
@@ -445,8 +461,8 @@ export type SideTab = "files" | "memo" | "history" | "diff" | "search";
  * Anything else kept reads as the memo: the value is one of two words, and a word from an older
  * build or a hand-edited store is not an answer.
  */
-export function getSideTab(): SideTab {
-  return kept(SIDE_TAB) === "files" ? "files" : "memo";
+export function getSideTab(project: number | null): SideTab {
+  return keptFor(SIDE_TAB, project) === "files" ? "files" : "memo";
 }
 
 /**
@@ -456,7 +472,7 @@ export function getSideTab(): SideTab {
  * whichever of the other two the reader was on before they went to one of them. Each is a face
  * somebody pressed for, and the press is what puts it up.
  */
-export function setSideTab(which: SideTab): SideTab {
-  if (which === "files" || which === "memo") keep(SIDE_TAB, which);
+export function setSideTab(project: number | null, which: SideTab): SideTab {
+  if (which === "files" || which === "memo") keep(keyOf(SIDE_TAB, project), which);
   return which;
 }

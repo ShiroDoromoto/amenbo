@@ -953,10 +953,15 @@ pub fn held_until(conn: &Connection, run_step: &AutomationRunStep) -> Result<Opt
     Ok(Some(until?.at))
 }
 
-/// **The held step of this run whose time has come by `now`**, or `None` — asked by the thread that
-/// keeps runs going, on the look it takes at a run with a step under way. Only a run still running is
-/// asked about: a run that is over closed its held step as it ended, and a stop is the end of the wait.
-pub fn due(conn: &Connection, run_id: i64, now: Timestamp) -> Result<Option<i64>> {
+/// **The held step this run is waiting in**, with when its time comes — its last step, still under way,
+/// and held — or `None`. Only a run still running is asked about: a run that is over closed its held
+/// step as it ended, and a stop is the end of the wait. A held step whose time cannot be read counts as
+/// none: it left by the error way out as it was opened, so it is not one a run stands on.
+///
+/// What a run waiting here is doing is read off the store, not a process, so it outlives the app: the
+/// startup's sweep leaves it running ([`super::automation_stop::sweep`]), and the first look after it
+/// ends the wait where the time has come ([`due`]).
+pub fn waiting_in(conn: &Connection, run_id: i64) -> Result<Option<(i64, Timestamp)>> {
     let running = read::automation_run(conn, run_id)?.is_some_and(|run| run.status == AutomationRunStatus::Running);
     if !running {
         return Ok(None);
@@ -968,9 +973,15 @@ pub fn due(conn: &Connection, run_id: i64, now: Timestamp) -> Result<Option<i64>
         return Ok(None);
     }
     Ok(match held_until(conn, &last) {
-        Ok(Some(until)) if until.0 <= now.0 => Some(last.id),
+        Ok(Some(until)) => Some((last.id, until)),
         _ => None,
     })
+}
+
+/// **The held step of this run whose time has come by `now`**, or `None` — asked by the thread that
+/// keeps runs going, on the look it takes at a run with a step under way ([`waiting_in`]).
+pub fn due(conn: &Connection, run_id: i64, now: Timestamp) -> Result<Option<i64>> {
+    Ok(waiting_in(conn, run_id)?.filter(|(_, until)| until.0 <= now.0).map(|(id, _)| id))
 }
 
 /// **End a held step whose time has come**: it leaves by [`DONE_EXIT`] with how long it waited — and from

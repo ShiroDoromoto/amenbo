@@ -63,7 +63,8 @@
 //! reported is seen by the app that started it, which says so here ([`step_ended`], `AMB-D-961`). An
 //! app that went away took its steps with it and can say nothing; what is left is the fact that a
 //! run marked `running` cannot be running in a process that no longer exists. So that check is made
-//! once, at startup ([`sweep`]), by whoever opens the store.
+//! once, at startup ([`sweep`]), by whoever opens the store. A run waiting in the built-in that waits
+//! is the one exception: its wait lives in the store, not a process, so it goes on waiting.
 
 use crate::error::{Error, Result};
 use rusqlite::Connection;
@@ -1216,9 +1217,14 @@ fn screen_as_kept(screen: &str) -> String {
 
 /// **The runs this machine was in the middle of when it last shut down.**
 ///
-/// Run at startup, before anything else touches a run. Every `running` row is one from a process that
-/// is gone: a terminal does not outlive the app that drew it. Each fails as a crash, which hands back
-/// its task and says so on it.
+/// Run at startup, before anything else touches a run. A `running` row is one from a process that is
+/// gone: a terminal does not outlive the app that drew it. Each fails as a crash, which hands back its
+/// task and says so on it.
+///
+/// **A run waiting in the built-in that waits is left as it is** ([`stranded`]): nothing it does lives in
+/// a process. When its wait ends is read off the store, so it goes on waiting through the restart, still
+/// counted against its role's headcount and the launch's cap (`AMB-D-1145`), and the first look after
+/// the start ends the wait where its time has passed ([`crate::ops::automation_builtin::due`]).
 ///
 /// It answers what it stopped, in id order, so a face can say how many runs did not survive the
 /// restart rather than leaving somebody to notice on their own.
@@ -1228,7 +1234,7 @@ fn screen_as_kept(screen: &str) -> String {
 /// paused inside an action still holds it after the restart, and one paused while waiting comes back
 /// to its place when it is picked up.
 pub fn sweep(tx: &WriteTx<'_>) -> Result<Vec<AutomationRun>> {
-    let caught = read::automation_run_ids_running(tx.conn())?;
+    let caught = stranded(tx.conn())?;
     let mut stopped = Vec::with_capacity(caught.len());
     for id in caught {
         let Some(run) = read::automation_run(tx.conn(), id)? else { continue };
@@ -1237,6 +1243,19 @@ pub fn sweep(tx: &WriteTx<'_>) -> Result<Vec<AutomationRun>> {
         );
     }
     Ok(stopped)
+}
+
+/// **The runs a startup's [`sweep`] stops**, in id order: every `running` one but those waiting in the
+/// built-in that waits ([`crate::ops::automation_builtin::waiting_in`]). Read apart so the store can
+/// declare the runs it is about to write before it writes them.
+pub fn stranded(conn: &Connection) -> Result<Vec<i64>> {
+    let mut caught = Vec::new();
+    for id in read::automation_run_ids_running(conn)? {
+        if crate::ops::automation_builtin::waiting_in(conn, id)?.is_none() {
+            caught.push(id);
+        }
+    }
+    Ok(caught)
 }
 
 #[cfg(test)]

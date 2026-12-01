@@ -128,6 +128,131 @@ pub enum Ended {
     },
 }
 
+/// The version of the JSON a [`Ran`] is kept as ([`Ran::to_kept`]).
+const KEPT_VERSION: u64 = 1;
+
+impl Ran {
+    /// **What this run came to, as JSON**, for keeping it outside the store when the store could not
+    /// take it (`AMB-D-1237`, [`crate::run_log::keep_unrecorded`]). The bytes of the files a program
+    /// left are not in it: they are listed by name, in order, and kept beside it.
+    pub fn to_kept(&self) -> serde_json::Value {
+        let ended = match &self.ended {
+            Ended::NotStarted(why) => serde_json::json!({"kind": "not_started", "why": why}),
+            Ended::TimedOut => serde_json::json!({"kind": "timed_out"}),
+            Ended::Stopped => serde_json::json!({"kind": "stopped"}),
+            Ended::Failed(status) => serde_json::json!({"kind": "failed", "raw": raw_of(*status)}),
+            Ended::NoOutput => serde_json::json!({"kind": "no_output"}),
+            Ended::NotJson(why) => serde_json::json!({"kind": "not_json", "why": why}),
+            Ended::Wrote { output, files } => serde_json::json!({
+                "kind": "wrote",
+                "output": output,
+                "files": files.iter().map(|(name, _)| name).collect::<Vec<_>>(),
+            }),
+        };
+        serde_json::json!({"version": KEPT_VERSION, "ended": ended, "output_tail": self.output_tail})
+    }
+
+    /// **A run read back from [`Ran::to_kept`]'s JSON**, given the bytes of the files it lists, in the
+    /// order it lists them — or why it does not read.
+    pub fn from_kept(kept: &serde_json::Value, bytes: Vec<Vec<u8>>) -> Result<Ran, String> {
+        if kept.get("version").and_then(serde_json::Value::as_u64) != Some(KEPT_VERSION) {
+            return Err(format!("\"version\" is not {KEPT_VERSION}"));
+        }
+        let ended = kept.get("ended").ok_or("no \"ended\"")?;
+        let text = |key: &str| {
+            ended.get(key).and_then(serde_json::Value::as_str).map(str::to_string).ok_or_else(|| format!("no \"{key}\""))
+        };
+        let ended = match ended.get("kind").and_then(serde_json::Value::as_str) {
+            Some("not_started") => Ended::NotStarted(text("why")?),
+            Some("timed_out") => Ended::TimedOut,
+            Some("stopped") => Ended::Stopped,
+            Some("failed") => {
+                let raw = ended.get("raw").and_then(serde_json::Value::as_i64).ok_or("no \"raw\"")?;
+                Ended::Failed(status_of(raw))
+            }
+            Some("no_output") => Ended::NoOutput,
+            Some("not_json") => Ended::NotJson(text("why")?),
+            Some("wrote") => {
+                let output = ended.get("output").cloned().ok_or("no \"output\"")?;
+                let names = ended.get("files").and_then(serde_json::Value::as_array).ok_or("no \"files\"")?;
+                if names.len() != bytes.len() {
+                    return Err(format!("it lists {} files and {} were kept", names.len(), bytes.len()));
+                }
+                let files = names
+                    .iter()
+                    .zip(bytes)
+                    .map(|(name, bytes)| name.as_str().map(|name| (name.to_string(), bytes)).ok_or("a file name is not text"))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ended::Wrote { output, files }
+            }
+            other => return Err(format!("\"kind\" is not one this build knows: {other:?}")),
+        };
+        let output_tail = kept.get("output_tail").and_then(serde_json::Value::as_str).ok_or("no \"output_tail\"")?;
+        Ok(Ran { ended, output_tail: output_tail.to_string() })
+    }
+
+    /// **How many files [`Ran::to_kept`]'s JSON lists** — how many [`Ran::from_kept`] is to be given the
+    /// bytes of. 0 for a run that left none.
+    pub fn kept_files(kept: &serde_json::Value) -> usize {
+        kept.get("ended").and_then(|e| e.get("files")).and_then(serde_json::Value::as_array).map_or(0, Vec::len)
+    }
+}
+
+/// An exit status as the number the OS gave it, to be made one again by [`status_of`].
+#[cfg(unix)]
+fn raw_of(status: ExitStatus) -> i64 {
+    use std::os::unix::process::ExitStatusExt;
+    i64::from(status.into_raw())
+}
+
+/// An exit status as the number the OS gave it, to be made one again by [`status_of`].
+#[cfg(windows)]
+fn raw_of(status: ExitStatus) -> i64 {
+    // Windows hands the exit code as it is, an unsigned 32-bit number, and `code` answers it bit for bit.
+    i64::from(status.code().unwrap_or_default() as u32)
+}
+
+#[cfg(unix)]
+fn status_of(raw: i64) -> ExitStatus {
+    use std::os::unix::process::ExitStatusExt;
+    ExitStatus::from_raw(raw as i32)
+}
+
+#[cfg(windows)]
+fn status_of(raw: i64) -> ExitStatus {
+    use std::os::windows::process::ExitStatusExt;
+    ExitStatus::from_raw(raw as u32)
+}
+
+/// **How long to wait before each new try at recording a script step's result** while the store is
+/// busy ([`retry_while_busy`], `AMB-D-1237`). Each try itself waits out the store's `busy_timeout` first.
+pub const RECORD_WAITS: [Duration; 4] =
+    [Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4), Duration::from_secs(8)];
+
+/// **Do `attempt`, and again after each of `waits` while it fails as `busy` says** — what recording a
+/// script step's result does when the store answers `store_busy` (`AMB-D-1237`). Answers the first
+/// success, the first failure `busy` does not name, or the last failure once `waits` are used up.
+///
+/// Only that one write retries here: every other write leaves the waiting to the store's `busy_timeout`
+/// (`AMB-D-154`), and a failure goes back to whoever asked for it. A script step's result has nobody to
+/// go back to — its program has already ended — so it is tried again.
+pub fn retry_while_busy<T, E>(
+    waits: &[Duration],
+    busy: impl Fn(&E) -> bool,
+    mut attempt: impl FnMut() -> Result<T, E>,
+) -> Result<T, E> {
+    let mut waits = waits.iter();
+    loop {
+        match attempt() {
+            Err(e) if busy(&e) => match waits.next() {
+                Some(wait) => std::thread::sleep(*wait),
+                None => return Err(e),
+            },
+            done => return done,
+        }
+    }
+}
+
 /// **Run `script` once** with its output on pipes, handing it `given`, and stop it at its timeout or as
 /// soon as `stop` answers `true` — asked every [`STOP_EVERY`] while it runs.
 pub fn run(script: &StepScript, given: &[(String, Given)], stop: impl FnMut() -> bool) -> Ran {

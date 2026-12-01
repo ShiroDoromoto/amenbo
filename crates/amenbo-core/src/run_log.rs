@@ -25,6 +25,9 @@
 //!   (`run_def_id`); both are still read ([`detail`]).
 //! - **The files handed between steps**, `files/<attachment id>`: the bytes of each blob attachment,
 //!   copied out of the blob store. The line for it in the round file carries its name and type.
+//! - **A script step's result the store could not take**, `unrecorded/script-<run step id>/`
+//!   ([`keep_unrecorded`]): what its program came to, kept here when the store stayed busy through every
+//!   try at recording it (`AMB-D-1237`), for whoever records it later ([`read_unrecorded`]).
 //! - **Written after the commit** succeeds, as the activity ledger is — gathered inside the transaction
 //!   ([`crate::store_engine::WriteTx::record_round`], [`crate::store_engine::WriteTx::record_loose`]) and
 //!   written by [`crate::store_engine::WriteTx::commit`]. A crash before the commit leaves no file; a
@@ -379,6 +382,56 @@ fn read_defs(dir: &Path) -> Vec<AutomationRunDef> {
     defs
 }
 
+/// The folder, in a run's folder, a script step's result the store could not take is kept in until it
+/// is recorded ([`keep_unrecorded`]).
+pub const UNRECORDED_DIR_NAME: &str = "unrecorded";
+
+/// **Where a script step's result the store could not take is kept**, in its run's folder `run_dir`
+/// ([`dir_of`]): `unrecorded/script-<run step id>/`, holding `ran.json` and, beside it, `files/<n>` —
+/// the bytes of the `n`th file the program left, counted from 0.
+pub fn unrecorded_dir(run_dir: &Path, run_step_id: i64) -> PathBuf {
+    run_dir.join(UNRECORDED_DIR_NAME).join(format!("script-{run_step_id}"))
+}
+
+/// **Keep a script step's result outside the store**, in its run's folder `run_dir`, for whoever records
+/// it later (`AMB-D-1237`) — written when the store stayed busy through every try at recording it
+/// ([`crate::ops::automation_script::retry_while_busy`]). Read back with [`read_unrecorded`].
+///
+/// The files go down first and `ran.json` last, each written whole, so a reader that finds `ran.json`
+/// finds every file it lists. One kept for the step before is replaced.
+pub fn keep_unrecorded(run_dir: &Path, run_step_id: i64, ran: &crate::ops::automation_script::Ran) -> std::io::Result<()> {
+    let dir = unrecorded_dir(run_dir, run_step_id);
+    match std::fs::remove_dir_all(&dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    if let crate::ops::automation_script::Ended::Wrote { files, .. } = &ran.ended {
+        for (n, (_, bytes)) in files.iter().enumerate() {
+            write_whole(&dir.join("files").join(n.to_string()), |f| f.write_all(bytes))?;
+        }
+    }
+    let kept = serde_json::to_vec(&ran.to_kept()).map_err(std::io::Error::other)?;
+    write_whole(&dir.join("ran.json"), |f| f.write_all(&kept))
+}
+
+/// **A script step's result kept by [`keep_unrecorded`]**, read back from its run's folder `run_dir` —
+/// `None` where none is kept for that step.
+pub fn read_unrecorded(run_dir: &Path, run_step_id: i64) -> std::io::Result<Option<crate::ops::automation_script::Ran>> {
+    use crate::ops::automation_script::Ran;
+    let dir = unrecorded_dir(run_dir, run_step_id);
+    let text = match std::fs::read(dir.join("ran.json")) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let kept: Value = serde_json::from_slice(&text).map_err(std::io::Error::other)?;
+    let bytes = (0..Ran::kept_files(&kept))
+        .map(|n| std::fs::read(dir.join("files").join(n.to_string())))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    Ran::from_kept(&kept, bytes).map(Some).map_err(std::io::Error::other)
+}
+
 /// Write `path` unless it is already there — for what never changes once written.
 fn write_once(path: &Path, fill: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
     if path.exists() {
@@ -677,6 +730,67 @@ mod tests {
         std::fs::write(&blocker, b"").unwrap();
         let place = Place { runs: blocker.join(DIR_NAME), blobs: dir.join("blobs") };
         write(&place, &round(&run(8, "2026-11-13T10:00:00Z"), 1, "x"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// An exit status that says the program ended with `code`.
+    fn exit_code(code: i32) -> std::process::ExitStatus {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            std::process::ExitStatus::from_raw(code << 8)
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::ExitStatusExt;
+            std::process::ExitStatus::from_raw(code as u32)
+        }
+    }
+
+    /// **A script step's result kept in its run's folder reads back as it was** (`AMB-D-1237`) — each way
+    /// a program can end, and the files it left with their bytes — and goes with the run's folder.
+    #[test]
+    fn a_script_result_kept_in_the_run_folder_reads_back_as_it_was() {
+        use crate::ops::automation_script::{Ended, Ran};
+        let (dir, place) = place("unrecorded");
+        let the_run = run(5, "2026-12-01T09:00:00Z");
+        let run_dir = dir_of(&place.runs, &the_run);
+        assert!(read_unrecorded(&run_dir, 1).unwrap().is_none(), "nothing kept is nothing read");
+
+        let endings = vec![
+            Ended::NotStarted("No such file".into()),
+            Ended::TimedOut,
+            Ended::Stopped,
+            Ended::Failed(exit_code(4)),
+            Ended::NoOutput,
+            Ended::NotJson("expected value".into()),
+            Ended::Wrote {
+                output: serde_json::json!({"version": 1, "exit": "done", "outs": {"log": "log.txt"}}),
+                files: vec![("log.txt".into(), b"hello".to_vec()), ("empty.bin".into(), Vec::new())],
+            },
+        ];
+        for (n, ended) in endings.into_iter().enumerate() {
+            let step = i64::try_from(n).unwrap() + 1;
+            let ran = Ran { ended, output_tail: "out\nerr\n".into() };
+            keep_unrecorded(&run_dir, step, &ran).unwrap();
+            let back = read_unrecorded(&run_dir, step).unwrap().expect("kept");
+            assert_eq!(back.to_kept(), ran.to_kept(), "{:?}", ran.ended);
+            assert_eq!(back.output_tail, ran.output_tail);
+            match (&back.ended, &ran.ended) {
+                (Ended::Failed(back), Ended::Failed(_)) => assert_eq!(back.code(), Some(4)),
+                (Ended::Wrote { files: back, .. }, Ended::Wrote { files, .. }) => assert_eq!(back, files),
+                _ => {}
+            }
+        }
+
+        // Kept again for the same step, it is replaced — no file of the one before is left to be read.
+        let again = Ran { ended: Ended::NoOutput, output_tail: String::new() };
+        keep_unrecorded(&run_dir, 7, &again).unwrap();
+        assert_eq!(read_unrecorded(&run_dir, 7).unwrap().expect("kept").to_kept(), again.to_kept());
+        assert!(!unrecorded_dir(&run_dir, 7).join("files").exists());
+
+        forget(&place, &the_run);
+        assert!(read_unrecorded(&run_dir, 1).unwrap().is_none(), "it goes with its run's folder");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -831,6 +831,51 @@ pub fn script_ran(
     done(tx, run_step_id, Some(exit_id), &report)
 }
 
+/// What a script step left by [`script_lost`] says for itself.
+pub const SCRIPT_LOST: &str =
+    "nothing was waiting for the program any more, and what it came to was not kept";
+
+/// **The script step this run stands on, while it is still under way** — the last step of a running
+/// run, `running`, and a script. `None` for any other: a run between two steps or not running, an
+/// agent's step, a built-in — the one that waits stands `running` with nothing running it, and that is
+/// its right shape (`AMB-D-983`).
+///
+/// Read by the watch, which records what the program came to where the thread that waited for it is
+/// gone (`AMB-D-1237`).
+pub fn script_under_way(conn: &Connection, run_id: i64) -> Result<Option<AutomationRunStep>> {
+    let running =
+        read::automation_run(conn, run_id)?.is_some_and(|run| run.status == crate::model::AutomationRunStatus::Running);
+    if !running {
+        return Ok(None);
+    }
+    let Some(last) = read::automation_run_steps_of(conn, run_id)?.pop() else {
+        return Ok(None);
+    };
+    if last.status != AutomationRunStepStatus::Running {
+        return Ok(None);
+    }
+    let script = automation_run::def_of(conn, &last)?.is_some_and(|def| def.script.is_some());
+    Ok(script.then_some(last))
+}
+
+/// **A script step whose program nobody is waiting for any more, and of which nothing was kept**: it
+/// leaves by the error way out, saying so ([`SCRIPT_LOST`]), with [`FailureKind::Other`] put down as
+/// how it fell over (`AMB-D-1234`) — the end the thread that waited for it would have written had the
+/// program been stopped.
+///
+/// Only a script step still under way is ended; any other is refused.
+pub fn script_lost(tx: &WriteTx<'_>, run_step_id: i64) -> Result<Next> {
+    let run_step = live_execution(tx, run_step_id)?;
+    let def = def_of(tx, &run_step)?;
+    if def.script.is_none() {
+        return Err(Error::invalid(format!("step execution '{run_step_id}' is not a script's")));
+    }
+    let exits = exits_of(&def)?;
+    let failure = Failure::new(FailureKind::Other, SCRIPT_LOST);
+    failed(tx, &run_step, &exits, &failure)?;
+    done(tx, run_step_id, Some(error_exit(&exits)?.id), &failure.reason)
+}
+
 /// The error way out every step carries.
 fn error_exit(exits: &[RunDefExit]) -> Result<&RunDefExit> {
     exits.iter().find(|e| e.name == ERROR_EXIT).ok_or_else(|| Error::invalid("the step carries no error way out"))

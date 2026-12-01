@@ -33,7 +33,7 @@ pub enum FailureKind {
     /// ([`crate::model::AutomationPortFill::Time`]).
     Limit,
     /// Any other — a built-in that could not finish, a step that left by the error way out of its own
-    /// accord, a program stopped before it ended.
+    /// accord, a program stopped before it ended, a program nothing was waiting for any more.
     Other,
 }
 

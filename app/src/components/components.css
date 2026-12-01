@@ -2999,12 +2999,13 @@ button.runseat:focus-visible { outline: 2px solid var(--c-accent); outline-offse
 .runseat__task { grid-column: 1; }
 .runseat__end { grid-column: 2; grid-row: 1; justify-self: end; }
 .runseat__step { grid-column: 1; }
-.runseat__hand, .runseat__last { grid-column: 1 / -1; }
+.runseat__hand, .runseat__last, .runseat__next { grid-column: 1 / -1; }
 .runseat__run { font-family: var(--font-mono); color: var(--c-text-faint); }
 .runseat__task { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .runseat__step { font-size: var(--fs-xs); color: var(--c-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .runseat__hand { font-size: var(--fs-xs); color: var(--c-accent-text); }
 .runseat__last { font-size: var(--fs-xs); color: var(--c-heed); }
+.runseat__next { font-size: var(--fs-xs); color: var(--c-text-muted); }
 .runseat__end { display: inline-flex; align-items: center; gap: 6px; }
 .runseat__time { font-size: var(--fs-xs); color: var(--c-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 /* What a seat says where its time would be: in the person's colour, filled, where it may wait for one;

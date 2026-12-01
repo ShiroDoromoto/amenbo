@@ -1684,6 +1684,7 @@ export const pl: Translation = {
     "auto.run.roles.letGo": "Planowane zmniejszenie {u} → {n}. Jeszcze {k} miejsc zwolni się po zadaniu",
     "auto.run.roles.atRunLimit": "Czeka: osiągnięto limit {n} jednoczesnych uruchomień",
     "auto.run.roles.lastTask": "Zatrzyma się po tym zadaniu",
+    "auto.run.roles.nextVersion": "Od następnej rundy przełączy się na wersję {version}",
     "auto.run.roles.stopped": "Zatrzymane",
     "auto.run.roles.stoppedTasks": "Zatrzymane: {n}",
     "auto.run.roles.awaitsPerson": "Zadania czekające na człowieka: {n}",

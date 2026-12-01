@@ -1135,7 +1135,7 @@ describe("the pane a launch is drawn in", () => {
       runs: [], waiting: 0, firstWaiting: [], atRunLimit: false,
     });
     hoisted.launch = {
-      launch: 3, project: 1, automation: 3, automationName: "サンプル制作チーム", status: "running",
+      launch: 3, project: 1, automation: 3, automationName: "サンプル制作チーム", version: 1, status: "running",
       maxHeadcount: 10, maxRunLimit: 100, underWay: 0, attention: [], roles: [idle(1, "エンジニア", 2), idle(2, "レビュアー", 1)],
     };
     await mount();
@@ -1190,6 +1190,7 @@ describe("the header of a launch's pane", () => {
       project: 1,
       automation: 3,
       automationName: "サンプル制作チーム",
+      version: 1,
       status: "running",
       maxHeadcount: 10,
       maxRunLimit: 100,

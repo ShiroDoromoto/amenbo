@@ -2532,6 +2532,7 @@ pub fn automation_launch_state(launch_id: i64) -> Result<AutomationLaunchStateDt
         project: state.launch.project_id,
         automation: state.launch.automation_id,
         automation_name: state.automation_name,
+        version: state.version,
         status: state.launch.status.as_str(),
         max_headcount: amenbo_core::model::MAX_ROLE_HEADCOUNT,
         run_limit: state.limit.limit,

@@ -982,6 +982,11 @@ export type AutomationLaunchStateDto = { launch: number, project: number, automa
  */
 automationName: string, 
 /**
+ * **The automation's newest saved version** — the one each run under way takes up when it goes back to
+ * its start for its next round (`AMB-D-1236`). A run on an older version switches to it then.
+ */
+version: number, 
+/**
  * **Where the launch stands** — `paused` once every run under way in it has been asked to pause
  * before its next task (`AMB-D-1019`). Read apart from each role's [`AutomationLaunchRoleStateDto::held`]:
  * a paused launch takes no task in any role, held or not.

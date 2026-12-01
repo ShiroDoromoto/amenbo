@@ -1669,6 +1669,7 @@ export const zhHant: Translation = {
     "auto.run.roles.letGo": "預計 {u} → {n} 人。任務完成的席位還將減少 {k} 個",
     "auto.run.roles.atRunLimit": "已達到同時執行上限 {n} 個，正在等待",
     "auto.run.roles.lastTask": "此任務結束後停止",
+    "auto.run.roles.nextVersion": "從下一輪起切換到版本 {version}",
     "auto.run.roles.stopped": "已停止",
     "auto.run.roles.stoppedTasks": "已停止 {n} 件",
     "auto.run.roles.awaitsPerson": "等待人處理的任務 {n} 件",

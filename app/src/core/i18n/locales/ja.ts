@@ -1673,6 +1673,7 @@ export const ja: Translation = {
     "auto.run.roles.letGo": "{u} → {n} 名に減らす予定。タスクを終えた席から、あと {k} 席減らす",
     "auto.run.roles.atRunLimit": "同時に動かせる上限 {n} 件に達しているので、待っています",
     "auto.run.roles.lastTask": "このタスクが終わったら止まる",
+    "auto.run.roles.nextVersion": "次の周回からバージョン {version} に切り替わる",
     "auto.run.roles.stopped": "止まっている",
     "auto.run.roles.stoppedTasks": "止まっている {n} 件",
     "auto.run.roles.awaitsPerson": "人の対応を待つタスク {n} 件",

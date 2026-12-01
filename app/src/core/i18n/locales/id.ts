@@ -1668,6 +1668,7 @@ export const id: Translation = {
     "auto.run.roles.letGo": "Akan dikurangi {u} → {n}. {k} kursi lagi dilepas saat tugasnya selesai",
     "auto.run.roles.atRunLimit": "Menunggu: batas {n} run sekaligus tercapai",
     "auto.run.roles.lastTask": "Berhenti setelah tugas ini",
+    "auto.run.roles.nextVersion": "Beralih ke versi {version} mulai putaran berikutnya",
     "auto.run.roles.stopped": "Berhenti",
     "auto.run.roles.stoppedTasks": "Berhenti: {n}",
     "auto.run.roles.awaitsPerson": "Tugas menunggu seseorang: {n}",

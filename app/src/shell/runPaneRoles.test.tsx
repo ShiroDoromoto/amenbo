@@ -114,7 +114,7 @@ const AWAITS: AutomationAwaitsPersonDto = { tasks: 3 };
 
 /** The launch 5, with the roles `roles` and what needs a person's hand `attention`. */
 const launchOf = (roles: AutomationLaunchRoleStateDto[], attention: AutomationLaunchAttentionDto[] = []): AutomationLaunchStateDto => ({
-  launch: 5, project: 1, automation: 3, automationName: "Nightly", status: "running", maxHeadcount: 10, maxRunLimit: 100,
+  launch: 5, project: 1, automation: 3, automationName: "Nightly", version: 1, status: "running", maxHeadcount: 10, maxRunLimit: 100,
   underWay: roles.reduce((sum, role) => sum + role.underWay, 0), roles, attention,
 });
 
@@ -494,6 +494,17 @@ describe("the desks of a launch", () => {
     expect(sakura.querySelector(".runroles__held")?.textContent).toBe(t("auto.run.roles.held"));
     expect(sakura.querySelector("button.runseat .runseat__last")?.textContent).toBe(t("auto.run.roles.lastTask"));
     expect(desks()[0]!.querySelector(".runseat__last"), "a role taking tasks said it stops").toBeNull();
+  });
+
+  it("says on a seat whose run is on an older version which one it switches to from its next round", async () => {
+    launched = {
+      ...launchOf([launchRole(12, "Bob", [liveRun(31, { role: 12, version: 2 }), liveRun(32, { role: 12, version: 3 })], 2)]),
+      version: 3,
+    };
+    await pane(FRONT, { launch: 5 });
+    const [older, newest] = seats();
+    expect(older!.querySelector(".runseat__next")?.textContent).toBe(tf("auto.run.roles.nextVersion", { version: 3 }));
+    expect(newest!.querySelector(".runseat__next"), "a run on the newest version said it switches").toBeNull();
   });
 
   it("puts no held chip on the desks while the whole launch is paused, but on a role held on its own", async () => {
@@ -898,6 +909,14 @@ describe("desksOf", () => {
     expect(got.desks[0]!.seats[0]!.to).toEqual(["B"]);
   });
 
+  it("carries the newest saved version onto a seat whose run is on an older one, and nothing where it is on it or names none", () => {
+    const got = desksOf({
+      ...launchOf([launchRole(1, "A", [liveRun(4, { version: 1 }), liveRun(5, { version: 2 }), liveRun(6)])]),
+      version: 2,
+    }, FRONT);
+    expect(got.desks[0]!.seats.map((seat) => [seat.run, seat.next])).toEqual([[4, 2], [5, null], [6, null]]);
+  });
+
   it("carries the run limit onto the desk of a role that waits for it, and nothing onto the rest", () => {
     const got = desksOf({
       ...launchOf([
@@ -931,7 +950,7 @@ describe("runDesks", () => {
     const got = runDesks(RUNNING, [role(3, "C"), role(2, "B", 3, "seed"), role(1, "A"), role(9, "Elsewhere", 9)]);
     expect(got.desks).toEqual([{
       role: 2, order: 1, name: "B", icon: "seed", headcount: 1, held: false, heldAlone: false, waiting: 0, first: [], stopped: [], awaits: null, atLimit: null,
-      control: null, seats: [{ run: 15, task: "AMB-T-7 Fix", step: "check", state: "running", since: 1000, to: [], pausing: false }],
+      control: null, seats: [{ run: 15, task: "AMB-T-7 Fix", step: "check", state: "running", since: 1000, to: [], pausing: false, next: null }],
     }]);
     expect(got.idle.map((one) => [one.role, one.headcount])).toEqual([[3, null], [1, null]]);
   });

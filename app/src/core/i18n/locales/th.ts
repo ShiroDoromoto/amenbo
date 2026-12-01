@@ -1668,6 +1668,7 @@ export const th: Translation = {
     "auto.run.roles.letGo": "จะลด {u} → {n} คน อีก {k} ที่นั่งจะลดเมื่องานเสร็จ",
     "auto.run.roles.atRunLimit": "กำลังรอ: ถึงขีดจำกัดการรันพร้อมกัน {n} แล้ว",
     "auto.run.roles.lastTask": "จะหยุดเมื่องานนี้เสร็จ",
+    "auto.run.roles.nextVersion": "จะเปลี่ยนเป็นเวอร์ชัน {version} ตั้งแต่รอบถัดไป",
     "auto.run.roles.stopped": "หยุดอยู่",
     "auto.run.roles.stoppedTasks": "หยุดอยู่ {n}",
     "auto.run.roles.awaitsPerson": "งานที่รอคนดำเนินการ {n}",

@@ -76,6 +76,14 @@ describe("foldScopes — folding datasets into invalidation scopes", () => {
     expect([...foldScopes([row("secret")]).scopes].sort()).toEqual(["notifyTargets", "viewer"]);
   });
 
+  // A save from the CLI writes only the saved version's row. The running pane compares each run's
+  // version with the newest saved one, so that row has to move the automations scope.
+  it("a saved version of an automation folds into automations (the running pane reads the newest one)", () => {
+    const { scopes, unknown } = foldScopes([row("automation_version")]);
+    expect(unknown).toBe(false);
+    expect([...scopes]).toEqual(["automations"]);
+  });
+
   it("no changes means no scopes", () => {
     expect(foldScopes([])).toEqual({ scopes: new Set(), unknown: false });
   });

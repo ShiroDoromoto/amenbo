@@ -1345,6 +1345,8 @@ export const nl: Translation = {
     "auto.step.joined": "Verbonden met de uitvoer ‘{name}’ van stap {no}, {step}",
     "auto.step.joinedUndo": "Ongedaan maken",
     "auto.step.exits": "Uitgangen",
+    "auto.step.fills": "Uitvoer die Amenbo doorgeeft",
+    "auto.step.fillsNote": "Amenbo vult deze in als de stap mislukt. Afhankelijk van hoe hij mislukt, kunnen sommige leeg zijn. Ze kunnen niet worden verwijderd of hernoemd.",
     "auto.step.modelDefault": "de eigen standaard van de agent",
     "auto.step.notHere": "{agent} — niet op deze machine",
     "auto.step.folder": "Werkmap",

@@ -9,8 +9,9 @@
 // action's; **the way out says where the run goes
 // next**, on the action's own picture, and choosing "nothing said" takes that line away;
 // **the error way out is drawn with that pulldown and nothing else**, being carried from birth and
-// neither renamed nor removed; **the task is handed on unless its toggle is let up**
-// (`AMB-D-965`); **a row to declare one more is there only after the section's add**; **the entry is
+// neither renamed nor removed, **beside the three outputs Amenbo fills when the step fails, marked as
+// Amenbo's and offered to an input further on** (`AMB-D-1234`); **the task is handed on unless its
+// toggle is let up** (`AMB-D-965`); **a row to declare one more is there only after the section's add**; **the entry is
 // a switch, on and held at the step it names**; **an input declared is joined to the output of the same
 // name on a step before it, said with a press that takes it back** (`AMB-T-5799`); **a script step
 // is written with a command, arguments and a timeout in place of the prompt, and switching back to an
@@ -772,6 +773,58 @@ describe("what happens after a way out", () => {
     expect(row.querySelector("input")).toBeNull();
     expect(row.querySelectorAll("button")).toHaveLength(0);
     expect(row.querySelectorAll("select")).toHaveLength(1);
+  });
+});
+
+describe("what Amenbo fills on the error way out (AMB-D-1234)", () => {
+  // Core hands them in the order it wrote them, which need not be the order they are read in.
+  const filled = [
+    { name: "時刻", kind: "value" as const, required: false, fills: "time" as const },
+    { name: "種類", kind: "value" as const, required: false, fills: "kind" as const },
+    { name: "理由", kind: "value" as const, required: false, fills: "reason" as const },
+  ];
+  const failing = step({
+    exits: [
+      { id: 10, name: "完了", outputs: [] },
+      { id: 19, name: "*", outputs: [{ name: "log", kind: "value", required: false }, ...filled] },
+    ],
+  });
+  const waiting = step({
+    id: 12,
+    name: "Wait",
+    exits: [{ id: 30, name: "完了", outputs: [] }],
+    inputs: [{ name: "until", kind: "value", required: false }],
+  });
+
+  it("lists the kind, why and the time under Amenbo's mark, after a person's own, with nothing to edit", async () => {
+    await render({ action: action({ steps: [failing] }), stepId: 11, onRemoved: () => undefined });
+    const row = container.querySelector(".autoexit--error")!;
+    const group = row.querySelector(".autoexit__fills")!;
+    expect(group.querySelector(".actscope--builtin")!.textContent).toBe(t("auto.step.fills"));
+    expect(group.getAttribute("title")).toBe(t("auto.step.fillsNote"));
+    expect([...group.querySelectorAll(".actport--fills")].map((one) => one.firstChild!.textContent)).toEqual([
+      "種類",
+      "理由",
+      "時刻",
+    ]);
+    const own = [...row.querySelectorAll(".actport--value")];
+    expect(own.map((one) => one.firstChild!.textContent)).toEqual(["log"]);
+    expect(group.contains(own[0]!)).toBe(false);
+    expect(row.querySelectorAll("button")).toHaveLength(0);
+  });
+
+  it("offers each of them to another step's input, and wires the one picked", async () => {
+    await render({ action: action({ steps: [failing, waiting] }), stepId: 12, onRemoved: () => undefined });
+    const into = selects().find((one) => one.getAttribute("aria-label") === "until")!;
+    const offered = [...into.options].map((one) => one.textContent);
+    const named = `Take the next task · ${t("auto.pic.errorExit")} · 時刻`;
+    expect(offered).toContain(named);
+    await pick(into, [...into.options].find((one) => one.textContent === named)!.value);
+    expect(hoisted.setWire).toHaveBeenCalledWith(
+      "action",
+      { boxId: 11, exitName: "*", portName: "時刻" },
+      { boxId: 12, portName: "until" },
+    );
   });
 });
 

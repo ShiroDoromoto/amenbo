@@ -1362,6 +1362,8 @@ export const uk: Translation = {
     "auto.step.joined": "З’єднано з результатом «{name}» кроку {no}, {step}",
     "auto.step.joinedUndo": "Скасувати",
     "auto.step.exits": "Виходи",
+    "auto.step.fills": "Виходи від Amenbo",
+    "auto.step.fillsNote": "Amenbo заповнює їх, коли крок завершується помилкою. Залежно від помилки деякі можуть бути порожніми. Їх не можна видалити чи перейменувати.",
     "auto.step.modelDefault": "власне типове значення агента",
     "auto.step.notHere": "{agent} — немає на цій машині",
     "auto.step.folder": "Робоча папка",

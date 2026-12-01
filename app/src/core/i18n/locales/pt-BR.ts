@@ -1358,6 +1358,8 @@ export const ptBR: Translation = {
     "auto.step.joined": "Ligado ao resultado “{name}” da etapa {no}, {step}",
     "auto.step.joinedUndo": "Desfazer",
     "auto.step.exits": "Saídas",
+    "auto.step.fills": "Saídas entregues pelo Amenbo",
+    "auto.step.fillsNote": "O Amenbo as preenche quando a etapa falha. Dependendo da falha, algumas podem ficar vazias. Não podem ser removidas nem renomeadas.",
     "auto.step.modelDefault": "o padrão do próprio agente",
     "auto.step.notHere": "{agent} — não está nesta máquina",
     "auto.step.folder": "Pasta de trabalho",

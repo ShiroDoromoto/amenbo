@@ -1347,6 +1347,8 @@ export const zhHans: Translation = {
     "auto.step.joined": "已连接到步骤 {no}「{step}」的输出「{name}」",
     "auto.step.joinedUndo": "撤销",
     "auto.step.exits": "出口",
+    "auto.step.fills": "Amenbo 传递的输出",
+    "auto.step.fillsNote": "步骤失败时由 Amenbo 填入。根据失败方式，部分可能为空。无法删除或重命名。",
     "auto.step.modelDefault": "代理自己的默认值",
     "auto.step.notHere": "{agent}——这台机器上没有",
     "auto.step.folder": "工作目录",

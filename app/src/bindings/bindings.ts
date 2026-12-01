@@ -1156,7 +1156,13 @@ placeAt?: string,
  * The extension a file output's file is named with, its dot included (`.json`). Absent where it
  * is not written: the extension of `place_at` is used then, and `.md` without one.
  */
-ext?: string, };
+ext?: string, 
+/**
+ * Which of the three outputs Amenbo fills on an error way out this is (`AMB-D-1234`): the kind
+ * of failure, why, or the time the step can be tried again from. Absent on every output a person
+ * declared. One that is here is neither renamed nor removed.
+ */
+fills?: "kind" | "reason" | "time", };
 
 /**
  * **One role of an automation**: who works the placements its round reaches, and the agent their

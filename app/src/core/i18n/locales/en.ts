@@ -1590,6 +1590,8 @@ const ui = {
   "auto.step.joined": "Joined to the output “{name}” of step {no}, {step}",
   "auto.step.joinedUndo": "Undo",
   "auto.step.exits": "Exits",
+  "auto.step.fills": "Outputs Amenbo hands on",
+  "auto.step.fillsNote": "Amenbo fills these when the step fails. Some may be empty, depending on how it failed. They can't be removed or renamed.",
   "auto.step.modelDefault": "the agent's own default",
   "auto.step.notHere": "{agent} — not on this machine",
   "auto.step.folder": "Working folder",

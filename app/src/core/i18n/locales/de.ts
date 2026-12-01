@@ -1349,6 +1349,8 @@ export const de: Translation = {
     "auto.step.joined": "Mit der Ausgabe „{name}“ von Schritt {no}, {step}, verbunden",
     "auto.step.joinedUndo": "Rückgängig",
     "auto.step.exits": "Ausgänge",
+    "auto.step.fills": "Ausgaben von Amenbo",
+    "auto.step.fillsNote": "Amenbo füllt sie, wenn der Schritt fehlschlägt. Je nach Fehler können einige leer sein. Sie lassen sich weder entfernen noch umbenennen.",
     "auto.step.modelDefault": "die Vorgabe des Agenten selbst",
     "auto.step.notHere": "{agent} – auf diesem Rechner nicht vorhanden",
     "auto.step.folder": "Arbeitsordner",

@@ -1362,6 +1362,8 @@ export const ru: Translation = {
     "auto.step.joined": "Связано с результатом «{name}» шага {no}, {step}",
     "auto.step.joinedUndo": "Отменить",
     "auto.step.exits": "Выходы",
+    "auto.step.fills": "Выходы от Amenbo",
+    "auto.step.fillsNote": "Amenbo заполняет их, когда шаг завершается ошибкой. В зависимости от ошибки некоторые могут быть пустыми. Их нельзя удалить или переименовать.",
     "auto.step.modelDefault": "собственное значение агента по умолчанию",
     "auto.step.notHere": "{agent} — нет на этой машине",
     "auto.step.folder": "Рабочая папка",

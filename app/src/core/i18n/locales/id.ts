@@ -1346,6 +1346,8 @@ export const id: Translation = {
     "auto.step.joined": "Disambungkan ke keluaran “{name}” dari langkah {no}, {step}",
     "auto.step.joinedUndo": "Urungkan",
     "auto.step.exits": "Jalan keluar",
+    "auto.step.fills": "Output yang diberikan Amenbo",
+    "auto.step.fillsNote": "Amenbo mengisinya saat langkah gagal. Tergantung cara gagalnya, sebagian bisa kosong. Tidak bisa dihapus atau diganti namanya.",
     "auto.step.modelDefault": "bawaan agen itu sendiri",
     "auto.step.notHere": "{agent} — tidak ada di mesin ini",
     "auto.step.folder": "Folder kerja",

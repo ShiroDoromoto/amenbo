@@ -1342,6 +1342,8 @@ export const ko: Translation = {
     "auto.step.joined": "단계 {no} 「{step}」의 출력 「{name}」에 연결했습니다",
     "auto.step.joinedUndo": "되돌리기",
     "auto.step.exits": "출구",
+    "auto.step.fills": "Amenbo가 넘기는 출력",
+    "auto.step.fillsNote": "단계가 실패하면 Amenbo가 채웁니다. 실패한 방식에 따라 비어 있을 수 있습니다. 삭제하거나 이름을 바꿀 수 없습니다.",
     "auto.step.modelDefault": "에이전트 자체 기본값",
     "auto.step.notHere": "{agent} — 이 기기에 없습니다",
     "auto.step.folder": "작업 폴더",

@@ -4469,6 +4469,12 @@ pub struct AutomationPortDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub(crate) ext: Option<String>,
+    /// Which of the three outputs Amenbo fills on an error way out this is (`AMB-D-1234`): the kind
+    /// of failure, why, or the time the step can be tried again from. Absent on every output a person
+    /// declared. One that is here is neither renamed nor removed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "\"kind\" | \"reason\" | \"time\"")]
+    pub(crate) fills: Option<&'static str>,
 }
 
 /// **A setting, and the answer written for it while building.** An action declares and the placement

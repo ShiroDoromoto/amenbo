@@ -1345,6 +1345,8 @@ export const tr: Translation = {
     "auto.step.joined": "{no}. adımın ({step}) “{name}” çıktısına bağlandı",
     "auto.step.joinedUndo": "Geri al",
     "auto.step.exits": "Çıkışlar",
+    "auto.step.fills": "Amenbo'nun ilettiği çıktılar",
+    "auto.step.fillsNote": "Adım başarısız olduğunda Amenbo bunları doldurur. Hatanın türüne göre bazıları boş olabilir. Kaldırılamaz ve yeniden adlandırılamaz.",
     "auto.step.modelDefault": "ajanın kendi varsayılanı",
     "auto.step.notHere": "{agent} — bu makinede yok",
     "auto.step.folder": "Çalışma klasörü",

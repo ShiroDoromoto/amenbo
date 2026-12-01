@@ -1346,6 +1346,8 @@ export const vi: Translation = {
     "auto.step.joined": "Đã nối với đầu ra “{name}” của bước {no}, {step}",
     "auto.step.joinedUndo": "Hoàn tác",
     "auto.step.exits": "Lối ra",
+    "auto.step.fills": "Đầu ra do Amenbo chuyển tiếp",
+    "auto.step.fillsNote": "Amenbo điền các giá trị này khi bước thất bại. Tùy cách thất bại, một số có thể để trống. Không thể xóa hay đổi tên.",
     "auto.step.modelDefault": "mặc định của chính tác nhân",
     "auto.step.notHere": "{agent} — không có trên máy này",
     "auto.step.folder": "Thư mục làm việc",

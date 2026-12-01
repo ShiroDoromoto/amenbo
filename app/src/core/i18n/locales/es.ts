@@ -1357,6 +1357,8 @@ export const es: Translation = {
     "auto.step.joined": "Conectado al resultado «{name}» del paso {no}, {step}",
     "auto.step.joinedUndo": "Deshacer",
     "auto.step.exits": "Salidas",
+    "auto.step.fills": "Salidas que entrega Amenbo",
+    "auto.step.fillsNote": "Amenbo las rellena cuando el paso falla. Según cómo falle, algunas pueden quedar vacías. No se pueden quitar ni renombrar.",
     "auto.step.modelDefault": "el predeterminado del agente",
     "auto.step.notHere": "{agent}: no está en esta máquina",
     "auto.step.folder": "Carpeta de trabajo",

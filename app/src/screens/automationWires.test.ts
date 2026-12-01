@@ -3,10 +3,11 @@
 // What these guard: **an output of another kind is never offered**, a wire carrying one kind into the
 // same kind; **a step is not offered its own ways out**, which are read after it has run, save the one
 // already wired into it; and **the wire drawn last is the one the control shows**, several being
-// allowed to land on one input.
+// allowed to land on one input. **What Amenbo fills on an error way out is offered like any other
+// output**, while a card leaves it off, every step carrying the same three (`AMB-D-1234`).
 import { describe, expect, it } from "vitest";
 import { automationGraph, type PicGraph } from "./automationLayout";
-import { boundaryChoices, choiceKey, wireChoices, wireInto, wireOutOf } from "./automationWires";
+import { boundaryChoices, cardIo, choiceKey, wireChoices, wireInto, wireOutOf } from "./automationWires";
 import type {
   AutomationDetailDto,
   AutomationPortDto,
@@ -136,5 +137,30 @@ describe("what crosses the action's own boundary", () => {
   it("reads the wire filling a way out's output", () => {
     expect(wireOutOf(inner, "done", "result")?.id).toBe(41);
     expect(wireOutOf(inner, "done", "other")).toBeUndefined();
+  });
+});
+
+describe("what Amenbo fills on an error way out", () => {
+  const fills = (fill: NonNullable<AutomationPortDto["fills"]>, name: string): AutomationPortDto => ({
+    name,
+    kind: "value",
+    required: false,
+    fills: fill,
+  });
+  const failing = step(1, "build", [port("log", "file")]);
+  failing.exits.push({
+    id: 19,
+    name: "*",
+    outputs: [fills("kind", "種類"), fills("reason", "理由"), fills("time", "時刻")],
+  });
+  const graph = detail([failing, step(2, "wait", [], [port("until", "value")])]);
+
+  it("offers each of them to an input of the same kind further on", () => {
+    const choices = wireChoices(graph, 2, port("until", "value"));
+    expect(choices.map((one) => `${one.exitName}:${one.portName}`)).toEqual(["*:種類", "*:理由", "*:時刻"]);
+  });
+
+  it("leaves them off the step's card, which names a person's outputs alone", () => {
+    expect(cardIo(graph, 1).outputs).toEqual(["log"]);
   });
 });

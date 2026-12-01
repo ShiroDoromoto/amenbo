@@ -145,9 +145,23 @@ export function DeclChip({
   );
 }
 
-/** A port as a chip, in its own kind's colour and word. */
-export function PortChip({ port }: { port: { name: string; kind: string; required?: boolean } }) {
-  return <DeclChip name={port.name} kind={kindLabel(port.kind)} tone={port.kind} required={port.required} />;
+/**
+ * A port as a chip, in its own kind's colour and word — or, for an output Amenbo fills on an error way
+ * out (`AMB-D-1234`), in Amenbo's colour, so it reads apart from one a person declared.
+ */
+export function PortChip({
+  port,
+}: {
+  port: { name: string; kind: string; required?: boolean; fills?: string };
+}) {
+  return (
+    <DeclChip
+      name={port.name}
+      kind={kindLabel(port.kind)}
+      tone={port.fills === undefined ? port.kind : "fills"}
+      required={port.required}
+    />
+  );
 }
 
 /**

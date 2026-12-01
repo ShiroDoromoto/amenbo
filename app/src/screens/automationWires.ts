@@ -192,11 +192,18 @@ export type CardInput = {
  * inputs, each with the box its value comes from, and the outputs of its ways out, each name once.
  * The card writes them as words, not lines (`AMB-D-1001`): a reader sees what flows through a step
  * without opening its panel, and the picture keeps no line running across the boxes.
+ *
+ * **What Amenbo fills on the error way out is left off** (`AMB-D-1234`): every step carries the same
+ * three, so naming them on each card says nothing about that step. The step's panel shows them.
  */
 export function cardIo(graph: PicGraph, boxId: number): { inputs: CardInput[]; outputs: string[] } {
   const box = graph.boxes.find((one) => one.id === boxId);
   if (box === undefined) return { inputs: [], outputs: [] };
   const inputs = box.inputs.map((port) => ({ name: port.name, from: wireInto(graph, boxId, port.name)?.fromId }));
-  const outputs = [...new Set(box.exits.flatMap((exit) => exit.outputs.map((port) => port.name)))];
+  const outputs = [
+    ...new Set(
+      box.exits.flatMap((exit) => exit.outputs.filter((port) => port.fills === undefined).map((port) => port.name)),
+    ),
+  ];
   return { inputs, outputs };
 }

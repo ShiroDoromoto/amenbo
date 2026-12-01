@@ -529,6 +529,7 @@ fn builtin_port_dto(port: &automation_builtin::BuiltinPort) -> AutomationPortDto
         required: port.required,
         place_at: None,
         ext: None,
+        fills: None,
     }
 }
 
@@ -4357,6 +4358,7 @@ fn port_dto(port: AutomationPort) -> AutomationPortDto {
         required: port.required,
         place_at: port.place_at,
         ext: port.ext,
+        fills: port.fills.map(|fill| fill.as_str()),
     }
 }
 
@@ -5670,5 +5672,34 @@ mod tests {
         assert!(automation_step_mcp_remove(listed[0].id).is_err(), "a server that is gone is not found");
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// **Which outputs Amenbo fills reaches the screen** (`AMB-D-1234`): an error way out's three say
+    /// which they are, so the panel can set them apart from a person's and leave them unedited, and a
+    /// person's output says nothing of it.
+    #[test]
+    fn an_output_amenbo_fills_says_which_it_is() {
+        use amenbo_core::model::AutomationPortFill;
+        let port = |name: &str, fills: Option<AutomationPortFill>| AutomationPort {
+            id: 1,
+            owner_kind: AutomationPortOwner::Exit,
+            owner_id: 1,
+            direction: AutomationPortDirection::Out,
+            name: name.into(),
+            kind: AutomationPortKind::Value,
+            required: false,
+            order_key: "a".into(),
+            place_at: None,
+            ext: None,
+            fills,
+            created_at: amenbo_core::time::Timestamp::now(),
+            updated_at: amenbo_core::time::Timestamp::now(),
+        };
+        for fill in AutomationPortFill::ALL {
+            let json = serde_json::to_value(port_dto(port(fill.name(), Some(fill)))).unwrap();
+            assert_eq!(json["fills"], fill.as_str());
+        }
+        let json = serde_json::to_value(port_dto(port("summary", None))).unwrap();
+        assert!(json.get("fills").is_none(), "a person's output carries no fills");
     }
 }

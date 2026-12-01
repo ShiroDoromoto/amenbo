@@ -1346,6 +1346,8 @@ export const th: Translation = {
     "auto.step.joined": "เชื่อมกับเอาต์พุต “{name}” ของขั้นตอน {no} ({step}) แล้ว",
     "auto.step.joinedUndo": "เลิกทำ",
     "auto.step.exits": "ทางออก",
+    "auto.step.fills": "เอาต์พุตที่ Amenbo ส่งต่อ",
+    "auto.step.fillsNote": "Amenbo จะเติมค่าเหล่านี้เมื่อขั้นตอนล้มเหลว บางค่าอาจว่างขึ้นอยู่กับลักษณะที่ล้มเหลว ลบหรือเปลี่ยนชื่อไม่ได้",
     "auto.step.modelDefault": "ค่าเริ่มต้นของเอเจนต์เอง",
     "auto.step.notHere": "{agent} — ไม่มีบนเครื่องนี้",
     "auto.step.folder": "โฟลเดอร์ทำงาน",

@@ -1950,6 +1950,8 @@ button.feed__target:hover { color: var(--c-accent); }
   border: var(--border-w) var(--border-style) var(--c-rule);
 }
 .autoexit--error { border-style: dashed; border-color: color-mix(in srgb, var(--c-stop) 50%, transparent); }
+/* What Amenbo fills on the error way out, under its mark, kept together as one group in the row. */
+.autoexit__fills { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--s-1); }
 .autoexit .autostep__next { padding-inline-start: 0; }
 /* A way out Amenbo puts on and nobody changes — the split by its input's one for a value no way out is
    named as (`../screens/AutomationValueSplit`) — dashed, as the error one is, in Amenbo's own colour. */
@@ -2205,6 +2207,8 @@ button.feed__target:hover { color: var(--c-accent); }
 .actport--cfg { --tone: var(--c-heed); }
 .actport--exit { --tone: var(--c-accent); color: var(--c-text); background: var(--c-surface-pic) var(--c-surface); }
 .actport--error { --tone: var(--c-stop); color: var(--c-stop); border-style: dashed; background: none; }
+/* An output Amenbo fills on an error way out — in Amenbo's own colour, dashed as what nobody edits is. */
+.actport--fills { --tone: var(--c-ai); border-style: dashed; }
 /* The roles down the left of the build screen, and what is built for the picked one beside them
    (`../screens/AutomationRoles`). Narrow is the screen's own width, not the window's, for the reason
    `autoruns` gives: the list then goes across the top and its rows stand side by side. The frame is

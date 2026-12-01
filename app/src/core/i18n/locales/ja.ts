@@ -1351,6 +1351,8 @@ export const ja: Translation = {
     "auto.step.joined": "ステップ {no}「{step}」の出力「{name}」につなぎました",
     "auto.step.joinedUndo": "元に戻す",
     "auto.step.exits": "出口",
+    "auto.step.fills": "Amenbo が渡す出力",
+    "auto.step.fillsNote": "ステップが落ちたときに Amenbo が埋めます。落ち方によって空のこともあります。消したり名前を変えたりはできません。",
     "auto.step.modelDefault": "エージェントの既定",
     "auto.step.notHere": "{agent} — 手元にありません",
     "auto.step.folder": "作業フォルダ",

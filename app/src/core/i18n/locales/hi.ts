@@ -1345,6 +1345,8 @@ export const hi: Translation = {
     "auto.step.joined": "चरण {no} ({step}) के आउटपुट “{name}” से जोड़ा गया",
     "auto.step.joinedUndo": "पूर्ववत करें",
     "auto.step.exits": "निकास",
+    "auto.step.fills": "Amenbo द्वारा दिए गए आउटपुट",
+    "auto.step.fillsNote": "चरण विफल होने पर Amenbo इन्हें भरता है। विफलता के प्रकार के अनुसार कुछ खाली रह सकते हैं। इन्हें हटाया या नाम बदला नहीं जा सकता।",
     "auto.step.modelDefault": "एजेंट का अपना डिफ़ॉल्ट",
     "auto.step.notHere": "{agent} — इस मशीन पर नहीं है",
     "auto.step.folder": "वर्किंग फ़ोल्डर",

@@ -111,6 +111,12 @@ import { asTyped, isEnterSubmit } from "../core/keys";
  * **The error way out has a card too**, with the pulldown alone: it is carried from birth and neither
  * renamed nor removed (core refuses both), while what follows it is exactly what a builder may want to
  * say — with nothing said, it stops the run and calls a person.
+ *
+ * **It shows the three outputs Amenbo fills when the step fails** (`AMB-D-1234`) — the kind, why and
+ * the time, in that order — after any a person declared, under Amenbo's own mark and in Amenbo's
+ * colour. They carry no "⋯": core refuses renaming or removing one. Any of them may be empty, which the
+ * mark's tooltip says. They are wired from like any other output, through the pulldown of an input
+ * further on.
  */
 function ExitCard({
   action,
@@ -133,6 +139,8 @@ function ExitCard({
   onPutNext?: () => void;
 }) {
   const isError = exit.name === ERROR_EXIT;
+  const declared = exit.outputs.filter((port) => port.fills === undefined);
+  const filled = byFill(exit.outputs);
   return (
     <DeclItem
       className={isError ? "autoexit autoexit--error" : "autoexit"}
@@ -148,7 +156,7 @@ function ExitCard({
             />
           )}
           {step.cleanRoom &&
-            exit.outputs
+            declared
               .filter((port) => port.kind === "file")
               .map((port) => <OutputFileFields key={port.name} exit={exit} port={port} run={run} />)}
           <NextRow
@@ -164,12 +172,31 @@ function ExitCard({
       }
     >
       <ExitMark name={exit.name} />
-      {exit.outputs.map((port) => (
+      {declared.map((port) => (
         <PortChip key={port.name} port={port} />
       ))}
       {!isError && <OutputPlus onPress={onAddOutput} />}
+      {filled.length > 0 && (
+        <span className="autoexit__fills" title={t("auto.step.fillsNote")}>
+          <span className="actscope actscope--builtin">
+            <em aria-hidden="true" />
+            {t("auto.step.fills")}
+          </span>
+          {filled.map((port) => (
+            <PortChip key={port.name} port={port} />
+          ))}
+        </span>
+      )}
     </DeclItem>
   );
+}
+
+/** The order an error way out lists what Amenbo fills in: the kind, why, then the time. */
+const FILL_ORDER: NonNullable<AutomationPortDto["fills"]>[] = ["kind", "reason", "time"];
+
+/** The outputs of a way out that Amenbo fills, in `FILL_ORDER`. */
+function byFill(outputs: AutomationPortDto[]): AutomationPortDto[] {
+  return FILL_ORDER.flatMap((fill) => outputs.filter((port) => port.fills === fill));
 }
 
 /**

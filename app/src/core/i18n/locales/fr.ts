@@ -1357,6 +1357,8 @@ export const fr: Translation = {
     "auto.step.joined": "Relié au résultat « {name} » de l’étape {no}, {step}",
     "auto.step.joinedUndo": "Annuler",
     "auto.step.exits": "Sorties",
+    "auto.step.fills": "Sorties fournies par Amenbo",
+    "auto.step.fillsNote": "Amenbo les remplit quand l'étape échoue. Selon l'échec, certaines peuvent rester vides. Elles ne peuvent être ni supprimées ni renommées.",
     "auto.step.modelDefault": "la valeur par défaut de l'agent",
     "auto.step.notHere": "{agent} — absent de cette machine",
     "auto.step.folder": "Dossier de travail",

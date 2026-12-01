@@ -369,8 +369,8 @@ amenbo decision list --filter "status:decided superseded:no" --with-body --limit
 # Who carries a step out is chosen where its action is placed. An edge says what happens after each
 # way out is taken, and a wire hands one spot's result to the next. A run opens a terminal per step and
 # waits for that step to report, so the loop belongs to the store.
-# Taking a task, filing one, closing it, fetching, splitting by a classification, cutting and
-# folding a worktree, and waiting a set time are Amenbo's built-ins: actions it carries out itself,
+# Taking a task, filing one, closing it, fetching, splitting by a classification or by an input, cutting
+# and folding a worktree, and waiting are Amenbo's built-ins: actions it carries out itself,
 # with no terminal and no prompt. One is placed on a picture as an action of its
 # own, never put inside an action you wrote. A prompt is left with what needs an agent's judgement:
 # the work itself, a review, how a PR and its CI are handled. A name in <angle brackets> below is a
@@ -383,7 +383,9 @@ amenbo decision list --filter "status:decided superseded:no" --with-body --limit
 # its files by `task attach`), for that take_task to take, or what a trigger hands on. fetch goes to a URL,
 # a file path or a command set beforehand; placed in a round, what it fetches is filed through make_task.
 # A way out of split_by_dim with no line drawn from it refuses no save and no launch: a task with that
-# value stops the run there, so leave such tasks to the filter of the take_task.
+# value stops the run there, so leave such tasks to the filter of the take_task. The app shows split_by_dim
+# as "branch by a classification" and split_by_value as "branch by the input", each in its own
+# language; the keys are what a command takes.
 amenbo automation add --name "Work the queue"          # the picture itself; what every step is told first is Amenbo's own
 amenbo automation builtin-list                         # take_task, make_task, fetch, split_by_dim, split_by_value, cut_worktree, fold_worktree, close_task, hand_back_task, defer_task, wait — with the names of what each reads, hands on and leaves by
 amenbo automation place-add 3 --builtin take_task      # 31: where a run starts, first placed; reserves the first task its filter finds
@@ -416,6 +418,35 @@ amenbo automation edge-add --from "34:<unmerged>" --to 33 --max-times 3
 amenbo automation edge-add --from 35: --to 31          # and on to the next task
 amenbo automation place-add 3 --builtin wait           # 36: waits for as long as its <hours>, <minutes> and <seconds> add up to, then goes on by done
 amenbo automation cfg-set 36 --name "<minutes>" --number 30 # (unanswered ones count as none) — put it between two spots to space them apart
+# A wait with a time wired to its input <time> waits until then instead, the settings set aside. A run
+# waiting there is not stopped when the app is closed: opened again, it goes on at the first look once its
+# time has passed, and it holds its seat of the role and its place under --run-limit all the while.
+# When a step falls over, its error way out (`<box>:*`) hands on three values: <kind>, the kind of
+# failure, as one fixed word — could not start, exit code, timed out, bad output, auth, billing, limit or
+# other; <reason>, why; and <time>, when it can be tried again (RFC 3339 in UTC, as a usage limit says
+# it; empty where the failure says none). The kinds are put in English here, but the words themselves are
+# the same in every language the app is shown in, and `amenbo agent --command "automation exit-add"`
+# lists them as they are written; <limit> below stands for one of them. To go one way per
+# kind, wire <kind> into split_by_value and name its ways out with those words, copied as they are. A
+# value no way out is named — a kind Amenbo adds later included — and an empty one leave by <unmatched>,
+# which is no failure of the step: with no line drawn from it, the run stops there and the round is filed
+# to --failures-to, as an error way out with no line does.
+amenbo automation action-add --builtin split_by_value --name "By the kind of failure" # 12: born with <unmatched>
+amenbo automation exit-add --action 12 --name "<limit>" # one way out per value, named as the value is written
+amenbo automation action-save 12
+amenbo automation place-add 3 --action 12              # 37
+amenbo automation place-add 3 --builtin wait           # 38
+amenbo automation edge-add --from "33:*" --to 37       # Implement fell over: split on why
+amenbo automation wire-add --from "33:*" --from-port "<kind>" --to 37 --to-port "<value>"
+amenbo automation edge-add --from "37:<limit>" --to 38 # a usage limit: wait until it lifts...
+amenbo automation wire-add --from "33:*" --from-port "<time>" --to 38 --to-port "<time>"
+amenbo automation edge-add --from 38: --to 33 --max-times 5 # ...and try again
+amenbo automation edge-add --from "37:<unmatched>" --halt # any other kind stops the run
+# A way back is capped like any --to edge (--max-times, 10 unless given, counted for each task). The step
+# it comes back to starts over: it reads its inputs again, each from the newest output of the box wired
+# to it. A clean room step's folder is made afresh; a worktree and what is uncommitted in it stay. The
+# agent carries no conversation over and starts from the beginning — so does a step a person talks to —
+# and reads that it fell over before under "What has happened so far" (left out with --no-history).
 amenbo automation action-save 7                        # keep what is inside the action as its next version, once its own check passes (`action-discard 7` throws away what is written since)
 amenbo automation place-version 33 2                   # move a placement onto another saved version of its action — Amenbo never moves it by itself
 amenbo automation save 3                               # keep the automation as its next version, once the launch check passes (`discard 3` throws away what is written since)

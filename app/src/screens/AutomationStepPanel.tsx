@@ -51,10 +51,11 @@ import { confirmDialog } from "../core/dialog";
 import { getSnapshot } from "../core/snapshot";
 import { errText, t, tf } from "../core/i18n";
 import { builtinWord } from "../core/builtinWords";
+import { builtinDictKey } from "../core/i18n/builtinKeys";
 import { ErrorNote } from "../components/ErrorNote";
 import { Icon } from "../components/Icon";
 import { ExitMark, filterValueLabel, ReachChip, usedCount } from "./automationParts";
-import { automationGraph, behindOf, ERROR_EXIT, fed } from "./automationLayout";
+import { automationGraph, behindOf, ERROR_EXIT, fed, type PicGraph } from "./automationLayout";
 import { exitLabel, NextRow, useAgents, useDraft, useModels, type Run } from "./automationPanel";
 import { Sec } from "./automationDeclParts";
 import {
@@ -166,6 +167,38 @@ function DeclChip({ name, kind, required, tone }: { name: string; kind: string; 
  * length of time, which core takes only as a whole number of zero or more (`AMB-D-983`).
  */
 const WAIT = "wait";
+
+/** Whether `input` is the wait's time — found by the dictionary key its store word sits under, so the
+ *  screen does not hold the store's Japanese word itself. */
+function isWaitTime(builtin: string | undefined, input: AutomationPortDto): boolean {
+  return builtin === WAIT && builtinDictKey(WAIT, input.name) === "auto.bi.wait.time";
+}
+
+/**
+ * **Which of the two a wait goes by** (`AMB-D-1234`). The settings add up to a length, and the time
+ * input, where something is handed into it, names the moment to wait until instead — the input wins
+ * whenever both are there. Drawn between the two, so a reader who answered the settings is told whether
+ * they are the ones the wait will use. A placement on version 1 has no time input, and Amenbo never
+ * moves a built-in's placement onto a newer version (`AMB-D-1000`): a time is waited for by placing the
+ * wait again.
+ */
+function WaitBy({ graph, placement }: { graph: PicGraph; placement: AutomationPlacementDto }) {
+  const time = placement.inputs.find((one) => isWaitTime(placement.builtin, one));
+  if (time === undefined) {
+    return (
+      <div className="autostep__hint" data-wait="length">
+        {tf("auto.step.waitNoTime", { action: builtinWord(placement.builtin, placement.name) })}
+      </div>
+    );
+  }
+  const name = builtinWord(placement.builtin, time.name);
+  const handed = wireInto(graph, placement.id, time.name) !== undefined;
+  return (
+    <div className="autostep__hint" data-wait={handed ? "time" : "length"}>
+      {tf(handed ? "auto.step.waitByTime" : "auto.step.waitByLength", { name })}
+    </div>
+  );
+}
 
 /** One setting: what the action declares, read, and the control its kind takes for this spot's answer. */
 function CfgRow({ placementId, projectId, builtin, cfg, siblings, run }: {
@@ -468,6 +501,7 @@ function InputRow({
           </option>
         ))}
       </select>
+      {isWaitTime(placement.builtin, input) && <span className="autostep__hint">{t("auto.step.waitTimeHint")}</span>}
       {unfed}
     </div>
   );
@@ -595,6 +629,8 @@ export function AutomationStepPanel({
             run={run}
           />
         ))}
+
+        {placement.builtin === WAIT && <WaitBy graph={graph} placement={placement} />}
 
         {placement.inputs.length > 0 && (
           <Sec title={t("auto.step.inputs")}>

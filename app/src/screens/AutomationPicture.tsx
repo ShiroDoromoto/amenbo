@@ -100,6 +100,7 @@ import {
   type PicRound,
 } from "./automationLayout";
 import { listLabel, t, tf } from "../core/i18n";
+import { builtinWord } from "../core/builtinWords";
 import { kindLabel } from "./automationPortKinds";
 import { cardIo } from "./automationWires";
 import { RoleIcon } from "./AutomationRoles";
@@ -474,15 +475,21 @@ export function AutomationPicture({
   const ioWords = (boxId: number): { takes?: string; hands?: string } => {
     if (graph === null) return {};
     const io = cardIo(graph, boxId);
+    // A built-in's inputs and outputs are its store words, drawn in the screen's language.
+    const builtin = graph.boxes.find((one) => one.id === boxId)?.builtin;
     const from = (one: { name: string; from?: number }) => {
-      if (one.from === undefined) return one.name;
-      if (one.from === ACTION_BOUNDARY) return tf("auto.pic.ioFromAction", { name: one.name });
+      const name = builtinWord(builtin, one.name);
+      if (one.from === undefined) return name;
+      if (one.from === ACTION_BOUNDARY) return tf("auto.pic.ioFromAction", { name });
       const no = numberOf?.get(one.from) ?? picture.nodes.find((node) => node.boxId === one.from)?.no;
-      return no === undefined ? one.name : tf("auto.pic.ioFrom", { name: one.name, no });
+      return no === undefined ? name : tf("auto.pic.ioFrom", { name, no });
     };
     return {
       takes: io.inputs.length > 0 ? tf("auto.pic.ioIn", { names: listLabel(io.inputs.map(from)) }) : undefined,
-      hands: io.outputs.length > 0 ? tf("auto.pic.ioOut", { names: listLabel(io.outputs) }) : undefined,
+      hands:
+        io.outputs.length > 0
+          ? tf("auto.pic.ioOut", { names: listLabel(io.outputs.map((name) => builtinWord(builtin, name))) })
+          : undefined,
     };
   };
   const pickedRef = useRef<HTMLButtonElement | null>(null);

@@ -206,6 +206,8 @@ export const CORE_SENTENCE_ERROR_CODES = [
   "invalid_make_task_axis_fixed",
   "invalid_make_task_axis_twice",
   "invalid_wait_not_a_count",
+  "invalid_wait_not_a_time",
+  "invalid_wait_too_far",
   // Building an automation or an action. The build screen checks none of these before it sends, so a
   // person can walk into them: a name already taken on the same box, the error way out's name, a number
   // setting answered below zero or with a fraction, a limit under one. The build ops' other refusals

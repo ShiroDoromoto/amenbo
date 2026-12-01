@@ -7264,8 +7264,9 @@ const BUILTIN_WORDS: &[BuiltinWords] = &[
     },
     BuiltinWords {
         key: "wait",
-        called: "the built-in that waits (it holds the run for the hours, minutes and seconds set on it)",
+        called: "the built-in that waits (it holds the run until the time handed to it, or for the hours, minutes and seconds set on it)",
         words: &[
+            ("時刻", "the input for the time it waits until"),
             ("時間", "the setting for how many hours it waits"),
             ("分", "the setting for how many minutes it waits"),
             ("秒", "the setting for how many seconds it waits"),

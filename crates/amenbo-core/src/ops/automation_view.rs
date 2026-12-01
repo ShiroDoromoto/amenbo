@@ -491,12 +491,12 @@ fn saved_version(conn: &Connection, id: i64) -> Result<Option<SavedVersion>> {
 }
 
 /// One action's newest saved version and whether its draft holds more. A built-in has neither
-/// (`AMB-D-1000`).
+/// (`AMB-D-1000`) — but the split by its input, whose ways out a person writes and saves (`AMB-D-1234`).
 fn action_saved_state(
     conn: &Connection,
     action: &AutomationAction,
 ) -> Result<(Option<SavedVersion>, bool)> {
-    if action.builtin.is_some() {
+    if super::automation_builtin::record_is_version(action) {
         return Ok((None, false));
     }
     let saved = read::automation_action_version_latest(conn, action.id)?
@@ -538,7 +538,7 @@ pub fn action_detail(conn: &Connection, id: i64) -> Result<Option<ActionView>> {
 /// does.
 pub fn action_saved_detail(conn: &Connection, id: i64) -> Result<Option<ActionView>> {
     let Some(mut action) = read::automation_action(conn, id)? else { return Ok(None) };
-    if action.builtin.is_some() {
+    if super::automation_builtin::record_is_version(&action) {
         return Ok(action_detail(conn, id)?.map(|view| ActionView { showing: Showing::Saved, ..view }));
     }
     let Some(version) = read::automation_action_version_latest(conn, id)? else {
@@ -632,9 +632,9 @@ fn placed_at(conn: &Connection, action: &AutomationAction) -> Result<Vec<PlacedA
     let mut out = Vec::new();
     for placement_id in read::automation_placement_ids_using_action(conn, action.id)? {
         let Some(placement) = read::automation_placement(conn, placement_id)? else { continue };
-        let version = match action.builtin {
-            Some(_) => action.builtin_version,
-            None => placement.version,
+        let version = match super::automation_builtin::record_is_version(action) {
+            true => action.builtin_version,
+            false => placement.version,
         };
         out.push(PlacedAt { automation_id: placement.automation_id, placement_id, version });
     }
@@ -643,17 +643,16 @@ fn placed_at(conn: &Connection, action: &AutomationAction) -> Result<Vec<PlacedA
 }
 
 /// **Which version of its action a placement stands on, and the newest there is.** A built-in's comes
-/// off its record, and its newest is the one this build defines (`AMB-D-1000`).
+/// off its record, and its newest is the one this build defines (`AMB-D-1000`) — but the split by its
+/// input's, which is saved as a person's action is (`AMB-D-1234`).
 fn versions_of(
     conn: &Connection,
     placement: &AutomationPlacement,
     action: Option<&AutomationAction>,
 ) -> Result<(Option<i64>, Option<i64>)> {
-    if let Some(action) = action {
-        if let Some(key) = &action.builtin {
-            let latest = super::automation_builtin::find(key).map(|b| b.version);
-            return Ok((action.builtin_version, latest));
-        }
+    if let Some(action) = action.filter(|a| super::automation_builtin::record_is_version(a)) {
+        let latest = action.builtin.as_deref().and_then(super::automation_builtin::find).map(|b| b.version);
+        return Ok((action.builtin_version, latest));
     }
     let latest = read::automation_action_version_latest(conn, placement.action_id)?.map(|v| v.version);
     Ok((placement.version, latest))

@@ -48,7 +48,7 @@ pub const ON_WORKER: &[&str] = &[
     "automation_trigger_update", "automation_trigger_delete", "automation_trigger_set_enabled",
     "automation_trigger_count", "automation_trigger_axes_empty",
     "automation_remove", "automation_history", "automation_action_page",
-    "automation_action_page_everywhere", "automation_action_add",
+    "automation_action_page_everywhere", "automation_action_add", "automation_value_split_add",
     "automation_action_edit", "automation_action_set_scope", "automation_action_remove",
     "automation_action_save", "automation_action_discard", "automation_action_abandon",
     "automation_builtin_page", "automation_builtin_insert",

@@ -79,7 +79,7 @@ use crate::model::{
 };
 use crate::ops::automation::{ActionDef, Picture};
 use crate::ops::automation_script;
-use crate::ops::automation_builtin_split::SPLIT_BY_DIM;
+use crate::ops::automation_builtin_split::{splits, SPLIT_BY_DIM};
 use crate::ops::automation_builtin_take::TAKE_TASK;
 use crate::ops::emit_create;
 use crate::store_engine::{read, record, WriteTx};
@@ -1386,7 +1386,9 @@ fn check_picture(
             // axis adds one without anybody touching the automation (`AMB-D-1140`). Leaving it without a
             // line is how somebody says a task of that value is not this automation's to take — the
             // role's take is narrowed to keep it out — and a run that gets one anyway stops there (`onward`).
-            if builtin.as_deref() == Some(SPLIT_BY_DIM.key) {
+            // The split by its input is let through the same way (`AMB-D-1234`): a value nobody drew a
+            // line from stops the run that is handed it, and only that run.
+            if splits(builtin.as_deref()) {
                 continue;
             }
             if !decided(pic, placement.id, exit.id, &by_id) {
@@ -5336,10 +5338,12 @@ fn assembled(
 
 /// **Whether every action these placements stand on can never change** — each placement points at a
 /// saved version of its action, or stands on a built-in that follows no axis's values: a built-in's
-/// `action_id` already names one version of it (`AMB-D-1000`). The rows of an action nobody has saved,
-/// and those of a built-in that splits by an axis ([`crate::model::AutomationAction::builtin_dimension_id`]), are
-/// read as they stand now ([`ActionDef::placed`]) and may be written on afterwards.
-fn stands_still(conn: &Connection, placements: &[AutomationPlacement]) -> Result<bool> {
+/// `action_id` already names one version of it (`AMB-D-1000`). The built-in that splits by its input is
+/// no exception: a person writes its ways out and saves them as versions, and its placement points at
+/// one. The rows of an action nobody has saved, and those of a built-in that splits by an axis
+/// ([`crate::model::AutomationAction::builtin_dimension_id`]), are read as they stand now
+/// ([`ActionDef::placed`]) and may be written on afterwards.
+pub(crate) fn stands_still(conn: &Connection, placements: &[AutomationPlacement]) -> Result<bool> {
     for placement in placements.iter().filter(|p| p.version.is_none()) {
         let action =
             read::automation_action(conn, placement.action_id)?.ok_or_else(|| not_found("action", placement.action_id))?;
@@ -5738,10 +5742,10 @@ pub(crate) fn onward(conn: &Connection, def: &AutomationRunDef, exit: Option<i64
         if taken.name == ERROR_EXIT {
             return Ok(Onward::Halt);
         }
-        // **A value's way out of the split left without a line** is the other one the launch check
-        // lets through (`AMB-D-1140`): nothing says what follows it, so the run stops there and the
-        // round is filed as a failure like any other with nowhere to go.
-        if taken.returns_to.is_some() && def.builtin.as_deref() != Some(SPLIT_BY_DIM.key) {
+        // **A value's way out of a split left without a line** is the other one the launch check
+        // lets through (`AMB-D-1140`, `AMB-D-1234`): nothing says what follows it, so the run stops there
+        // and the round is filed as a failure like any other with nowhere to go.
+        if taken.returns_to.is_some() && !splits(def.builtin.as_deref()) {
             return Ok(Onward::Halt);
         }
         return Ok(Onward::Nowhere);

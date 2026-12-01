@@ -53,6 +53,7 @@ use amenbo_core::ops::automation::{
 };
 use amenbo_core::ops::Position;
 use amenbo_core::ops::automation_builtin;
+use amenbo_core::ops::automation_builtin_split::SPLIT_BY_VALUE;
 use amenbo_core::ops::automation_rehearse::Cut;
 use amenbo_core::ops::automation_run::{self, Carrier, ReadsFrom, Unmet};
 use amenbo_core::ops::automation_stop::Ending;
@@ -396,8 +397,10 @@ pub fn automation_action_page(
     let cards = automation_view::action_cards(conn, project_id)?;
     let mut out = Vec::with_capacity(cards.len());
     // A built-in's library action is kept on the device's shelf, but it is not one of the device's
-    // actions: it is listed under its own head, from the definition (`automation_builtin_page`).
-    for card in cards.into_iter().filter(|card| card.action.builtin.is_none()) {
+    // actions: it is listed under its own head, from the definition (`automation_builtin_page`). The
+    // split by its input is the exception: one is made per list of values, under a name of its own, in
+    // the project's library (`AMB-D-1234`), so each is listed there like an action a person wrote.
+    for card in cards.into_iter().filter(|card| listed(&card.action)) {
         out.push(AutomationActionCardDto {
             id: card.action.id,
             name: card.action.name,
@@ -427,7 +430,7 @@ pub fn automation_action_page_everywhere() -> Result<Vec<EveryAutomationActionCa
     let cards = automation_view::every_action_card(store.read_model().conn(), None)?;
     Ok(cards
         .into_iter()
-        .filter(|one| one.card.action.builtin.is_none())
+        .filter(|one| listed(&one.card.action))
         .map(|one| EveryAutomationActionCardDto {
             project_id: one.card.action.project_id,
             project_name: one.project_name,
@@ -443,6 +446,28 @@ pub fn automation_action_page_everywhere() -> Result<Vec<EveryAutomationActionCa
             },
         })
         .collect())
+}
+
+/// **Whether a library action is listed among the library's actions** — every one a person wrote, and
+/// each action of the built-in that splits by its input, which a person names and writes the ways out of.
+/// Any other built-in is listed from its definition ([`automation_builtin_page`]).
+fn listed(action: &amenbo_core::model::AutomationAction) -> bool {
+    match action.builtin.as_deref() {
+        None => true,
+        Some(key) => key == SPLIT_BY_VALUE.key,
+    }
+}
+
+/// **Make an action of the built-in that splits by its input** (`AMB-D-1234`) in `project`'s library,
+/// called `name` — born with the way out for a value that matches none, and saved. Its values are written
+/// on it as ways out afterwards ([`automation_exit_declare`]), and saved as its next version.
+#[tauri::command]
+pub fn automation_value_split_add(project: i64, name: String) -> Result<WriteAck, CmdError> {
+    with_store_mut(|store| {
+        store.automation_builtin_action_add(project, SPLIT_BY_VALUE.key, &name)?;
+        Ok(())
+    })?;
+    Ok(WriteAck::new(&["automationActions"]))
 }
 
 /// **The built-ins** (`AMB-D-964`), in the order the library lists them — read off Amenbo's own

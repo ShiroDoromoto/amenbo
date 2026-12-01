@@ -2006,6 +2006,11 @@ pub enum AutomationCmd {
         /// what it is for, in Markdown — shown where it is built, never carried into a launch
         #[arg(long, default_value = "")]
         note: String,
+        /// make it an action of this built-in instead — only `split_by_value`, one of which is made per
+        /// list of values in a project's library. It is born with the way out for a value that matches
+        /// none, and saved; its values are added with `exit-add --action` and saved with `action-save`
+        #[arg(long, value_name = "KEY", conflicts_with_all = ["global", "note"])]
+        builtin: Option<String>,
     },
     /// The library this project reaches — the device's actions, then the project's own
     ActionList {

@@ -56,6 +56,7 @@ use crate::model::{
     MAX_TRIGGER_DATA_BYTES,
     MIN_TRIGGER_EVERY_MINUTES,
 };
+use crate::ops::automation_builtin_split::{refuse_unmatched, SPLIT_BY_VALUE, UNMATCHED};
 use crate::ops::{automation_builtin, automation_run, emit_create, emit_update, place, Position};
 use crate::store_engine::{read, record, WriteTx};
 use crate::time::Timestamp;
@@ -172,6 +173,11 @@ enum Def {
 /// The rows are written from the definition before the key is set on them, which is how the writes
 /// that build a built-in get past this.
 ///
+/// **The built-in that splits by its input is the one a person writes on** (`AMB-D-1234`): its ways out
+/// are the values it chooses between, so its action takes [`Rewrite::Exits`] — a way out added, renamed,
+/// moved or deleted — and [`Rewrite::Around`], what is not its definition. What it does, its input and
+/// the step inside it stay Amenbo's.
+///
 /// **An automation kept only to be written out is not rewritten either**
 /// ([`Automation::export_only`]). Nothing turns it into the present shape, and editing it in place would
 /// leave a picture from before roles looking as though somebody had rebuilt it. It is exported, rebuilt
@@ -179,6 +185,24 @@ enum Def {
 /// name, notes, archiving and deletion are not its definition, and stay open ([`update`], [`delete`]).
 /// The refusal is `invalid_automation_export_only`, carrying the automation's name.
 fn rewritable(tx: &WriteTx<'_>, def: Def) -> Result<()> {
+    rewritable_for(tx, def, Rewrite::Insides)
+}
+
+/// **What a write does to a definition**, for [`rewritable_for`] — which is what tells the one built-in a
+/// person writes on apart from the rest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rewrite {
+    /// What it does: its steps, ports, settings and lines.
+    Insides,
+    /// A way out of the action itself, added, renamed, moved or deleted.
+    Exits,
+    /// What is not its definition: its name and note, saving it, going back to a version, pointing a
+    /// placement at one, and deleting it.
+    Around,
+}
+
+/// [`rewritable`], for a write that does `what`.
+fn rewritable_for(tx: &WriteTx<'_>, def: Def, what: Rewrite) -> Result<()> {
     let refused = match def {
         Def::Automation(id) => {
             let automation = live_automation(tx, id)?;
@@ -198,7 +222,20 @@ fn rewritable(tx: &WriteTx<'_>, def: Def) -> Result<()> {
         }
         Def::Action(id) => {
             let action = live_action(tx, id)?;
-            action.builtin.map(|_| format!("action '{}'", action.name))
+            match action.builtin.as_deref() {
+                None => None,
+                Some(key) if key == SPLIT_BY_VALUE.key => match what {
+                    Rewrite::Insides => {
+                        return Err(Error::invalid(format!(
+                            "action '{}' is built into Amenbo — what it does is Amenbo's own, and only its \
+                             name and its ways out (the values it splits by) can be written",
+                            action.name
+                        )))
+                    }
+                    Rewrite::Exits | Rewrite::Around => None,
+                },
+                Some(_) => Some(format!("action '{}'", action.name)),
+            }
         }
         Def::Step(id) => {
             let step = live_step(tx, id)?;
@@ -397,9 +434,10 @@ fn delete_exit_row(tx: &WriteTx<'_>, pictures: &[AutomationPictureOwner], exit_i
 }
 
 /// **Make a built-in's ways out the ones named, in that order** — for the built-in whose ways out are an
-/// axis's values (`AMB-D-972`, [`crate::ops::automation_builtin_split`]). Both halves follow: the ways
-/// out of the one step inside the action and of the action itself, with the action's line that returns
-/// each from the step to the action. The error way out is left where it is.
+/// axis's values (`AMB-D-972`, [`crate::ops::automation_builtin_split`]), and for the step inside the one
+/// that splits by its input, whose action's ways out a person wrote ([`values_follow`]). Both halves
+/// follow: the ways out of the one step inside the action and of the action itself, with the action's
+/// line that returns each from the step to the action. The error way out is left where it is.
 ///
 /// `renamed` is a value renamed in the same stroke. Its way out is renamed rather than deleted and
 /// written again, so the lines an automation hangs on it stay (`AMB-D-961`). A value gone takes the
@@ -607,7 +645,7 @@ pub fn action_update(
     note: Option<&str>,
 ) -> Result<AutomationAction> {
     let before = live_action(tx, id)?;
-    rewritable(tx, Def::Action(id))?;
+    rewritable_for(tx, Def::Action(id), Rewrite::Around)?;
     let mut after = before.clone();
     if let Some(name) = name {
         after.name = checked_name("action", name)?;
@@ -835,7 +873,7 @@ fn automations_placing_outside(
 ///
 /// Refused as `not_ready` with [`automation_run::check_action`]'s reasons: only what the action answers
 /// for on its own, since what is answered where it is placed belongs to each automation placing it.
-/// Refused for a built-in, as [`action_version_add`] is.
+/// Refused for a built-in, as [`action_version_add`] is — but the split by its input.
 ///
 /// A draft with nothing changed since the newest version saves nothing, and that version is what comes
 /// back.
@@ -847,7 +885,7 @@ fn automations_placing_outside(
 /// created.
 pub fn action_save(tx: &WriteTx<'_>, action_id: i64) -> Result<AutomationActionVersion> {
     let action = live_action(tx, action_id)?;
-    rewritable(tx, Def::Action(action_id))?;
+    rewritable_for(tx, Def::Action(action_id), Rewrite::Around)?;
     let unmet = automation_run::check_action(tx.conn(), action_id)?;
     if !unmet.is_empty() {
         return Err(automation_run::not_ready_to_save_action(&action.name, &unmet));
@@ -901,13 +939,13 @@ pub fn action_unsaved(conn: &Connection, action_id: i64) -> Result<bool> {
 ///
 /// Not refused while a run of an automation placing it goes on (`AMB-D-1015`): the run reads its own
 /// copy. Refused for an action nobody has saved, since there is nothing to go back to, and for a
-/// built-in, as [`action_save`] is.
+/// built-in, as [`action_save`] is — but the split by its input.
 ///
 /// A draft with nothing changed since the newest version writes nothing. The version gone back to is
 /// what comes back.
 pub fn action_discard(tx: &WriteTx<'_>, action_id: i64) -> Result<AutomationActionVersion> {
     let action = live_action(tx, action_id)?;
-    rewritable(tx, Def::Action(action_id))?;
+    rewritable_for(tx, Def::Action(action_id), Rewrite::Around)?;
     let Some(saved) = read::automation_action_version_latest(tx.conn(), action_id)? else {
         return Err(Error::invalid(format!(
             "action '{}' has never been saved, so there is no saved version to go back to",
@@ -1166,10 +1204,11 @@ fn restore_rows<T: serde::de::DeserializeOwned>(
 /// ports exactly as the rows did (`AMB-D-961`). The number is one past the action's newest, and 1 for
 /// its first.
 ///
-/// Refused for a built-in: its versions are actions of their own (`AMB-D-1000`).
+/// Refused for a built-in: its versions are actions of their own (`AMB-D-1000`). The split by its input
+/// is the exception, saved as a person's action is (`AMB-D-1234`).
 pub fn action_version_add(tx: &WriteTx<'_>, action_id: i64) -> Result<AutomationActionVersion> {
     live_action(tx, action_id)?;
-    rewritable(tx, Def::Action(action_id))?;
+    rewritable_for(tx, Def::Action(action_id), Rewrite::Around)?;
     let conn = tx.conn();
     let def = ActionDef::live(conn, action_id)?;
     let version = read::automation_action_version_latest(conn, action_id)?.map_or(1, |v| v.version + 1);
@@ -1208,7 +1247,7 @@ pub fn action_version_add(tx: &WriteTx<'_>, action_id: i64) -> Result<Automation
 /// that is over is not asked.
 pub fn action_delete(tx: &WriteTx<'_>, id: i64) -> Result<()> {
     let action = live_action(tx, id)?;
-    rewritable(tx, Def::Action(id))?;
+    rewritable_for(tx, Def::Action(id), Rewrite::Around)?;
     let users = read::automation_placement_ids_using_action(tx.conn(), id)?;
     if !users.is_empty() {
         return Err(Error::Invalid(
@@ -2794,7 +2833,8 @@ pub fn placement_add(
 /// has asked whether the action is within reach.
 ///
 /// It stands on the action's newest saved version, or on none where nobody has saved one — which is
-/// every built-in, whose `action_id` already names one version (`AMB-D-1000`).
+/// every built-in, whose `action_id` already names one version (`AMB-D-1000`), but the split by its
+/// input, saved as a person's action is (`AMB-D-1234`).
 fn put_placement(tx: &WriteTx<'_>, automation: &Automation, action_id: i64) -> Result<AutomationPlacement> {
     let sibs = read::automation_placement_siblings(tx.conn(), automation.id, None)?;
     let order_key = place(&sibs, &Position::Bottom)?;
@@ -3060,12 +3100,13 @@ pub fn placement_move(tx: &WriteTx<'_>, id: i64, pos: Position) -> Result<Automa
 /// wants it again.
 ///
 /// Moving onto the version it already stands on writes nothing. Refused for a built-in, whose
-/// `action_id` already names one version, and for a version the action does not have. Not refused while
-/// a run of the automation goes on (`AMB-D-1015`).
+/// `action_id` already names one version — but the split by its input, saved as a person's action is —
+/// and for a version the action does not have. Not refused while a run of the automation goes on
+/// (`AMB-D-1015`).
 pub fn placement_version_set(tx: &WriteTx<'_>, id: i64, version: i64) -> Result<AutomationPlacement> {
     let before = live_placement(tx, id)?;
     rewritable(tx, Def::Automation(before.automation_id))?;
-    rewritable(tx, Def::Action(before.action_id))?;
+    rewritable_for(tx, Def::Action(before.action_id), Rewrite::Around)?;
     let saved = read::automation_action_version(tx.conn(), before.action_id, version)?.ok_or_else(|| {
         Error::not_found(format!("version {version} of action '{}' not found", before.action_id))
     })?;
@@ -4275,12 +4316,62 @@ pub fn exit_add(
     name: Option<&str>,
 ) -> Result<AutomationExit> {
     checked_declarer(tx, owner_kind, owner_id)?;
-    rewritable(tx, def_of_declarer(tx, owner_kind, owner_id)?)?;
+    rewritable_for(tx, def_of_declarer(tx, owner_kind, owner_id)?, Rewrite::Exits)?;
     let name = checked_exit_name(name.unwrap_or(DONE_EXIT))?;
+    let splits = splits_by_value(tx, owner_kind, owner_id)?;
+    if splits {
+        refuse_unmatched(&name)?;
+    }
     if read::automation_exit_by_name(tx.conn(), owner_kind, owner_id, Some(&name))?.is_some() {
         return Err(exit_taken(&name));
     }
-    add_exit_row(tx, owner_kind, owner_id, name)
+    let added = add_exit_row(tx, owner_kind, owner_id, name)?;
+    if splits {
+        values_follow(tx, owner_id, None)?;
+        return live_exit(tx, added.id);
+    }
+    Ok(added)
+}
+
+/// **Whether this owner is an action of the built-in that splits by its input** — the one whose ways
+/// out a person writes (`AMB-D-1234`). A way out written on it is followed by the step inside it
+/// ([`values_follow`]), and [`UNMATCHED`] is Amenbo's own there.
+fn splits_by_value(tx: &WriteTx<'_>, owner_kind: AutomationOwner, owner_id: i64) -> Result<bool> {
+    Ok(owner_kind == AutomationOwner::Action
+        && live_action(tx, owner_id)?.builtin.as_deref() == Some(SPLIT_BY_VALUE.key))
+}
+
+/// **Bring the step inside an action of the built-in that splits by its input to the action's ways
+/// out**, after one was added, renamed, moved or deleted — the step's are what a run leaves by, and the
+/// action's are what a person wrote. [`UNMATCHED`] is kept last. `renamed` is a way out's name before
+/// and after, where it was renamed, so the step's is renamed rather than written again.
+fn values_follow(tx: &WriteTx<'_>, action_id: i64, renamed: Option<(&str, &str)>) -> Result<()> {
+    let exits = read::automation_exits_of(tx.conn(), AutomationOwner::Action, action_id)?;
+    if let Some(unmatched) = exits.iter().find(|e| e.name == UNMATCHED) {
+        if exits.last().map(|e| e.id) != Some(unmatched.id) {
+            let sibs = read::automation_exit_siblings(tx.conn(), AutomationOwner::Action, action_id, Some(unmatched.id))?;
+            let after = AutomationExit {
+                order_key: place(&sibs, &Position::Bottom)?,
+                updated_at: Timestamp::now(),
+                ..unmatched.clone()
+            };
+            emit_update(tx, record::automation_exit(unmatched), record::automation_exit(&after))?;
+        }
+    }
+    let wanted: Vec<String> = read::automation_exits_of(tx.conn(), AutomationOwner::Action, action_id)?
+        .into_iter()
+        .map(|e| e.name)
+        .filter(|n| n != ERROR_EXIT)
+        .collect();
+    builtin_exits_follow(tx, action_id, &wanted, renamed)
+}
+
+/// [`UNMATCHED`] stays as Amenbo put it on an action of the built-in that splits by its input.
+fn unmatched_fixed(what: &str) -> Error {
+    Error::invalid(format!(
+        "'{UNMATCHED}' is where a value no way out is named as leaves by — Amenbo puts it on every action \
+         that splits by its input, so it cannot be {what}"
+    ))
 }
 
 /// A second way out under a name one on the same box already has — an edge names a way out by the box
@@ -4302,16 +4393,23 @@ fn exit_taken(name: &str) -> Error {
 /// **A way out keeps a name**: `None` is refused, since a way out with none is drawn blank on its line.
 pub fn exit_rename(tx: &WriteTx<'_>, id: i64, name: Option<&str>) -> Result<AutomationExit> {
     let before = live_exit(tx, id)?;
-    rewritable(tx, def_of_declarer(tx, before.owner_kind, before.owner_id)?)?;
+    rewritable_for(tx, def_of_declarer(tx, before.owner_kind, before.owner_id)?, Rewrite::Exits)?;
     if before.name == ERROR_EXIT {
         return Err(Error::invalid(
             "the error way out's name is fixed — every step and every action is read as carrying it",
         ));
     }
+    let splits = splits_by_value(tx, before.owner_kind, before.owner_id)?;
+    if splits && before.name == UNMATCHED {
+        return Err(unmatched_fixed("renamed"));
+    }
     let Some(name) = name else {
         return Err(Error::invalid("a way out keeps a name — give it the new one"));
     };
     let name = checked_exit_name(name)?;
+    if splits {
+        refuse_unmatched(&name)?;
+    }
     if let Some(holder) =
         read::automation_exit_by_name(tx.conn(), before.owner_kind, before.owner_id, Some(&name))?
     {
@@ -4323,19 +4421,29 @@ pub fn exit_rename(tx: &WriteTx<'_>, id: i64, name: Option<&str>) -> Result<Auto
     after.name = name;
     after.updated_at = Timestamp::now();
     emit_update(tx, record::automation_exit(&before), record::automation_exit(&after))?;
+    if splits {
+        values_follow(tx, before.owner_id, Some((before.name.as_str(), after.name.as_str())))?;
+    }
     Ok(after)
 }
 
 /// Reorder a way out within its owner's list.
 pub fn exit_move(tx: &WriteTx<'_>, id: i64, pos: Position) -> Result<AutomationExit> {
     let before = live_exit(tx, id)?;
-    rewritable(tx, def_of_declarer(tx, before.owner_kind, before.owner_id)?)?;
+    rewritable_for(tx, def_of_declarer(tx, before.owner_kind, before.owner_id)?, Rewrite::Exits)?;
+    let splits = splits_by_value(tx, before.owner_kind, before.owner_id)?;
+    if splits && before.name == UNMATCHED {
+        return Err(unmatched_fixed("moved"));
+    }
     let sibs =
         read::automation_exit_siblings(tx.conn(), before.owner_kind, before.owner_id, Some(id))?;
     let mut after = before.clone();
     after.order_key = place(&sibs, &pos)?;
     after.updated_at = Timestamp::now();
     emit_update(tx, record::automation_exit(&before), record::automation_exit(&after))?;
+    if splits {
+        values_follow(tx, before.owner_id, None)?;
+    }
     Ok(after)
 }
 
@@ -4344,13 +4452,21 @@ pub fn exit_move(tx: &WriteTx<'_>, id: i64, pos: Position) -> Result<AutomationE
 /// anyone wrote one.
 pub fn exit_delete(tx: &WriteTx<'_>, id: i64) -> Result<()> {
     let exit = live_exit(tx, id)?;
-    rewritable(tx, def_of_declarer(tx, exit.owner_kind, exit.owner_id)?)?;
+    rewritable_for(tx, def_of_declarer(tx, exit.owner_kind, exit.owner_id)?, Rewrite::Exits)?;
     if exit.name == ERROR_EXIT {
         return Err(Error::invalid(
             "the error way out cannot be deleted — every step and every action carries one",
         ));
     }
-    delete_exit_row(tx, INSIDE, id)
+    let splits = splits_by_value(tx, exit.owner_kind, exit.owner_id)?;
+    if splits && exit.name == UNMATCHED {
+        return Err(unmatched_fixed("deleted"));
+    }
+    delete_exit_row(tx, INSIDE, id)?;
+    if splits {
+        values_follow(tx, exit.owner_id, None)?;
+    }
+    Ok(())
 }
 
 /// Declare a port: what a step or an action takes in (`In`, on that step or action) or what a way out

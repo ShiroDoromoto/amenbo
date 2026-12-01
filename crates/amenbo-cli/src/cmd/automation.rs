@@ -762,7 +762,7 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
             write_draft(flags, "automation.place-version", "automation_placement", serde_json::to_value(&p).unwrap(), Some(vec!["version".to_string()]), line, Some(Draft::Automation(p.automation_id)));
         }
 
-        AutomationCmd::ActionAdd { project, global, name, note } => {
+        AutomationCmd::ActionAdd { project, global, name, note, builtin } => {
             // The device's library is reached by every project on this machine, so it is nobody's
             // project to put something in: `None` is what core reads as that shelf, and an AI bound to
             // a project is turned away from it there.
@@ -770,6 +770,13 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
                 true => None,
                 false => Some(project_or_bound(store, project)?),
             };
+            // A built-in made under a name of its own goes in the project's library (clap keeps
+            // `--global` away from it), and is born saved.
+            if let (Some(key), Some(pid)) = (builtin, pid) {
+                let a = store.automation_builtin_action_add(pid, &key, &name).map_err(CliError::from)?;
+                write_envelope(flags, "automation.action-add", "automation_action", serde_json::to_value(&a).unwrap(), None, false, format!("✓ Added action: {} ({}) — the built-in '{key}', saved as version 1", a.name, a.id));
+                return Ok(0);
+            }
             let note = body_arg(note)?;
             let a = store.automation_action_add(pid, &name, &note).map_err(CliError::from)?;
             write_envelope(flags, "automation.action-add", "automation_action", serde_json::to_value(&a).unwrap(), None, false, format!("✓ Added action: {} ({})", a.name, a.id));

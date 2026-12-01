@@ -415,13 +415,14 @@ pub enum Command {
         store: String,
     },
 
-    /// The entry point a **Viewer carrier** is launched through: it takes one turn of the send and exits
-    /// (`AMB-D-884`). Hidden because Amenbo launches it — never a hand.
+    /// The entry point a **Viewer carrier** is launched through: it takes a turn of the send, goes round
+    /// again while the feed moved under it, and exits (`AMB-D-884`). Hidden because Amenbo launches it —
+    /// never a hand.
     ///
     /// Nothing arrives with it: what a carrier is to carry is in the store. The store is an argument for
     /// the reason a notification sender's is — it carries the store the write that launched it wrote to.
-    /// A run that finds another carrier already taking the turn stops at once, which is what keeps a burst
-    /// of writes from becoming a burst of turns.
+    /// A write starts none while another carrier holds the turn, and a run that still finds the turn taken
+    /// stops at once, which is what keeps a burst of writes from becoming a burst of turns.
     #[command(hide = true)]
     ViewerCarrier {
         /// the base directory of the store to carry (app-data, or `AMENBO_HOME`)

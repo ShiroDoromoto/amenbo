@@ -339,8 +339,14 @@ impl Store {
     ///
     /// **A device with no Viewer set up starts nothing.** That is nearly every device, and the question is
     /// one secret read — far less than a process that would open the store only to find there is nowhere to
-    /// send. A run that finds the turn already taken stops on its own ([`crate::viewer::lock`]), which is
-    /// what keeps a burst of writes from becoming a burst of turns.
+    /// send.
+    ///
+    /// **A carrier already carrying means none is started** ([`crate::viewer::lock::is_taken`]). A burst
+    /// of commands set one process off per command, each only to find the turn taken and stop. The one
+    /// that holds the turn reads the version again once it lets go and goes round for what landed under it
+    /// ([`crate::viewer::send::carry_process`]), so a write that starts nothing here is still carried. A
+    /// hold that cannot be asked about starts one anyway: the carrier meets the same fault and writes it
+    /// into `logs/viewer-send.log`, where somebody chasing a phone that is behind will look.
     ///
     /// **It asks nothing about pacing, and it must not.** A turn is a copy-out and then a send, in that
     /// order, and only the second of the two is what a wait or a spent budget is about
@@ -362,6 +368,13 @@ impl Store {
             Err(e) => {
                 tracing::warn!(error = %e, "the Viewer is not carried: the device's settings would not be read");
                 return;
+            }
+        }
+        match crate::viewer::lock::is_taken(&self.paths) {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(e) => {
+                tracing::warn!(error = %e, "could not ask whether a Viewer carrier is running; starting one")
             }
         }
         let carrier = crate::viewer::send::SelfCarrier::new(carrier_argv, self.paths.base_dir.clone());
@@ -395,8 +408,9 @@ impl Store {
     /// **Standing down on a wait is safe here and would not be on the write's path**, which is the whole
     /// reason the two paths differ. What a carrier does first is copy the feed out, and that has to keep
     /// up with the feed whether the sending can go or not; but the feed only moves when somebody writes,
-    /// and every write sets a carrier off unguarded ([`Store::set_the_viewer_off`]). So a startup that
-    /// stands down stands down on a backlog nothing is adding to.
+    /// and every write either sets a carrier off or leaves it to the one carrying, which goes round again
+    /// for it ([`Store::set_the_viewer_off`]). So a startup that stands down stands down on a backlog
+    /// nothing is adding to.
     pub fn carry_what_was_left_behind(&self, carrier_argv: &[&str]) {
         if carrier_argv.is_empty() {
             return;

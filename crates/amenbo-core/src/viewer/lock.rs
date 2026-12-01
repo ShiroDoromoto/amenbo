@@ -11,6 +11,11 @@
 //! is stop — which is what "no, and do not queue" makes it do. Waiting would hold a process open for a turn
 //! that has already been taken.
 //!
+//! **And a write asks before it starts one** ([`is_taken`]). A process that only finds the turn taken and
+//! stops still costs a start, and a burst of commands was a burst of those. So the write looks at the hold
+//! first and starts nothing while a carrier has it; the carrier that has it goes round again for what
+//! landed under it ([`super::send::carry_process`]).
+//!
 //! **Setup is the one that waits** ([`wait_for_the_turn`]). It has a thing of its own to write — the build
 //! of the Worker it placed, or a memory thrown away for a server the carrier has not sent to — and a turn
 //! running under it writes back the row it read at its start, over whatever setup put there. Stopping would
@@ -85,6 +90,21 @@ pub fn at(path: &Path) -> Result<Option<TheTurn>> {
     }
 }
 
+/// Whether somebody has the turn — asked by taking it and letting go at once.
+///
+/// **Asking is taking**, for an instant: there is no way to read a hold without trying for it. So a carrier
+/// that tries for the turn in that instant is told it is taken and stops, and whoever asked must start one
+/// when the answer is "nobody" — which is what makes the stopped one's work somebody else's. Never ask
+/// while keeping the hold: a carrier started under it would stop at once.
+pub fn is_taken(paths: &Paths) -> Result<bool> {
+    is_taken_at(&paths.base_dir.join(FILE_NAME))
+}
+
+/// [`is_taken`], on a named file.
+pub fn is_taken_at(path: &Path) -> Result<bool> {
+    Ok(at(path)?.is_none())
+}
+
 /// Take the turn, waiting for whoever holds it to let go — for `up_to` at the most.
 ///
 /// What [`take_the_turn`] answers with `None` this answers with an `Err` once `up_to` has passed: the one
@@ -127,6 +147,22 @@ mod tests {
 
         drop(first);
         assert!(at(&path).unwrap().is_some(), "letting go hands the turn on");
+    }
+
+    /// Asking whether the turn is taken answers for whoever holds it, and keeps nothing: the moment the
+    /// asking is over, the turn is there to be taken.
+    #[test]
+    fn asking_whether_the_turn_is_taken_keeps_nothing() {
+        let dir = amenbo_scratch::scratch("viewer-lock-asked");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE_NAME);
+
+        assert!(!is_taken_at(&path).unwrap(), "nobody holds it yet");
+        let held = at(&path).unwrap().expect("asking let go of it");
+        assert!(is_taken_at(&path).unwrap(), "a carrier holding it is seen");
+        drop(held);
+        assert!(!is_taken_at(&path).unwrap());
+        assert!(at(&path).unwrap().is_some(), "and asking left it free");
     }
 
     /// The one who waits is handed the turn the moment its holder lets go, and not before.

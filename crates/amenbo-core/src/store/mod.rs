@@ -411,6 +411,11 @@ impl Store {
     /// and every write either sets a carrier off or leaves it to the one carrying, which goes round again
     /// for it ([`Store::set_the_viewer_off`]). So a startup that stands down stands down on a backlog
     /// nothing is adding to.
+    ///
+    /// **And it leaves a pause between the carriers it starts** ([`crate::viewer::pace::started_lately`]).
+    /// Nothing a read does changes what makes a queue stuck, so without the pause every command typed while
+    /// the turn is free starts one more. The write path is not held to it, for the same reason it asks
+    /// nothing about pacing.
     pub fn carry_what_was_left_behind(&self, carrier_argv: &[&str]) {
         if carrier_argv.is_empty() {
             return;
@@ -439,8 +444,17 @@ impl Store {
                 return;
             }
         };
-        if !crate::viewer::pace::stuck(waiting, carrying, &left, chrono::Utc::now()) {
+        let now = chrono::Utc::now();
+        if !crate::viewer::pace::stuck(waiting, carrying, &left, now) {
             return;
+        }
+        // Stuck stays stuck from one command to the next, so a command a second would start a carrier a
+        // second. The mark is written before the start, so a command right behind this one finds it.
+        if crate::viewer::pace::started_lately(crate::viewer::pace::last_startup_carrier(&self.paths), now) {
+            return;
+        }
+        if let Err(e) = crate::viewer::pace::mark_startup_carrier(&self.paths, now) {
+            tracing::warn!(error = %e, "could not write down when a startup set the Viewer carrier off; starting one");
         }
         self.set_the_viewer_off(carrier_argv);
     }

@@ -114,7 +114,8 @@ pub fn quiet(left: &Carried, now: DateTime<Utc>) -> Option<Duration> {
 ///
 /// **The turn is not among them**, because the start itself asks it, after this
 /// ([`crate::Store::set_the_viewer_off`]): a startup and a write alike start nothing while a carrier holds
-/// the turn.
+/// the turn. **Nor is how lately a startup set one off**, which is asked after this too
+/// ([`started_lately`]).
 ///
 /// **And this is a startup's question alone.** A write must set a carrier off whatever the answer here
 /// would be: a turn copies the feed out before it sends any of it, and the copying has to keep up with
@@ -123,6 +124,55 @@ pub fn quiet(left: &Carried, now: DateTime<Utc>) -> Option<Duration> {
 /// is another question, and that one it does ask.
 pub fn stuck(waiting: i64, carrying: bool, left: &Carried, now: DateTime<Utc>) -> bool {
     waiting > 0 && carrying && quiet(left, now).is_none() && !out_of_budget(left, now)
+}
+
+/// How long a startup leaves between one carrier it sets off and the next
+/// ([`crate::Store::carry_what_was_left_behind`]).
+///
+/// **A queue [`stuck`] answers for stays stuck from one command to the next.** Nothing a read does changes
+/// it, so a terminal typing a command a second, or a script looping over reads, set a carrier off on every
+/// one of them whenever the turn happened to be free — one process a second, each opening the store to
+/// carry the same rows. A carrier started a minute ago has either carried them or met what stops it, and
+/// starting another inside that minute only meets the same thing.
+///
+/// **A write is not held to this** ([`crate::Store::set_the_viewer_off`]): its carrier has the copying to
+/// do, and that has to keep up with the feed.
+pub const BETWEEN_STARTUP_CARRIERS: Duration = Duration::from_secs(60);
+
+/// Where a startup writes down when it last set a carrier off, `<base>/viewer-startup-carrier.at`.
+///
+/// **It is a file of its own and not the lock** ([`super::lock`]): nothing is ever written into that one.
+/// And it is not a field of [`Carried`], so that a read-only command still writes nothing into the store.
+const STARTED_FILE: &str = "viewer-startup-carrier.at";
+
+/// Whether a startup set a carrier off too lately to set another off now.
+///
+/// A mark in the future is not obeyed: a clock put back would otherwise hold every startup until the clock
+/// caught up with it.
+pub fn started_lately(last: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
+    last.and_then(|at| (now - at).to_std().ok()).is_some_and(|since| since < BETWEEN_STARTUP_CARRIERS)
+}
+
+/// When a startup last set a carrier off, or `None` when none has or the mark cannot be read — which reads
+/// as long enough ago, so a mark gone wrong costs a start and never holds one back.
+pub fn last_startup_carrier(paths: &crate::config::Paths) -> Option<DateTime<Utc>> {
+    last_startup_carrier_at(&paths.base_dir.join(STARTED_FILE))
+}
+
+/// [`last_startup_carrier`], on a named file.
+pub fn last_startup_carrier_at(path: &std::path::Path) -> Option<DateTime<Utc>> {
+    let text = std::fs::read_to_string(path).ok()?;
+    crate::time::Timestamp::parse_rfc3339(text.trim()).map(|at| at.0)
+}
+
+/// Write down that a startup is setting a carrier off now.
+pub fn mark_startup_carrier(paths: &crate::config::Paths, now: DateTime<Utc>) -> std::io::Result<()> {
+    mark_startup_carrier_at(&paths.base_dir.join(STARTED_FILE), now)
+}
+
+/// [`mark_startup_carrier`], on a named file.
+pub fn mark_startup_carrier_at(path: &std::path::Path, now: DateTime<Utc>) -> std::io::Result<()> {
+    std::fs::write(path, crate::time::Timestamp(now).to_rfc3339_z())
 }
 
 /// Write down that the carrier is not to send for a while.
@@ -261,6 +311,42 @@ mod tests {
         let spent_up = spent(ROWS_WE_MAY_SPEND_A_DAY, "2026-09-14");
         assert!(!stuck(3, true, &spent_up, now), "today's allowance is gone");
         assert!(stuck(3, true, &spent_up, at("2026-09-15T00:00:01Z")), "and midnight UTC lifts it");
+    }
+
+    /// A startup that set a carrier off a moment ago sets none off now, and one does again once the pause
+    /// is over. No mark at all is long enough ago.
+    #[test]
+    fn a_startup_leaves_a_pause_between_the_carriers_it_sets_off() {
+        let now = at("2026-09-14T10:00:00Z");
+        let a_pause_ago = now - chrono::Duration::from_std(BETWEEN_STARTUP_CARRIERS).unwrap();
+        assert!(!started_lately(None, now), "no startup has set one off yet");
+        assert!(started_lately(Some(at("2026-09-14T09:59:59Z")), now));
+        assert!(started_lately(Some(now), now));
+        assert!(!started_lately(Some(a_pause_ago), now));
+    }
+
+    /// A mark ahead of the clock holds nothing back, or a clock put back would hold every startup.
+    #[test]
+    fn a_mark_ahead_of_the_clock_holds_nothing_back() {
+        assert!(!started_lately(Some(at("2026-09-14T11:00:00Z")), at("2026-09-14T10:00:00Z")));
+    }
+
+    /// What a startup writes down reads back as the moment it wrote, and a mark that is missing or cannot
+    /// be read reads as none.
+    #[test]
+    fn the_startup_mark_reads_back_what_was_written() {
+        let dir = amenbo_scratch::scratch("viewer-startup-carrier-mark");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(STARTED_FILE);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(last_startup_carrier_at(&path), None, "no mark yet");
+
+        let now = at("2026-09-14T10:00:00Z");
+        mark_startup_carrier_at(&path, now).unwrap();
+        assert_eq!(last_startup_carrier_at(&path), Some(now));
+
+        std::fs::write(&path, "not a time").unwrap();
+        assert_eq!(last_startup_carrier_at(&path), None, "a mark gone wrong is no mark");
     }
 
     /// The line is under the whole allowance. What is left over is the rest of the person's own account,

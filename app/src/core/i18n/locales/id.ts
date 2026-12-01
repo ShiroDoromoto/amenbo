@@ -1520,7 +1520,7 @@ export const id: Translation = {
     "auto.bi.fetch.halt5": "File tidak bisa dibuka",
     "auto.bi.fetch.halt6": "Perintah tidak bisa dimulai, tidak selesai dalam 60 detik, atau keluar dengan status bukan nol",
     "auto.bi.fetch.halt7": "Yang kembali lebih dari 1024 KiB, atau bukan teks UTF-8",
-    "auto.bi.splitByDim.name": "Pisahkan menurut kategori",
+    "auto.bi.splitByDim.name": "Bercabang menurut kategori",
     "auto.bi.splitByDim.does": "Memisahkan tugas saat ini menurut nilainya pada sumbu yang dipilih. Setiap nilai punya jalan keluar, dan tugas tanpa nilai keluar lewat “Tanpa kategori”",
     "auto.bi.splitByDim.unsorted": "Tanpa kategori",
     "auto.bi.splitByDim.step1": "Membaca nilai yang dimiliki tugas yang sedang ditangani run pada sumbu yang dipilih",

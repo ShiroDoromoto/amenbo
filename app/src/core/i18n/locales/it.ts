@@ -1531,7 +1531,7 @@ export const it: Translation = {
     "auto.bi.fetch.halt5": "Il file non si può aprire",
     "auto.bi.fetch.halt6": "Il comando non si può avviare, non finisce entro 60 secondi, o termina con uno stato diverso da zero",
     "auto.bi.fetch.halt7": "Ciò che è tornato supera 1024 KiB, o non è testo UTF-8",
-    "auto.bi.splitByDim.name": "Suddividi per categoria",
+    "auto.bi.splitByDim.name": "Dirama in base alla categoria",
     "auto.bi.splitByDim.does": "Suddivide l’attività corrente in base al suo valore sull’asse scelto. Ogni valore ha un’uscita, e un’attività senza valore esce da «Senza categoria»",
     "auto.bi.splitByDim.unsorted": "Senza categoria",
     "auto.bi.splitByDim.step1": "Legge il valore che l’attività su cui è l’esecuzione ha sull’asse scelto",

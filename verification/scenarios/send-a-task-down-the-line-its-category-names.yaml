@@ -42,7 +42,7 @@ steps_cli:
     op: edge-read
     with:
       target: auto
-      from: 分類で分ける
+      from: 分類で分岐する
       exit: エンジニア
       to: タスクを閉じる
 

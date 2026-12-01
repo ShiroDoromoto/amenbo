@@ -1532,7 +1532,7 @@ export const ptBR: Translation = {
     "auto.bi.fetch.halt5": "Não foi possível abrir o arquivo",
     "auto.bi.fetch.halt6": "O comando não pôde ser iniciado, não terminou em 60 segundos ou terminou com status diferente de zero",
     "auto.bi.fetch.halt7": "O que voltou passa de 1024 KiB ou não é texto UTF-8",
-    "auto.bi.splitByDim.name": "Dividir por categoria",
+    "auto.bi.splitByDim.name": "Ramificar pela categoria",
     "auto.bi.splitByDim.does": "Divide a tarefa atual pelo valor dela no eixo escolhido. Cada valor tem uma saída, e uma tarefa sem valor sai por “Sem categoria”",
     "auto.bi.splitByDim.unsorted": "Sem categoria",
     "auto.bi.splitByDim.step1": "Lê o valor que a tarefa em que a execução está tem no eixo escolhido",

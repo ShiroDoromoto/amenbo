@@ -1525,7 +1525,7 @@ export const ja: Translation = {
     "auto.bi.fetch.halt5": "ファイルを開けない",
     "auto.bi.fetch.halt6": "コマンドを始められない。または、60秒たっても終わらないか、0 以外で終わった",
     "auto.bi.fetch.halt7": "返ってきたものが 1024 KiB を超えたか、UTF-8 のテキストではない",
-    "auto.bi.splitByDim.name": "分類で分ける",
+    "auto.bi.splitByDim.name": "分類で分岐する",
     "auto.bi.splitByDim.does": "いま扱っているタスクを、選んだ軸の値で分ける。値ごとに出口があり、値が付いていないタスクは「分類なし」から出る",
     "auto.bi.splitByDim.unsorted": "分類なし",
     "auto.bi.splitByDim.step1": "いま扱っているタスクの、選んだ軸の値を読む",

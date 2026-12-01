@@ -1519,7 +1519,7 @@ export const tr: Translation = {
     "auto.bi.fetch.halt5": "Dosya açılamıyor",
     "auto.bi.fetch.halt6": "Komut başlatılamıyor, 60 saniye içinde bitmiyor ya da sıfır olmayan bir durumla çıkıyor",
     "auto.bi.fetch.halt7": "Dönen şey 1024 KiB’yi aşıyor ya da UTF-8 metin değil",
-    "auto.bi.splitByDim.name": "Kategoriye göre ayır",
+    "auto.bi.splitByDim.name": "Kategoriye göre dallan",
     "auto.bi.splitByDim.does": "Eldeki görevi seçilen eksendeki değerine göre ayırır. Her değerin bir çıkışı vardır; değeri olmayan görev “Kategorisiz” çıkışından çıkar",
     "auto.bi.splitByDim.unsorted": "Kategorisiz",
     "auto.bi.splitByDim.step1": "Çalıştırmanın üzerinde olduğu görevin seçilen eksendeki değerini okur",

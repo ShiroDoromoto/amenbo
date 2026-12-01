@@ -1536,7 +1536,7 @@ export const pl: Translation = {
     "auto.bi.fetch.halt5": "Nie da się otworzyć pliku",
     "auto.bi.fetch.halt6": "Polecenia nie da się uruchomić, nie kończy się w ciągu 60 sekund albo kończy się niezerowym statusem",
     "auto.bi.fetch.halt7": "To, co wróciło, przekracza 1024 KiB albo nie jest tekstem UTF-8",
-    "auto.bi.splitByDim.name": "Podziel według kategorii",
+    "auto.bi.splitByDim.name": "Rozgałęź według kategorii",
     "auto.bi.splitByDim.does": "Dzieli bieżące zadanie według jego wartości na wybranej osi. Każda wartość ma swoje wyjście, a zadanie bez wartości wychodzi przez „Bez kategorii”",
     "auto.bi.splitByDim.unsorted": "Bez kategorii",
     "auto.bi.splitByDim.step1": "Odczytuje wartość, jaką zadanie, którym zajmuje się przebieg, ma na wybranej osi",

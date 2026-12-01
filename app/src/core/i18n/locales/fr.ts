@@ -1531,7 +1531,7 @@ export const fr: Translation = {
     "auto.bi.fetch.halt5": "Le fichier ne peut pas être ouvert",
     "auto.bi.fetch.halt6": "La commande ne peut pas démarrer, ne se termine pas en 60 secondes, ou se termine avec un statut non nul",
     "auto.bi.fetch.halt7": "Ce qui est revenu dépasse 1024 KiB, ou n’est pas du texte UTF-8",
-    "auto.bi.splitByDim.name": "Répartir par catégorie",
+    "auto.bi.splitByDim.name": "Brancher selon la catégorie",
     "auto.bi.splitByDim.does": "Répartit la tâche en cours selon sa valeur sur l’axe choisi. Chaque valeur a une sortie, et une tâche sans valeur sort par « Sans catégorie »",
     "auto.bi.splitByDim.unsorted": "Sans catégorie",
     "auto.bi.splitByDim.step1": "Lit la valeur qu’a, sur l’axe choisi, la tâche dont s’occupe l’exécution",

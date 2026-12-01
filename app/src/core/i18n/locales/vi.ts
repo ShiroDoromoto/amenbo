@@ -1520,7 +1520,7 @@ export const vi: Translation = {
     "auto.bi.fetch.halt5": "Không mở được tệp",
     "auto.bi.fetch.halt6": "Không khởi động được lệnh, hoặc lệnh không kết thúc trong 60 giây, hoặc kết thúc với mã khác 0",
     "auto.bi.fetch.halt7": "Thứ trả về vượt quá 1024 KiB, hoặc không phải văn bản UTF-8",
-    "auto.bi.splitByDim.name": "Chia theo phân loại",
+    "auto.bi.splitByDim.name": "Rẽ nhánh theo phân loại",
     "auto.bi.splitByDim.does": "Chia nhiệm vụ đang xử lý theo giá trị của nó trên trục đã chọn. Mỗi giá trị có một lối ra, và nhiệm vụ không có giá trị sẽ ra qua “Chưa phân loại”",
     "auto.bi.splitByDim.unsorted": "Chưa phân loại",
     "auto.bi.splitByDim.step1": "Đọc giá trị của việc đang xử lý trên trục đã chọn",

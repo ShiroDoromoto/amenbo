@@ -1520,7 +1520,7 @@ export const th: Translation = {
     "auto.bi.fetch.halt5": "เปิดไฟล์ไม่ได้",
     "auto.bi.fetch.halt6": "เริ่มคำสั่งไม่ได้ หรือไม่จบภายใน 60 วินาที หรือจบด้วยสถานะที่ไม่ใช่ 0",
     "auto.bi.fetch.halt7": "สิ่งที่กลับมาเกิน 1024 KiB หรือไม่ใช่ข้อความ UTF-8",
-    "auto.bi.splitByDim.name": "แยกตามหมวดหมู่",
+    "auto.bi.splitByDim.name": "แยกทางตามหมวดหมู่",
     "auto.bi.splitByDim.does": "แยกงานที่กำลังทำตามค่าของงานบนแกนที่เลือก แต่ละค่ามีทางออกของตัวเอง และงานที่ไม่มีค่าจะออกทาง “ไม่มีหมวดหมู่”",
     "auto.bi.splitByDim.unsorted": "ไม่มีหมวดหมู่",
     "auto.bi.splitByDim.step1": "อ่านค่าของงานที่กำลังทำบนแกนที่เลือก",

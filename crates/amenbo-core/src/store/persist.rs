@@ -2561,8 +2561,10 @@ impl Store {
         })
     }
 
-    /// Declare a port — an input on a step or an action, an output on a way out (one operation = one
-    /// transaction).
+    /// Declare a port — an input on a step or an action, an output on a way out — and, with `room_path`,
+    /// where its file goes in a clean room (one operation = one transaction: a path refused leaves no
+    /// port behind).
+    #[allow(clippy::too_many_arguments)]
     pub fn automation_port_add(
         &mut self,
         owner_kind: crate::model::AutomationPortOwner,
@@ -2571,13 +2573,20 @@ impl Store {
         name: &str,
         kind: crate::model::AutomationPortKind,
         required: bool,
+        room_path: Option<&str>,
     ) -> Result<crate::model::AutomationPort> {
         let target = match owner_kind.declarer() {
             Some(declarer) => declarer_target(declarer, owner_id),
             None => WriteTarget::AutomationPart(AutomationPart::Exit, owner_id),
         };
         self.write_one(&[target], |tx| {
-            crate::ops::automation::port_add(tx, owner_kind, owner_id, direction, name, kind, required)
+            let port = crate::ops::automation::port_add(tx, owner_kind, owner_id, direction, name, kind, required)?;
+            match room_path {
+                Some(path) => {
+                    crate::ops::automation::port_update(tx, port.id, None, None, None, None, None, Some(Some(path)))
+                }
+                None => Ok(port),
+            }
         })
     }
 
@@ -2618,16 +2627,22 @@ impl Store {
         })
     }
 
-    /// Hand a step a file to read, at the bottom of its list (one operation = one transaction).
+    /// Hand a step a file to read, at the bottom of its list, and, with `room_path`, where it goes in a
+    /// clean room (one operation = one transaction: a path refused leaves no file behind).
     pub fn automation_step_file_add(
         &mut self,
         step_id: i64,
         name: &str,
         path: &str,
         optional: bool,
+        room_path: Option<&str>,
     ) -> Result<crate::model::AutomationStepFile> {
         self.write_one(&[WriteTarget::AutomationPart(AutomationPart::Step, step_id)], |tx| {
-            crate::ops::automation::step_file_add(tx, step_id, name, path, optional)
+            let file = crate::ops::automation::step_file_add(tx, step_id, name, path, optional)?;
+            match room_path {
+                Some(room) => crate::ops::automation::step_file_update(tx, file.id, None, None, None, Some(Some(room))),
+                None => Ok(file),
+            }
         })
     }
 

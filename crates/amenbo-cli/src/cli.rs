@@ -2265,10 +2265,14 @@ pub enum AutomationCmd {
         /// refuse to run the step without it
         #[arg(long)]
         required: bool,
+        /// where its file goes inside the clean room, relative to the room's folder, as `src/score.abc`
+        /// (an input carrying a value or a file, or a file output, of a step run in a clean room)
+        #[arg(long, value_name = "PATH")]
+        room_path: Option<String>,
     },
-    /// Change a port's name, what it carries, whether it is required, or where a file output's file is
-    /// put back and the extension it is named with (only the given fields change). Renaming parts every
-    /// wire that named the old name
+    /// Change a port's name, what it carries, whether it is required, where a file output's file is
+    /// put back and the extension it is named with, or where its file goes inside the clean room (only
+    /// the given fields change). Renaming parts every wire that named the old name
     PortUpdate {
         /// port id
         id: i64,
@@ -2292,6 +2296,13 @@ pub enum AutomationCmd {
         /// stop naming the file with an extension of its own
         #[arg(long)]
         clear_ext: bool,
+        /// where its file goes inside the clean room, relative to the room's folder, as `src/score.abc`
+        /// (an input carrying a value or a file, or a file output, of a step run in a clean room)
+        #[arg(long, value_name = "PATH", conflicts_with = "clear_room_path")]
+        room_path: Option<String>,
+        /// take off where its file goes inside the clean room
+        #[arg(long)]
+        clear_room_path: bool,
     },
     /// Delete a port and the wires inside its action keyed to it — confirms unless -y. An automation's
     /// wires on it stay
@@ -2313,9 +2324,13 @@ pub enum AutomationCmd {
         /// let the step go on without it where it is not there
         #[arg(long)]
         optional: bool,
+        /// where it goes inside the clean room, relative to the room's folder, as `docs/spec.md` (a step
+        /// run in a clean room only)
+        #[arg(long, value_name = "PATH")]
+        room_path: Option<String>,
     },
-    /// Change a file a step reads: its name, where it is, or whether it is optional (only the given
-    /// fields change)
+    /// Change a file a step reads: its name, where it is, whether it is optional, or where it goes
+    /// inside the clean room (only the given fields change)
     StepFileUpdate {
         /// file to read id
         id: i64,
@@ -2327,6 +2342,13 @@ pub enum AutomationCmd {
         /// whether the step goes on without it where it is not there (`--optional true|false`)
         #[arg(long)]
         optional: Option<bool>,
+        /// where it goes inside the clean room, relative to the room's folder, as `docs/spec.md` (a step
+        /// run in a clean room only)
+        #[arg(long, value_name = "PATH", conflicts_with = "clear_room_path")]
+        room_path: Option<String>,
+        /// take off where it goes inside the clean room
+        #[arg(long)]
+        clear_room_path: bool,
     },
     /// Stop handing a step a file to read — confirms unless -y
     StepFileRm {

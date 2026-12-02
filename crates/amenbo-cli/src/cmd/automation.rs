@@ -1010,7 +1010,7 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
             store.automation_exit_delete(id).map_err(CliError::from)?;
             write_draft(flags, "automation.exit-rm", "automation_exit", json!({ "id": id, "deleted": true }), None, format!("✓ Deleted way out: {id}"), draft);
         }
-        AutomationCmd::PortAdd { step, action, exit, name, kind, required } => {
+        AutomationCmd::PortAdd { step, action, exit, name, kind, required, room_path } => {
             let kind = parse_port_kind(&kind)?;
             // The direction falls out of the owner and is never asked for: an input belongs to the step
             // or the action that reads it, an output to the way out that produced it, and neither is
@@ -1029,11 +1029,11 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
                 }
             };
             let p = store
-                .automation_port_add(owner_kind, owner_id, direction, &name, kind, required)
+                .automation_port_add(owner_kind, owner_id, direction, &name, kind, required, room_path.as_deref())
                 .map_err(CliError::from)?;
             write_draft(flags, "automation.port-add", "automation_port", serde_json::to_value(&p).unwrap(), None, format!("✓ Added {} port: {} ({})", direction.as_str(), p.name, p.id), Draft::of_port_owner(store, p.owner_kind, p.owner_id));
         }
-        AutomationCmd::PortUpdate { id, name, kind, required, place_at, clear_place_at, ext, clear_ext } => {
+        AutomationCmd::PortUpdate { id, name, kind, required, place_at, clear_place_at, ext, clear_ext, room_path, clear_room_path } => {
             let kind = kind.as_deref().map(parse_port_kind).transpose()?;
             let place_at = match clear_place_at {
                 true => Some(None),
@@ -1043,8 +1043,12 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
                 true => Some(None),
                 false => ext.as_deref().map(Some),
             };
+            let room_path = match clear_room_path {
+                true => Some(None),
+                false => room_path.as_deref().map(Some),
+            };
             let p = store
-                .automation_port_update(id, name.as_deref(), kind, required, place_at, ext, None)
+                .automation_port_update(id, name.as_deref(), kind, required, place_at, ext, room_path)
                 .map_err(CliError::from)?;
             write_draft(flags, "automation.port-update", "automation_port", serde_json::to_value(&p).unwrap(), None, format!("✓ Updated port: {} ({})", p.name, p.id), Draft::of_port_owner(store, p.owner_kind, p.owner_id));
         }
@@ -1056,13 +1060,19 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
             store.automation_port_delete(id).map_err(CliError::from)?;
             write_draft(flags, "automation.port-rm", "automation_port", json!({ "id": id, "deleted": true }), None, format!("✓ Deleted port: {id}"), draft);
         }
-        AutomationCmd::StepFileAdd { step, name, path, optional } => {
-            let f = store.automation_step_file_add(step, &name, &path, optional).map_err(CliError::from)?;
+        AutomationCmd::StepFileAdd { step, name, path, optional, room_path } => {
+            let f = store
+                .automation_step_file_add(step, &name, &path, optional, room_path.as_deref())
+                .map_err(CliError::from)?;
             write_draft(flags, "automation.step-file-add", "automation_step_file", serde_json::to_value(&f).unwrap(), None, format!("✓ Added file to read: {} ({})", f.name, f.id), Draft::of_step(store, f.step_id));
         }
-        AutomationCmd::StepFileUpdate { id, name, path, optional } => {
+        AutomationCmd::StepFileUpdate { id, name, path, optional, room_path, clear_room_path } => {
+            let room_path = match clear_room_path {
+                true => Some(None),
+                false => room_path.as_deref().map(Some),
+            };
             let f = store
-                .automation_step_file_update(id, name.as_deref(), path.as_deref(), optional, None)
+                .automation_step_file_update(id, name.as_deref(), path.as_deref(), optional, room_path)
                 .map_err(CliError::from)?;
             write_draft(flags, "automation.step-file-update", "automation_step_file", serde_json::to_value(&f).unwrap(), None, format!("✓ Updated file to read: {} ({})", f.name, f.id), Draft::of_step(store, f.step_id));
         }
@@ -2486,22 +2496,25 @@ fn write_body(flags: &Flags, what: &str, body: &str) {
     }
 }
 
-/// One port on one line: the name it is handed under, what it carries, whether it may be missing, and
-/// the id `port-update` and `port-rm` take. An output Amenbo fills on an error way out says so, and what
-/// it fills — no `port-update` or `port-rm` takes it.
+/// One port on one line: the name it is handed under, what it carries, whether it may be missing, where
+/// its file goes inside the clean room, and the id `port-update` and `port-rm` take. An output Amenbo
+/// fills on an error way out says so, and what it fills — no `port-update` or `port-rm` takes it.
 fn one_port(port: &amenbo_core::model::AutomationPort) -> String {
     let required = if port.required { "required" } else { "optional" };
     let place_at = port.place_at.as_deref().map(|p| format!("  → {p}")).unwrap_or_default();
     let ext = port.ext.as_deref().map(|e| format!("  {e}")).unwrap_or_default();
+    let room = port.room_path.as_deref().map(|r| format!("  in the room: {r}")).unwrap_or_default();
     let fills = port.fills.map(|f| format!("  filled by Amenbo ({})", f.as_str())).unwrap_or_default();
-    format!("{}  {}  {required}{place_at}{ext}{fills}  [{}]", port.name, port.kind.as_str(), port.id)
+    format!("{}  {}  {required}{place_at}{ext}{room}{fills}  [{}]", port.name, port.kind.as_str(), port.id)
 }
 
 /// A file a step is handed to read on one line: what the prompt reads it by, where it is, whether the
-/// step goes on without it, and the id `step-file-update` and `step-file-rm` take.
+/// step goes on without it, where it goes inside the clean room, and the id `step-file-update` and
+/// `step-file-rm` take.
 fn one_step_file(file: &amenbo_core::model::AutomationStepFile) -> String {
     let required = if file.optional { "optional" } else { "required" };
-    format!("{}  {}  {required}  [{}]", file.name, file.path, file.id)
+    let room = file.room_path.as_deref().map(|r| format!("  in the room: {r}")).unwrap_or_default();
+    format!("{}  {}  {required}{room}  [{}]", file.name, file.path, file.id)
 }
 
 /// An MCP server a clean room step is handed on one line: what its tools are named under, the program

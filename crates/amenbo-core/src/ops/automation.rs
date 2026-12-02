@@ -950,7 +950,7 @@ pub fn action_save(tx: &WriteTx<'_>, action_id: i64) -> Result<AutomationActionV
         return Err(automation_run::not_ready_to_save_action(&action.name, &unmet));
     }
     let latest = read::automation_action_version_latest(tx.conn(), action_id)?;
-    room_paths_checked(tx.conn(), action_id, latest.is_none())?;
+    room_paths_checked(tx.conn(), action_id)?;
     let unchanged = match latest {
         Some(latest) if ActionDef::live(tx.conn(), action_id)?.is(&latest)? => Some(latest),
         _ => None,
@@ -4998,25 +4998,22 @@ fn room_paths_overlap(a: &str, b: &str) -> bool {
 /// **Every clean-room step of an action says where each of its files goes, and no two of them overlap**
 /// (`AMB-D-1240`) — asked by [`action_save`], since a port or a file is written one row at a time.
 ///
-/// `required` says whether a file with no path is refused. A store written before the path existed holds
-/// none on any row, and is given them later; until then only an action nobody has saved yet is asked
-/// for them, so an action saved before is saved again as it was.
-fn room_paths_checked(conn: &Connection, action_id: i64, required: bool) -> Result<()> {
+/// A file with no path is refused on every save: a store written before the path existed is given one on
+/// every row by v163.
+fn room_paths_checked(conn: &Connection, action_id: i64) -> Result<()> {
     for step in read::automation_action_steps_of(conn, action_id)? {
         if !step.clean_room {
             continue;
         }
         let paths = room_paths_of_step(conn, step.id)?;
-        if required {
-            let missing: Vec<&str> = paths.iter().filter(|p| p.path.is_none()).map(|p| p.said.as_str()).collect();
-            if !missing.is_empty() {
-                return Err(Error::invalid(format!(
-                    "step '{}' is run in a clean room, and does not say where {} goes inside the room — give \
-                     each a path inside the clean room",
-                    step.name,
-                    missing.join(", ")
-                )));
-            }
+        let missing: Vec<&str> = paths.iter().filter(|p| p.path.is_none()).map(|p| p.said.as_str()).collect();
+        if !missing.is_empty() {
+            return Err(Error::invalid(format!(
+                "step '{}' is run in a clean room, and does not say where {} goes inside the room — give each \
+                 a path inside the clean room",
+                step.name,
+                missing.join(", ")
+            )));
         }
         let said: Vec<(&str, &str)> =
             paths.iter().filter_map(|p| Some((p.said.as_str(), p.path.as_deref()?))).collect();
@@ -9702,12 +9699,11 @@ mod tests {
         }
     }
 
-    /// **An action nobody has saved is saved only where each file of its clean-room steps says where it
-    /// goes inside the room** (`AMB-D-1240`). An action saved before is saved again with a file that says
-    /// none: a store written before the path existed holds none on any row. Where a path goes is part of
-    /// the version, and comes back with the draft thrown away.
+    /// **An action is saved only where each file of its clean-room steps says where it goes inside the
+    /// room** (`AMB-D-1240`), its first save and every one after. Where a path goes is part of the
+    /// version, and comes back with the draft thrown away.
     #[test]
-    fn an_action_is_saved_first_only_where_its_clean_room_files_say_where_they_go() {
+    fn an_action_is_saved_only_where_its_clean_room_files_say_where_they_go() {
         with_tx(|tx| {
             let action = action_add(tx, None, "確かめる", "").expect("add action");
             let step = fill(tx, action.id);
@@ -9743,7 +9739,11 @@ mod tests {
             assert_eq!(live_port(tx, score.id).unwrap().room_path.as_deref(), Some("score.abc"));
 
             port_update(tx, score.id, None, None, None, None, None, Some(None)).expect("take it off");
-            action_save(tx, action.id).expect("an action saved before is saved again");
+            let refused = action_save(tx, action.id);
+            assert!(
+                matches!(&refused, Err(Error::Invalid(m)) if m.to_string().contains("楽譜")),
+                "an action saved before is asked too: {refused:?}"
+            );
         });
     }
 

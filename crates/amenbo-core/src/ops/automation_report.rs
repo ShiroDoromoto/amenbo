@@ -1122,8 +1122,9 @@ pub enum AgentEnded {
 /// way-out file that names no way out the step offers. Every output is checked before any file is put back.
 ///
 /// **The report is the agent's last message** (the `result` of its last `result` line), or, where it
-/// left none, a sentence naming the way out. The report and the end of what it printed are kept with the
-/// random names of the room turned back into the names the step declared them under (`AMB-D-1229`).
+/// left none, a sentence naming the way out. The report, the end of what it printed and each value
+/// output are kept with the random names of the room turned back into the names the step declared them
+/// under (`AMB-D-1229`); a file output keeps what the agent wrote in it.
 ///
 /// `kept` is what each of [`RoomLeft::outs`] held, in the same order, already in the blob store — put
 /// there before the transaction, as an attachment's bytes always are ([`crate::ops::attachment`]).
@@ -1152,6 +1153,13 @@ pub fn room_left(
     let handed = decided.and_then(|taken| {
         let outs = room_outs(taken, left, kept).map_err(|why| Failure::new(FailureKind::BadOutput, why))?;
         put_back(taken, left).map_err(|why| Failure::new(FailureKind::BadOutput, why))?;
+        let outs = outs
+            .into_iter()
+            .map(|(port, what)| match what {
+                Listed::Value(value) => (port, Listed::Value(named_back(&value))),
+                other => (port, other),
+            })
+            .collect::<Vec<_>>();
         Ok((taken, outs))
     });
     let (exit_id, report) = match handed {

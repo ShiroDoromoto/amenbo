@@ -3984,6 +3984,51 @@ mod tests {
         });
     }
 
+    /// **A value output names each file by the name the step declared it under**, the room's path before
+    /// it or not, as the report does; a file output keeps what the agent wrote in it, attached and put
+    /// back as it is.
+    #[test]
+    fn a_clean_room_step_turns_the_random_names_back_in_its_value_outputs_only() {
+        with_tx(|tx| {
+            let (opening, dir) = in_its_room_with_outputs(tx, "value-names");
+            let room = opening.run_step.room.clone();
+            let down = read::automation_run_step(tx.conn(), opening.run_step.id).expect("read").expect("row");
+            let note = down.placed_files().into_iter().find(|f| f.name == "note").expect("the input");
+            let n = &note.placed_as;
+            let value = format!("Read {n}, saved {room}/s1a2b3.md and s1a2b3.md, and 完了 to x9y8z7.txt.");
+            let file = format!("Read {n} and saved s1a2b3.md.");
+            let (came, kept) = the_agent_wrote(
+                &opening,
+                &dir,
+                &[("summary", "s1a2b3.md", Some(file.as_str())), ("score", "v4c5d6.txt", Some(value.as_str()))],
+                "",
+            );
+
+            crate::ops::automation_report::room_left(tx, opening.run_step.id, &came, &kept).expect("recorded");
+
+            let ended = read::automation_run_step(tx.conn(), opening.run_step.id).expect("read").expect("row");
+            assert_eq!(ended.exit_id, crate::ops::test_support::way_out(tx, ended.id, crate::model::DONE_EXIT));
+            let values = read::automation_run_values_of(tx.conn(), ended.id).expect("values");
+            let out = |name: &str| {
+                let exits: Vec<RunDefExit> = serde_json::from_str(&opening.run_def.exits).expect("exits");
+                let id = exits.iter().flat_map(|e| &e.outs).find(|p| p.name == name).expect("port").id;
+                values.iter().find(|v| v.direction == AutomationPortDirection::Out && v.port_id == id).cloned()
+            };
+            assert_eq!(
+                out("score").and_then(|v| v.value).as_deref(),
+                Some("Read note, saved summary and summary, and 完了 to the way-out file.")
+            );
+            let id = out("summary").and_then(|v| v.attachment_id).expect("attached");
+            let hash = read::attachment(tx.conn(), id).expect("read").expect("row").blob_hash.expect("a blob");
+            let attached = crate::blob::BlobStore::at(dir.join("blobs")).read(&hash).expect("bytes");
+            assert_eq!(String::from_utf8(attached).expect("utf-8"), file, "attached as the agent wrote it");
+            let put = std::fs::read_to_string(dir.join("work/docs/out/summary.md")).expect("put back");
+            assert_eq!(put, file, "put back as the agent wrote it");
+            crate::tmpdir::clear_room(std::path::Path::new(&room));
+            std::fs::remove_dir_all(&dir).ok();
+        });
+    }
+
     /// **An output the way out requires that the agent did not write leaves by the error way out**:
     /// nothing is handed on, and nothing is put back.
     #[test]

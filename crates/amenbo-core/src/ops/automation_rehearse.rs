@@ -28,9 +28,9 @@
 //! starts.
 //!
 //! **A clean-room step is shown the text it would be told, and no room is made for it** (`AMB-D-1229`,
-//! `AMB-D-1226`): its prompt and the fixed sentences after it, composed as a launch composes them, with
-//! the files of the room named by sample names made up from their order in place of the paths the step
-//! decided ([`crate::ops::automation_room::Naming::Sample`]). No temporary folder is looked for or made.
+//! `AMB-D-1226`): its prompt and the fixed sentences after it, composed as a launch composes them, the
+//! files of the room named by the paths inside it the step decided (`AMB-D-1240`). No temporary folder is
+//! looked for or made.
 //!
 //! **Nothing it writes is kept.** The whole walk is one write transaction that is never committed
 //! ([`crate::store::Store::automation_rehearse`]): the run, its steps, the task filed from what was
@@ -118,7 +118,7 @@ pub struct Rehearsed {
     pub model: Option<String>,
     /// **The whole text the agent would have been started on** — preamble, the task, what came before,
     /// what is wired in and the step's own prompt, or, on a step run in a clean room, its own prompt and
-    /// the fixed sentences after it, the files named by samples. `None` for a built-in.
+    /// the fixed sentences after it, the files named by the paths decided. `None` for a built-in.
     pub prompt: Option<String>,
     /// Whether the step would have been run in a clean room (`AMB-D-1226`).
     pub clean_room: bool,
@@ -470,11 +470,11 @@ mod tests {
         });
     }
 
-    /// **A clean-room step is shown the text it would be told, its files named by samples, and no room is
-    /// made for it** (`AMB-D-1229`, `AMB-D-1226`): its prompt and the fixed sentences after it, nothing
-    /// of the task or the run, and the same text each time it is walked.
+    /// **A clean-room step is shown the text it would be told, its files named by the paths it decided,
+    /// and no room is made for it** (`AMB-D-1229`, `AMB-D-1226`, `AMB-D-1240`): its prompt and the fixed
+    /// sentences after it, nothing of the task or the run, and the same text each time it is walked.
     #[test]
-    fn a_clean_room_step_is_shown_its_text_with_sample_names() {
+    fn a_clean_room_step_is_shown_its_text_with_the_paths_decided() {
         let walk_once = || {
             let mut told = None;
             with_tx(|tx| {
@@ -492,7 +492,8 @@ mod tests {
                 let step = only_step(tx, &look_action);
                 automation::step_update(tx, step.id, None, None, None, None, None, None, None, None, None, None, None, Some(true))
                     .expect("run it in a clean room");
-                automation::step_file_add(tx, step.id, "仕様", "docs/spec.md", false).expect("a file to read");
+                let spec = automation::step_file_add(tx, step.id, "仕様", "docs/spec.md", false).expect("a file to read");
+                automation::step_file_update(tx, spec.id, None, None, None, Some(Some("src/spec.md"))).expect("its path");
                 automation::edge_add(tx, on, take.id, Some(TAKEN), EdgeTarget::Go(look.id), None).expect("take → look");
                 mk_closed_after(tx, &automation, look.id, None);
                 start_at(tx, automation.id, take.id);
@@ -506,7 +507,8 @@ mod tests {
                 assert!(!rehearsal.steps[0].clean_room, "a built-in is run in no clean room");
                 let prompt = looked.prompt.clone().expect("a prompt");
                 assert!(prompt.starts_with("look at the spec"), "the step's own prompt first: {prompt}");
-                assert!(prompt.contains("- 仕様: file-1.md"), "{prompt}");
+                assert!(prompt.contains("- 仕様: src/spec.md"), "at the path decided: {prompt}");
+                assert!(!prompt.contains("file-1"), "no sample name: {prompt}");
                 assert!(prompt.contains("exit.txt"), "{prompt}");
                 assert!(!prompt.contains("梅雨どき"), "nothing of the task: {prompt}");
                 assert!(!prompt.contains("step-done"), "no way back to Amenbo: {prompt}");

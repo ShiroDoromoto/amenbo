@@ -1754,7 +1754,7 @@ fn render_rehearsal(flags: &Flags, walked: &amenbo_core::ops::automation_rehears
         };
         human(flags, format!("\n{}. {} [{who}] → {}", n + 1, step.name, step.exit));
         if step.clean_room {
-            human(flags, "   in a clean room — none was made, and its files are named by samples");
+            human(flags, "   in a clean room — none was made, and its files are named by the paths decided inside it");
         }
         if let Some(folder) = &step.folder {
             human(flags, format!("   in {folder}"));

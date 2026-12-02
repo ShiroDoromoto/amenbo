@@ -703,7 +703,7 @@ fn named(exit: &str) -> String {
 /// handed on as [`FailureKind::NotStarted`] on the outputs Amenbo fills ([`failed`], `AMB-D-1234`).
 ///
 /// **Otherwise each file put down is kept on the execution** ([`AutomationRunStep::placed`]): the name
-/// the step declared it under and the random name it was put down as, and for a file to read, where it
+/// the step declared it under and the path inside the room it was put down at, and for a file to read, where it
 /// was read from and what it held, attached to this execution — or that it was put down empty. What an
 /// input held is its own record's already. The answer is `None`: the step goes on to start its agent.
 ///
@@ -1124,7 +1124,7 @@ pub enum AgentEnded {
 ///
 /// **The report is the agent's last message** (the `result` of its last `result` line), or, where it
 /// left none, a sentence naming the way out. The report, the end of what it printed and each value
-/// output are kept with the random names of the room turned back into the names the step declared them
+/// output are kept with the names of the room turned back into the names the step declared them
 /// under (`AMB-D-1229`); a file output keeps what the agent wrote in it.
 ///
 /// **A file output over the per-file limit of an attachment leaves by the error way out**, as
@@ -1276,11 +1276,11 @@ fn attached_as(port: &RunDefPort, room: &str) -> String {
     format!("{stem}{ext}")
 }
 
-/// What the way-out file is called once its random name is turned back: the step declares no name for
-/// it.
+/// What the way-out file is called once its name in the room is turned back: the step declares no
+/// name for it.
 const WAY_OUT_FILE: &str = "the way-out file";
 
-/// **`text` with the random names of the room turned back into the names the step declared them
+/// **`text` with the names of the room turned back into the names the step declared them
 /// under** (`AMB-D-1229`): each input and file to read ([`AutomationRunStep::placed_files`]), each
 /// output, and the way-out file — with the room's path before it too, as the agent's tool calls print
 /// it. No other name is touched.

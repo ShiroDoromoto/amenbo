@@ -2830,26 +2830,26 @@ mod tests {
         use amenbo_core::model::PlacedFile;
         let input = PlacedFile {
             name: "plan".into(),
-            placed_as: "k3x9qa.md".into(),
+            placed_as: "in/plan.md".into(),
             port_id: Some(4),
             file_id: None,
             path: None,
             attachment_id: None,
             emptied: false,
         };
-        assert_eq!(one_placed(&input), "placed plan as k3x9qa.md  from the input");
+        assert_eq!(one_placed(&input), "placed plan as in/plan.md  from the input");
         let read = PlacedFile {
             name: "spec".into(),
-            placed_as: "a1b2c3.md".into(),
+            placed_as: "src/spec.md".into(),
             port_id: None,
             file_id: Some(7),
             path: Some("docs/spec.md".into()),
             attachment_id: Some(12),
             emptied: false,
         };
-        assert_eq!(one_placed(&read), "placed spec as a1b2c3.md  from docs/spec.md  AMB-ATT-12");
+        assert_eq!(one_placed(&read), "placed spec as src/spec.md  from docs/spec.md  AMB-ATT-12");
         let empty = PlacedFile { attachment_id: None, emptied: true, ..read };
-        assert_eq!(one_placed(&empty), "placed spec as a1b2c3.md  from docs/spec.md  (put down empty: it was not there)");
+        assert_eq!(one_placed(&empty), "placed spec as src/spec.md  from docs/spec.md  (put down empty: it was not there)");
     }
 
     #[test]

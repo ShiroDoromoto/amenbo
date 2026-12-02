@@ -209,6 +209,10 @@ pub struct PortFile {
     /// The extension a file output's file is named with. Left out where it says none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ext: Option<String>,
+    /// Where a clean-room step's input or file output is put inside the room's temporary folder. Left
+    /// out where it says none, on a step not run in a clean room, and on a file an older build wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_path: Option<String>,
 }
 
 /// A way out, with what it hands on.
@@ -259,6 +263,10 @@ pub struct ReadFile {
     /// Whether the step goes on without it. Left out when it is required.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
+    /// Where a clean-room step puts it inside the room's temporary folder. Left out where it says none,
+    /// on a step not run in a clean room, and on a file an older build wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_path: Option<String>,
 }
 
 /// One MCP server a clean-room step is handed: the name its tools are called under, the program it is
@@ -416,11 +424,11 @@ pub fn export(conn: &Connection, automation_id: i64) -> Result<AutomationFile> {
 fn action_file(name: &str, note: &str, global: bool, def: &ActionDef) -> Result<ActionFile> {
     let at = |id: i64| def.steps.iter().position(|s| s.id == id);
     let (into, out_of) = (AutomationPortDirection::In, AutomationPortDirection::Out);
-    let exits_of = |owner_kind: AutomationOwner, owner_id: i64| -> Vec<ExitFile> {
+    let exits_of = |owner_kind: AutomationOwner, owner_id: i64, in_room: bool| -> Vec<ExitFile> {
         def.exits_of(owner_kind, owner_id)
             .into_iter()
             .map(|x| ExitFile {
-                outputs: ports(&def.ports_of(AutomationPortOwner::Exit, x.id, out_of)),
+                outputs: ports(&def.ports_of(AutomationPortOwner::Exit, x.id, out_of), in_room),
                 name: x.name,
             })
             .collect()
@@ -444,15 +452,20 @@ fn action_file(name: &str, note: &str, global: bool, def: &ActionDef) -> Result<
             files: def
                 .files_of(s.id)
                 .into_iter()
-                .map(|f| ReadFile { name: f.name, path: f.path, optional: f.optional })
+                .map(|f| ReadFile {
+                    name: f.name,
+                    path: f.path,
+                    optional: f.optional,
+                    room_path: f.room_path.filter(|_| s.clean_room),
+                })
                 .collect(),
             mcp: def
                 .mcp_of(s.id)
                 .into_iter()
                 .map(|m| McpFile { name: m.name, command: m.command, args: m.args, tools: m.tools })
                 .collect(),
-            inputs: ports(&def.ports_of(AutomationPortOwner::Step, s.id, into)),
-            exits: exits_of(AutomationOwner::Step, s.id),
+            inputs: ports(&def.ports_of(AutomationPortOwner::Step, s.id, into), s.clean_room),
+            exits: exits_of(AutomationOwner::Step, s.id, s.clean_room),
         })
         .collect();
     let settings = def
@@ -499,8 +512,8 @@ fn action_file(name: &str, note: &str, global: bool, def: &ActionDef) -> Result<
         entry_step: def.entry_step_id.and_then(at),
         one_at_a_time: def.one_at_a_time,
         settings,
-        inputs: ports(&def.action_inputs()),
-        exits: exits_of(AutomationOwner::Action, def.action_id),
+        inputs: ports(&def.action_inputs(), false),
+        exits: exits_of(AutomationOwner::Action, def.action_id, false),
         steps,
         edges,
         wires,
@@ -509,7 +522,11 @@ fn action_file(name: &str, note: &str, global: bool, def: &ActionDef) -> Result<
 
 /// The ports a person declared, written out. The outputs Amenbo fills on an error way out are left out:
 /// every error way out is born with them, the one an import writes included (`AMB-D-1234`).
-fn ports(ports: &[AutomationPort]) -> Vec<PortFile> {
+///
+/// A port's path inside the clean room is written out only where its box is run in one (`in_room`): a
+/// step taken out of its room keeps the paths it had, but nothing reads them, and an import could not
+/// write them onto a step that is not run in a room.
+fn ports(ports: &[AutomationPort], in_room: bool) -> Vec<PortFile> {
     ports
         .iter()
         .filter(|p| p.fills.is_none())
@@ -519,6 +536,7 @@ fn ports(ports: &[AutomationPort]) -> Vec<PortFile> {
             required: p.required,
             place_at: p.place_at.clone(),
             ext: p.ext.clone(),
+            room_path: p.room_path.clone().filter(|_| in_room),
         })
         .collect()
 }

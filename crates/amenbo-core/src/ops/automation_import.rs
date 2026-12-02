@@ -233,7 +233,10 @@ fn action_in(tx: &WriteTx<'_>, project_id: i64, file: &ActionFile) -> Result<Wri
             },
         )?;
         for read in &step.files {
-            automation::step_file_add(tx, written.id, &read.name, &read.path, read.optional)?;
+            let added = automation::step_file_add(tx, written.id, &read.name, &read.path, read.optional)?;
+            if let Some(room_path) = read.room_path.as_deref() {
+                automation::step_file_update(tx, added.id, None, None, None, Some(Some(room_path)))?;
+            }
         }
         for server in &step.mcp {
             automation::step_mcp_add(tx, written.id, &server.name, &server.command, &server.args, &server.tools)?;
@@ -269,10 +272,15 @@ fn action_in(tx: &WriteTx<'_>, project_id: i64, file: &ActionFile) -> Result<Wri
     Ok(Written { id: action.id, steps })
 }
 
-/// Declare the inputs one step or the action itself takes.
+/// Declare the inputs one step or the action itself takes, each with its path inside the clean room
+/// where the file says one.
 fn inputs(tx: &WriteTx<'_>, owner: AutomationPortOwner, owner_id: i64, ports: &[PortFile]) -> Result<()> {
     for port in ports {
-        automation::port_add(tx, owner, owner_id, AutomationPortDirection::In, &port.name, port.kind, port.required)?;
+        let into = AutomationPortDirection::In;
+        let added = automation::port_add(tx, owner, owner_id, into, &port.name, port.kind, port.required)?;
+        if let Some(room_path) = port.room_path.as_deref() {
+            automation::port_update(tx, added.id, None, None, None, None, None, Some(Some(room_path)))?;
+        }
     }
     Ok(())
 }
@@ -300,9 +308,10 @@ fn exits(tx: &WriteTx<'_>, owner: AutomationOwner, owner_id: i64, exits: &[ExitF
             }
             let added =
                 automation::port_add(tx, AutomationPortOwner::Exit, row.id, out, &port.name, port.kind, port.required)?;
-            if port.place_at.is_some() || port.ext.is_some() {
-                let (place_at, ext) = (port.place_at.as_deref(), port.ext.as_deref());
-                automation::port_update(tx, added.id, None, None, None, Some(place_at), Some(ext), None)?;
+            if port.place_at.is_some() || port.ext.is_some() || port.room_path.is_some() {
+                let (place_at, ext, room_path) =
+                    (port.place_at.as_deref(), port.ext.as_deref(), port.room_path.as_deref());
+                automation::port_update(tx, added.id, None, None, None, Some(place_at), Some(ext), Some(room_path))?;
             }
         }
     }
@@ -422,10 +431,22 @@ mod tests {
         automation::cfg_add(tx, action.id, "深さ", AutomationCfgKind::Number, false, None).expect("setting");
         automation::action_set_one_at_a_time(tx, action.id, true).expect("one run at a time");
         let reads = action.entry_step_id.expect("an entry step");
-        automation::step_file_add(tx, reads, "仕様", "docs/spec.md", false).expect("a file to read");
+        let spec = automation::step_file_add(tx, reads, "仕様", "docs/spec.md", false).expect("a file to read");
         automation::step_file_add(tx, reads, "メモ", "notes.txt", true).expect("an optional file to read");
         automation::step_update(tx, reads, None, None, None, None, None, None, None, None, None, None, None, Some(true))
             .expect("into a clean room");
+        automation::step_file_update(tx, spec.id, None, None, None, Some(Some("ref/spec.md")))
+            .expect("its path in the room");
+        let point = automation::port_add(tx, AutomationPortOwner::Step, reads, into, "指摘", value, false)
+            .expect("an input of the clean-room step");
+        automation::port_update(tx, point.id, None, None, None, None, None, Some(Some("in/point.md")))
+            .expect("its path in the room");
+        let finished = exit_id(tx, AutomationOwner::Step, reads, None);
+        let as_file = AutomationPortKind::File;
+        let patch = automation::port_add(tx, AutomationPortOwner::Exit, finished, out_of, "差分", as_file, false)
+            .expect("a file output of the clean-room step");
+        let (ext, room_path) = (Some(Some(".diff")), Some(Some("out/change.diff")));
+        automation::port_update(tx, patch.id, None, None, None, None, ext, room_path).expect("its path in the room");
         automation::step_mcp_add(tx, reads, "lint", "lint-mcp", &["--stdio".to_string()], &["check".to_string()])
             .expect("an MCP server");
         automation::action_version_add(tx, action.id).expect("save the action");
@@ -492,6 +513,16 @@ mod tests {
         axis
     }
 
+    /// What the file's first action holds on its entry step for each file to read, input and output:
+    /// its name, and its path inside the clean room.
+    fn room_paths_of(file: &AutomationFile) -> Vec<(&str, Option<&str>)> {
+        let step = &file.actions[0].steps[0];
+        let files = step.files.iter().map(|f| (f.name.as_str(), f.room_path.as_deref()));
+        let outputs = step.exits.iter().flat_map(|x| &x.outputs);
+        let ports = step.inputs.iter().chain(outputs).map(|p| (p.name.as_str(), p.room_path.as_deref()));
+        files.chain(ports).collect()
+    }
+
     fn count(tx: &WriteTx<'_>, table: &str) -> i64 {
         tx.conn().query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).expect("count")
     }
@@ -532,6 +563,17 @@ mod tests {
             );
             let text = serde_json::to_string(&file).expect("serialize");
             assert!(!text.contains("\"place_at\":null"), "a port that says none leaves them out");
+            assert_eq!(
+                room_paths_of(&file),
+                [
+                    ("仕様", Some("ref/spec.md")),
+                    ("メモ", None),
+                    ("指摘", Some("in/point.md")),
+                    ("差分", Some("out/change.diff")),
+                ],
+                "the paths inside the clean room go out"
+            );
+            assert!(!text.contains("\"room_path\":null"), "a file or port that says none leaves it out");
 
             let into = mk_project(tx, "別のPJ");
             axis(tx, into, "職能", &["技術"]);
@@ -581,12 +623,58 @@ mod tests {
             assert!(action.one_at_a_time && saved.one_at_a_time, "one run at a time comes in, saved");
             assert_eq!(count(tx, "automation_action"), actions_before + 2, "one written, one split on the new axis");
 
+            let step = action.entry_step_id.expect("an entry step");
+            let files: Vec<(String, Option<String>)> = read::automation_step_files_of(tx.conn(), step)
+                .expect("files")
+                .into_iter()
+                .map(|f| (f.name, f.room_path))
+                .collect();
+            assert_eq!(
+                files,
+                [("仕様".to_string(), Some("ref/spec.md".to_string())), ("メモ".to_string(), None)],
+                "a file to read comes in with its path in the room"
+            );
+
             automation::version_add(tx, imported.id).expect("save it");
             let back = export(tx.conn(), imported.id).expect("export again");
             assert_eq!(
                 serde_json::to_value(&back).expect("json"),
                 serde_json::to_value(&file).expect("json"),
                 "the same file"
+            );
+        });
+    }
+
+    /// **A file written before clean-room steps said where their files go in the room still comes in**,
+    /// its files and ports with no path, as the steps saved before then have none.
+    #[test]
+    fn a_file_without_paths_in_the_room_comes_in_without_them() {
+        with_tx(|tx| {
+            let from = mk_project(tx, "amenbo");
+            let file = written_out(tx, from);
+            let mut text = serde_json::to_string(&file).expect("serialize");
+            for path in ["ref/spec.md", "in/point.md", "out/change.diff"] {
+                text = text.replace(&format!(",\"room_path\":\"{path}\""), "");
+            }
+            assert!(!text.contains("room_path"), "a file from before paths in the room");
+            let older = parse(&text).expect("parse");
+            assert!(room_paths_of(&older).iter().all(|(_, path)| path.is_none()), "every path reads as none");
+
+            let into = mk_project(tx, "別のPJ");
+            axis(tx, into, "職能", &["技術"]);
+            let imported = import(tx, into, &older).expect("import");
+            let placements = read::automation_placement_ids(tx.conn(), imported.id).expect("placements");
+            let written = read::automation_placement(tx.conn(), placements[1]).expect("read").expect("row");
+            let action = read::automation_action(tx.conn(), written.action_id).expect("read").expect("action");
+            let step = action.entry_step_id.expect("an entry step");
+            let files = read::automation_step_files_of(tx.conn(), step).expect("files");
+            assert!(files.iter().all(|f| f.room_path.is_none()), "the files to read come in without a path");
+            automation::version_add(tx, imported.id).expect("save it");
+            let back = export(tx.conn(), imported.id).expect("export again");
+            assert_eq!(
+                serde_json::to_value(&back).expect("json"),
+                serde_json::to_value(&older).expect("json"),
+                "the same file, still without paths"
             );
         });
     }

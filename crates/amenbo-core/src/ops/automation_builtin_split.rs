@@ -958,6 +958,26 @@ mod value_tests {
         });
     }
 
+    /// **Deleted whole, though its insides are Amenbo's** — an action standing on no picture and read by
+    /// no run goes with its step, its ways out and its versions. Naming another step to open first is
+    /// still refused.
+    #[test]
+    fn an_action_on_no_picture_is_deleted_whole() {
+        with_tx(|tx| {
+            let project = mk_project(tx, "amenbo");
+            let action = values(tx, project, &["合格", "要修正"]);
+            let step = read::automation_action(tx.conn(), action.id).expect("read").expect("row").entry_step_id.expect("step");
+            assert!(automation::action_set_entry(tx, action.id, None).is_err(), "its entry is Amenbo's");
+
+            automation::action_delete(tx, action.id).expect("delete");
+            assert!(read::automation_action(tx.conn(), action.id).expect("read").is_none(), "the action");
+            assert!(read::automation_action_step_ids(tx.conn(), action.id).expect("read").is_empty(), "its step");
+            assert!(exit_names(tx, AutomationOwner::Action, action.id).is_empty(), "its ways out");
+            assert!(exit_names(tx, AutomationOwner::Step, step).is_empty(), "the step's ways out");
+            assert!(read::automation_action_version_ids(tx.conn(), action.id).expect("read").is_empty(), "its versions");
+        });
+    }
+
     struct Picture {
         automation: Automation,
         review: AutomationPlacement,

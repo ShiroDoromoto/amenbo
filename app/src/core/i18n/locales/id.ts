@@ -1305,6 +1305,8 @@ export const id: Translation = {
     "auto.step.placeAtNone": "Tidak disalin (jalur di dalam folder kerja)",
     "auto.step.ext": "Ekstensi",
     "auto.step.extOf": "Ekstensi {name}",
+    "auto.step.roomPath": "Jalur di folder sementara",
+    "auto.step.roomPathOf": "Jalur {name} di folder sementara",
     "auto.step.mcp": "Server MCP",
     "auto.step.mcpName": "Nama",
     "auto.step.mcpTools": "Alat",

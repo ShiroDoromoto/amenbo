@@ -1305,6 +1305,8 @@ export const vi: Translation = {
     "auto.step.placeAtNone": "Không sao chép (đường dẫn trong thư mục làm việc)",
     "auto.step.ext": "Phần mở rộng",
     "auto.step.extOf": "Phần mở rộng của {name}",
+    "auto.step.roomPath": "Đường dẫn trong thư mục tạm",
+    "auto.step.roomPathOf": "Đường dẫn của {name} trong thư mục tạm",
     "auto.step.mcp": "Máy chủ MCP",
     "auto.step.mcpName": "Tên",
     "auto.step.mcpTools": "Công cụ",

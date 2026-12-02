@@ -1304,6 +1304,8 @@ export const nl: Translation = {
     "auto.step.placeAtNone": "Niet gekopieerd (pad binnen de werkmap)",
     "auto.step.ext": "Extensie",
     "auto.step.extOf": "Extensie van {name}",
+    "auto.step.roomPath": "Pad in de tijdelijke map",
+    "auto.step.roomPathOf": "Pad van {name} in de tijdelijke map",
     "auto.step.mcp": "MCP-servers",
     "auto.step.mcpName": "Naam",
     "auto.step.mcpTools": "Tools",

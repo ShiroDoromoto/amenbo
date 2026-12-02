@@ -1549,6 +1549,8 @@ const ui = {
   "auto.step.placeAtNone": "Not copied (a path inside the working folder)",
   "auto.step.ext": "Extension",
   "auto.step.extOf": "Extension of {name}",
+  "auto.step.roomPath": "Path in the temp folder",
+  "auto.step.roomPathOf": "Path of {name} in the temp folder",
   "auto.step.mcp": "MCP servers",
   "auto.step.mcpName": "Name",
   "auto.step.mcpTools": "Tools",

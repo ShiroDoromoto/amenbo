@@ -1310,6 +1310,8 @@ export const ja: Translation = {
     "auto.step.placeAtNone": "戻さない（作業フォルダからの相対パス）",
     "auto.step.ext": "拡張子",
     "auto.step.extOf": "{name}の拡張子",
+    "auto.step.roomPath": "一時フォルダの中のパス",
+    "auto.step.roomPathOf": "{name}：一時フォルダの中のパス",
     "auto.step.mcp": "MCP サーバー",
     "auto.step.mcpName": "名前",
     "auto.step.mcpTools": "ツール",

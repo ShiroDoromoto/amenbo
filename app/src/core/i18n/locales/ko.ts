@@ -1301,6 +1301,8 @@ export const ko: Translation = {
     "auto.step.placeAtNone": "복사하지 않음(작업 폴더 안의 상대 경로)",
     "auto.step.ext": "확장자",
     "auto.step.extOf": "{name}의 확장자",
+    "auto.step.roomPath": "임시 폴더 안의 경로",
+    "auto.step.roomPathOf": "임시 폴더 안의 {name} 경로",
     "auto.step.mcp": "MCP 서버",
     "auto.step.mcpName": "이름",
     "auto.step.mcpTools": "도구",

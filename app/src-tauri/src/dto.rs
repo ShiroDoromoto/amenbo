@@ -3984,7 +3984,8 @@ pub struct AutomationStepDto {
 }
 
 /// **One file a clean room step is handed to read**: the name it is defined by, where it is, relative
-/// to the step's working folder, and whether the step runs without it when it is not there.
+/// to the step's working folder, whether the step runs without it when it is not there, and where it
+/// is put inside the room's temporary folder.
 #[derive(Serialize, TS)]
 #[ts(export, export_to = "../../src/bindings/bindings.ts")]
 #[serde(rename_all = "camelCase")]
@@ -3994,6 +3995,11 @@ pub struct AutomationStepFileDto {
     pub(crate) name: String,
     pub(crate) path: String,
     pub(crate) optional: bool,
+    /// Where the file is put inside a clean room's temporary folder, relative to it. Absent where it
+    /// is not written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub(crate) room_path: Option<String>,
 }
 
 /// **An MCP server a clean room step is handed**: the name its tools are called by, the program it is
@@ -4475,6 +4481,12 @@ pub struct AutomationPortDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "\"kind\" | \"reason\" | \"time\"")]
     pub(crate) fills: Option<&'static str>,
+    /// Where the port's file is put inside a clean room's temporary folder, relative to it — an input
+    /// carrying a value or a file, or a file output a person declared, of a clean room step. Absent
+    /// where it is not written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub(crate) room_path: Option<String>,
 }
 
 /// **A setting, and the answer written for it while building.** An action declares and the placement

@@ -1306,6 +1306,8 @@ export const zhHans: Translation = {
     "auto.step.placeAtNone": "不复制（工作文件夹内的路径）",
     "auto.step.ext": "扩展名",
     "auto.step.extOf": "{name} 的扩展名",
+    "auto.step.roomPath": "临时文件夹中的路径",
+    "auto.step.roomPathOf": "{name} 在临时文件夹中的路径",
     "auto.step.mcp": "MCP 服务器",
     "auto.step.mcpName": "名称",
     "auto.step.mcpTools": "工具",

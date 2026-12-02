@@ -1317,6 +1317,8 @@ export const ptBR: Translation = {
     "auto.step.placeAtNone": "Não copiado (caminho dentro da pasta de trabalho)",
     "auto.step.ext": "Extensão",
     "auto.step.extOf": "Extensão de {name}",
+    "auto.step.roomPath": "Caminho na pasta temporária",
+    "auto.step.roomPathOf": "Caminho de {name} na pasta temporária",
     "auto.step.mcp": "Servidores MCP",
     "auto.step.mcpName": "Nome",
     "auto.step.mcpTools": "Ferramentas",

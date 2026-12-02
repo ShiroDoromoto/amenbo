@@ -1305,6 +1305,8 @@ export const th: Translation = {
     "auto.step.placeAtNone": "ไม่คัดลอก (พาธภายในโฟลเดอร์ทำงาน)",
     "auto.step.ext": "นามสกุลไฟล์",
     "auto.step.extOf": "นามสกุลไฟล์ของ {name}",
+    "auto.step.roomPath": "พาธในโฟลเดอร์ชั่วคราว",
+    "auto.step.roomPathOf": "พาธของ {name} ในโฟลเดอร์ชั่วคราว",
     "auto.step.mcp": "เซิร์ฟเวอร์ MCP",
     "auto.step.mcpName": "ชื่อ",
     "auto.step.mcpTools": "เครื่องมือ",

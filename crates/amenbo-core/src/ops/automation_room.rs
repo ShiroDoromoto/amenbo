@@ -25,13 +25,20 @@
 //! ([`super::automation_stop::ended`]).
 //!
 //! **What the agent wrote is read back out of the room before it is removed**, outside any
-//! transaction: the way-out file ([`exit_written`]) and each output's file ([`outs_written`]). What is
-//! handed on, attached and put back is [`super::automation_report::room_left`]'s to decide.
+//! transaction: the way-out file ([`exit_written`]), and where each output's file is and how large
+//! ([`outs_written`]). Each output's file is put in the blob store as a file, held to the per-file
+//! limit of an attachment ([`outs_kept`]), never read whole into memory. Only a value is read whole,
+//! as text, once it is handed on ([`value_written`]). What is handed on, attached and put back is
+//! [`super::automation_report::room_left`]'s to decide.
+//!
+//! **Files go in and out of the room as files**: an input that is a file is copied from the blob store,
+//! and a file to read from the working folder, without being read whole into memory.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::fs::File;
+use std::path::{Path, PathBuf};
 
-use crate::blob::BlobStore;
+use crate::blob::{BlobRef, BlobStore, CapacityPolicy};
 use crate::error::Result;
 use crate::model::RunDefFile;
 use crate::ops::automation_step::RoomOut;
@@ -138,45 +145,73 @@ impl Room {
     /// **Put every file down directly inside `dir`**, under its random name. `folder` is the step's
     /// working folder, which a file to read's path is relative to.
     ///
-    /// **Every file to read is read before anything is written**, so a required one that is not there
-    /// leaves `dir` as it was: nothing is put down, and [`Placing::missing`] names each one that is
-    /// not. A file marked optional that is not there is put down empty. A step with no working folder
+    /// **Every file is opened before anything is written**, so a required file to read that is not
+    /// there leaves `dir` as it was: nothing is put down, and [`Placing::missing`] names each one that
+    /// is not. A file marked optional that is not there is put down empty. A step with no working folder
     /// has none of its files to read there.
+    ///
+    /// **A file is copied, not read whole into memory**: an input that is a file from its bytes in the
+    /// blob store, and a file to read from the working folder. The folders on the way to a name are
+    /// made.
     ///
     /// Run outside any transaction: it reads the working folder and writes the room, and the store is
     /// written afterwards from what it answers ([`super::automation_report::room_placed`]).
     pub fn place(&self, dir: &Path, folder: Option<&Path>, blobs: &BlobStore) -> Result<Placing> {
-        let mut held: Vec<(&RoomFile, Option<Vec<u8>>)> = Vec::with_capacity(self.files.len());
+        let mut held: Vec<(&RoomFile, Held<'_>)> = Vec::with_capacity(self.files.len());
         let mut missing = Vec::new();
         for file in &self.files {
-            let bytes = match &file.from {
-                RoomSource::Text { text, .. } => Some(text.clone().into_bytes()),
-                RoomSource::Blob { blob_hash, .. } => Some(blobs.read(blob_hash)?),
-                RoomSource::Read { path, optional, .. } => match read_from(folder, path) {
-                    Ok(bytes) => Some(bytes),
-                    Err(_) if *optional => None,
+            let from = match &file.from {
+                RoomSource::Text { text, .. } => Held::Text(text),
+                RoomSource::Blob { blob_hash, .. } => Held::Blob(blobs.open(blob_hash)?),
+                RoomSource::Read { path, optional, .. } => match open_from(folder, path) {
+                    Ok(opened) => Held::Read(opened),
+                    Err(_) if *optional => Held::Emptied,
                     Err(why) => {
                         missing.push(Missing { name: file.name.clone(), path: path.clone(), why });
                         continue;
                     }
                 },
             };
-            held.push((file, bytes));
+            held.push((file, from));
         }
         if !missing.is_empty() {
             return Ok(Placing { placed: Vec::new(), missing });
         }
         let mut placed = Vec::with_capacity(held.len());
-        for (file, bytes) in held {
-            std::fs::write(dir.join(&file.placed_as), bytes.as_deref().unwrap_or_default())?;
-            let read = match file.from {
-                RoomSource::Read { .. } => bytes,
-                RoomSource::Text { .. } | RoomSource::Blob { .. } => None,
+        for (file, from) in held {
+            let to = dir.join(&file.placed_as);
+            if let Some(parent) = to.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut out = File::create(&to)?;
+            let read = match from {
+                Held::Text(text) => {
+                    std::io::Write::write_all(&mut out, text.as_bytes())?;
+                    None
+                }
+                Held::Blob(mut opened) => {
+                    std::io::copy(&mut opened, &mut out)?;
+                    None
+                }
+                Held::Read(mut opened) => {
+                    std::io::copy(&mut opened, &mut out)?;
+                    Some(to)
+                }
+                Held::Emptied => None,
             };
             placed.push(Placed { file: file.clone(), read });
         }
         Ok(Placing { placed, missing })
     }
+}
+
+/// What one file of a [`Room`] is put down from, opened before anything is written.
+enum Held<'a> {
+    Text(&'a str),
+    Blob(File),
+    Read(File),
+    /// A file to read marked optional that is not there.
+    Emptied,
 }
 
 /// **What [`Room::place`] came to**: the files put down, or, where a required file to read was not
@@ -191,9 +226,10 @@ pub struct Placing {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Placed {
     pub file: RoomFile,
-    /// What a file to read held, kept on the step execution. `None` for an input — its own record keeps
-    /// what it held — and for a file to read that was not there and was put down empty.
-    pub read: Option<Vec<u8>>,
+    /// Where a file to read was put down in the room, to be kept on the step execution from there.
+    /// `None` for an input — its own record keeps what it held — and for a file to read that was not
+    /// there and was put down empty.
+    pub read: Option<PathBuf>,
 }
 
 impl Placed {
@@ -225,29 +261,89 @@ pub fn exit_written(room: &Path, file: &str) -> std::io::Result<Option<String>> 
     }
 }
 
-/// **What the agent wrote to one output's file**, read out of its room once it has ended — before the
+/// **The file the agent wrote one output to**, looked up in its room once it has ended — before the
 /// room is removed, and outside any transaction. Which of them is handed on, and how, is
 /// [`super::automation_report::room_left`]'s to say.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutWritten {
     /// The way out and the output the file is for, and its name in the room.
     pub out: RoomOut,
-    /// What the file held, or `None` where the agent wrote none.
-    pub written: Option<Vec<u8>>,
+    /// Where the file is and how large, or `None` where the agent wrote none.
+    pub written: Option<Written>,
 }
 
-/// **Read each output's file out of the room**, in the order `outs` lists them.
+/// One output's file the agent wrote in its room.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Written {
+    pub path: PathBuf,
+    /// Its size in bytes, as it stood when it was looked up.
+    pub size: u64,
+}
+
+/// **Look up each output's file in the room**, in the order `outs` lists them — where it is and how
+/// large, nothing of it read. A name that is there but is not a regular file is an error, as a file that
+/// cannot be read is.
 pub fn outs_written(room: &Path, outs: &[RoomOut]) -> std::io::Result<Vec<OutWritten>> {
     outs.iter()
         .map(|out| {
-            let written = match std::fs::read(room.join(&out.room)) {
-                Ok(bytes) => Some(bytes),
+            let path = room.join(&out.room);
+            let written = match std::fs::metadata(&path) {
+                Ok(meta) if meta.is_file() => Some(Written { path, size: meta.len() }),
+                Ok(_) => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        format!("{} is not a regular file", out.room),
+                    ));
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                 Err(e) => return Err(e),
             };
             Ok(OutWritten { out: out.clone(), written })
         })
         .collect()
+}
+
+/// **What became of one output's file in the blob store**: its content address, or why it was not
+/// kept — the sentence the error way out says it with.
+pub type Kept = std::result::Result<BlobRef, String>;
+
+/// **Put each output's file the agent wrote in the blob store**, in the order `outs` lists them — each
+/// copied as a file ([`BlobStore::ingest_path`]), never read whole into memory, once its size is held
+/// to the per-file limit of an attachment of its kind (`limits`, by the extension of its name in the
+/// room). One over the limit is not put in the store: it is [`Kept`]'s `Err`, and an output of the way
+/// out taken that holds it leaves by the error way out
+/// ([`super::automation_report::room_left`]). `None` where the agent wrote none.
+///
+/// Run outside any transaction, as an attachment's bytes always are put in the store. A value's file is
+/// put in the store too: no file output takes it, so it stays unreferenced, and the sweep collects it.
+pub fn outs_kept(outs: &[OutWritten], limits: &CapacityPolicy, blobs: &BlobStore) -> Result<Vec<Option<Kept>>> {
+    outs.iter()
+        .map(|one| {
+            let Some(written) = &one.written else { return Ok(None) };
+            let mime = crate::blob::mime_from_filename(&one.out.room);
+            if let Err(over) = limits.check_per_file(mime, written.size) {
+                return Ok(Some(Err(over.to_string())));
+            }
+            Ok(Some(Ok(blobs.ingest_path(&written.path)?)))
+        })
+        .collect()
+}
+
+/// **The most a value output's file may hold**: 1 MiB. A value is read whole as text, kept on the
+/// execution and handed on as text — to a prompt among others — so one larger than this is refused
+/// rather than read into memory, and the step leaves by the error way out. Something that large is a
+/// file output's to carry.
+pub const VALUE_MAX: u64 = 1024 * 1024;
+
+/// **What the agent wrote to a value output's file**, read whole as UTF-8, anything else in it replaced,
+/// and the spaces and line breaks around it dropped — or why it is not taken: over [`VALUE_MAX`], or not
+/// readable.
+pub fn value_written(written: &Written) -> std::result::Result<String, String> {
+    if written.size > VALUE_MAX {
+        return Err(format!("is {} bytes, over the {VALUE_MAX} bytes a value may hold", written.size));
+    }
+    let bytes = std::fs::read(&written.path).map_err(|e| format!("could not be read: {e}"))?;
+    Ok(String::from_utf8_lossy(&bytes).trim().to_string())
 }
 
 /// The extension a value is put down with: it is text, and a `.md` is read as text by every agent.
@@ -261,8 +357,8 @@ fn ext_of(name: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Read one file to read out of `folder`, or say why it cannot be.
-fn read_from(folder: Option<&Path>, path: &str) -> std::result::Result<Vec<u8>, String> {
+/// Open one file to read in `folder`, or say why it cannot be.
+fn open_from(folder: Option<&Path>, path: &str) -> std::result::Result<File, String> {
     let Some(folder) = folder else {
         return Err("the step has no working folder".to_string());
     };
@@ -270,7 +366,7 @@ fn read_from(folder: Option<&Path>, path: &str) -> std::result::Result<Vec<u8>, 
     if !at.is_file() {
         return Err("no such file".to_string());
     }
-    std::fs::read(&at).map_err(|e| e.to_string())
+    File::open(&at).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -362,12 +458,11 @@ mod tests {
         let mut named: Vec<String> = room.files.iter().map(|f| f.placed_as.clone()).collect();
         named.sort();
         assert_eq!(listed, named, "nothing else, and nothing in a folder");
-        let reads: Vec<(Option<&[u8]>, bool)> =
-            placing.placed.iter().map(|p| (p.read.as_deref(), p.emptied())).collect();
+        let reads: Vec<(Option<PathBuf>, bool)> = placing.placed.iter().map(|p| (p.read.clone(), p.emptied())).collect();
         assert_eq!(
             reads,
-            [(None, false), (None, false), (Some("仕様です".as_bytes()), false), (None, true)],
-            "what a file to read held is kept, and an input's is not"
+            [(None, false), (None, false), (Some(room_dir.join(&room.files[2].placed_as)), false), (None, true)],
+            "where a file to read was put down is kept, and an input's is not"
         );
         std::fs::remove_dir_all(&dir).ok();
     }

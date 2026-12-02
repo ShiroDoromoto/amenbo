@@ -1304,6 +1304,8 @@ export const hi: Translation = {
     "auto.step.placeAtNone": "कॉपी नहीं होगा (कार्य फ़ोल्डर के भीतर का पथ)",
     "auto.step.ext": "एक्सटेंशन",
     "auto.step.extOf": "{name} का एक्सटेंशन",
+    "auto.step.roomPath": "अस्थायी फ़ोल्डर में पथ",
+    "auto.step.roomPathOf": "अस्थायी फ़ोल्डर में {name} का पथ",
     "auto.step.mcp": "MCP सर्वर",
     "auto.step.mcpName": "नाम",
     "auto.step.mcpTools": "टूल",

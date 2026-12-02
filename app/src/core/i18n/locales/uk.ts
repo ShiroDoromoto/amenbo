@@ -1321,6 +1321,8 @@ export const uk: Translation = {
     "auto.step.placeAtNone": "Не копіюється (шлях у робочій теці)",
     "auto.step.ext": "Розширення",
     "auto.step.extOf": "Розширення {name}",
+    "auto.step.roomPath": "Шлях у тимчасовій теці",
+    "auto.step.roomPathOf": "Шлях {name} у тимчасовій теці",
     "auto.step.mcp": "MCP-сервери",
     "auto.step.mcpName": "Назва",
     "auto.step.mcpTools": "Інструменти",

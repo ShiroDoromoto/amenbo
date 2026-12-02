@@ -1304,6 +1304,8 @@ export const tr: Translation = {
     "auto.step.placeAtNone": "Kopyalanmaz (çalışma klasörü içindeki yol)",
     "auto.step.ext": "Uzantı",
     "auto.step.extOf": "{name} uzantısı",
+    "auto.step.roomPath": "Geçici klasördeki yol",
+    "auto.step.roomPathOf": "{name} için geçici klasördeki yol",
     "auto.step.mcp": "MCP sunucuları",
     "auto.step.mcpName": "Ad",
     "auto.step.mcpTools": "Araçlar",

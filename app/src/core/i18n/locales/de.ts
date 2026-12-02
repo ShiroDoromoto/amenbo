@@ -1308,6 +1308,8 @@ export const de: Translation = {
     "auto.step.placeAtNone": "Nicht kopiert (Pfad im Arbeitsordner)",
     "auto.step.ext": "Dateiendung",
     "auto.step.extOf": "Dateiendung von {name}",
+    "auto.step.roomPath": "Pfad im temporären Ordner",
+    "auto.step.roomPathOf": "Pfad von {name} im temporären Ordner",
     "auto.step.mcp": "MCP-Server",
     "auto.step.mcpName": "Name",
     "auto.step.mcpTools": "Tools",

@@ -530,6 +530,7 @@ fn builtin_port_dto(port: &automation_builtin::BuiltinPort) -> AutomationPortDto
         place_at: None,
         ext: None,
         fills: None,
+        room_path: None,
     }
 }
 
@@ -811,17 +812,22 @@ pub fn automation_step_file_add(
     Ok(WriteAck::new(&["automations", "automationActions"]))
 }
 
-/// **Change a file a step reads**: its name, its path, or whether it is optional. Only what is `Some`
-/// is written.
+/// **Change a file a step reads**: its name, its path, whether it is optional, or where it goes inside
+/// a clean room's temporary folder. Only what is `Some` is written, and `clear_room_path` is how that
+/// last one is taken away. Core refuses a room path that is empty, absolute, climbs out with `..` or
+/// runs into another of the step's.
 #[tauri::command]
 pub fn automation_step_file_edit(
     id: i64,
     name: Option<String>,
     path: Option<String>,
     optional: Option<bool>,
+    room_path: Option<String>,
+    clear_room_path: Option<bool>,
 ) -> Result<WriteAck, CmdError> {
+    let room_path = written_or_cleared(room_path.as_deref(), clear_room_path);
     with_store_mut(|store| {
-        store.automation_step_file_update(id, name.as_deref(), path.as_deref(), optional, None)?;
+        store.automation_step_file_update(id, name.as_deref(), path.as_deref(), optional, room_path)?;
         Ok(())
     })?;
     Ok(WriteAck::new(&["automations", "automationActions"]))
@@ -1374,8 +1380,11 @@ pub fn automation_input_declare(
 }
 
 /// **Change an input's declaration.** Only what is `Some` is written; renaming parts every wire that
-/// named the old name, for [`automation_exit_rename`]'s reason.
+/// named the old name, for [`automation_exit_rename`]'s reason. Where a clean room step's input is
+/// put inside the room's temporary folder is written, or taken away by `clear_room_path`, for
+/// [`automation_step_edit`]'s reason.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn automation_input_edit(
     owner: String,
     owner_id: i64,
@@ -1383,12 +1392,15 @@ pub fn automation_input_edit(
     rename: Option<String>,
     kind: Option<String>,
     required: Option<bool>,
+    room_path: Option<String>,
+    clear_room_path: Option<bool>,
 ) -> Result<WriteAck, CmdError> {
     let owner = declarer(&owner)?;
     let kind = kind.as_deref().map(port_kind).transpose()?;
+    let room_path = written_or_cleared(room_path.as_deref(), clear_room_path);
     with_store_mut(|store| {
         let id = input_row(store, owner, owner_id, &name)?;
-        store.automation_port_update(id, rename.as_deref(), kind, required, None, None, None)?;
+        store.automation_port_update(id, rename.as_deref(), kind, required, None, None, room_path)?;
         Ok(())
     })?;
     Ok(WriteAck::new(&["automations", "automationActions"]))
@@ -1805,13 +1817,16 @@ pub fn automation_output_add(
     Ok(WriteAck::new(&["automations", "automationActions"]))
 }
 
-/// **Change where a file output is copied to and the extension it is named with** — a clean room
-/// step's file output alone ([`amenbo_core::ops::automation::port_update`]). Core refuses a path that
-/// is absolute or climbs out with `..`, and an extension without its dot.
+/// **Change where a file output is copied to, the extension it is named with, and where it is written
+/// inside the room's temporary folder** — a clean room step's file output alone
+/// ([`amenbo_core::ops::automation::port_update`]). Core refuses a path that is absolute or climbs out
+/// with `..`, an extension without its dot, and a room path that is empty or runs into another of the
+/// step's.
 ///
 /// Each is written, or taken away by its `clear_*`, for [`automation_step_edit`]'s reason; what
 /// neither names is left as it is.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn automation_output_edit(
     exit_id: i64,
     name: String,
@@ -1819,9 +1834,12 @@ pub fn automation_output_edit(
     clear_place_at: Option<bool>,
     ext: Option<String>,
     clear_ext: Option<bool>,
+    room_path: Option<String>,
+    clear_room_path: Option<bool>,
 ) -> Result<WriteAck, CmdError> {
     let place_at = written_or_cleared(place_at.as_deref(), clear_place_at);
     let ext = written_or_cleared(ext.as_deref(), clear_ext);
+    let room_path = written_or_cleared(room_path.as_deref(), clear_room_path);
     with_store_mut(|store| {
         let found = read::automation_port_by_name(
             store.read_model().conn(),
@@ -1833,7 +1851,7 @@ pub fn automation_output_edit(
         let id = found.map(|one| one.id).ok_or_else(|| {
             amenbo_core::Error::not_found(format!("way out {exit_id} hands on no output '{name}'"))
         })?;
-        store.automation_port_update(id, None, None, None, place_at, ext, None)?;
+        store.automation_port_update(id, None, None, None, place_at, ext, room_path)?;
         Ok(())
     })?;
     Ok(WriteAck::new(&["automations", "automationActions"]))
@@ -4340,6 +4358,7 @@ fn step_dto(view: automation_view::StepView) -> AutomationStepDto {
                 name: file.name,
                 path: file.path,
                 optional: file.optional,
+                room_path: file.room_path,
             })
             .collect(),
         mcp: view.mcp.into_iter().map(step_mcp_dto).collect(),
@@ -4510,6 +4529,7 @@ fn port_dto(port: AutomationPort) -> AutomationPortDto {
         place_at: port.place_at,
         ext: port.ext,
         fills: port.fills.map(|fill| fill.as_str()),
+        room_path: port.room_path,
     }
 }
 
@@ -5785,8 +5805,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    /// **A clean room step's file output takes where it is copied to and its extension, and the step
-    /// takes MCP servers**, each written, read back and taken away through the doors the action's
+    /// **A clean room step's file output takes where it is copied to and its extension, its inputs,
+    /// file outputs and files take where they go inside the room, and the step takes MCP servers**,
+    /// each written, read back and taken away through the doors the action's
     /// build screen presses. What core refuses comes back as a refusal.
     #[test]
     fn a_clean_room_steps_outputs_and_mcp_servers_are_written_and_read_back() {
@@ -5816,23 +5837,75 @@ mod tests {
             (port.place_at, port.ext)
         };
 
-        automation_output_edit(exit_id, "report".into(), Some("docs/review.md".into()), None, Some(".json".into()), None)
+        automation_output_edit(exit_id, "report".into(), Some("docs/review.md".into()), None, Some(".json".into()), None, None, None)
             .unwrap();
         assert_eq!(output("report"), (Some("docs/review.md".into()), Some(".json".into())));
-        automation_output_edit(exit_id, "report".into(), None, Some(true), None, None).unwrap();
+        automation_output_edit(exit_id, "report".into(), None, Some(true), None, None, None, None).unwrap();
         assert_eq!(output("report"), (None, Some(".json".into())), "a clear takes one away and leaves the other");
         assert!(
-            automation_output_edit(exit_id, "report".into(), Some("/etc/review.md".into()), None, None, None).is_err(),
+            automation_output_edit(exit_id, "report".into(), Some("/etc/review.md".into()), None, None, None, None, None).is_err(),
             "an absolute path is refused"
         );
         assert!(
-            automation_output_edit(exit_id, "verdict".into(), Some("verdict.md".into()), None, None, None).is_err(),
+            automation_output_edit(exit_id, "verdict".into(), Some("verdict.md".into()), None, None, None, None, None).is_err(),
             "a value output is copied nowhere"
         );
         assert!(
-            automation_output_edit(exit_id, "missing".into(), None, None, Some(".md".into()), None).is_err(),
+            automation_output_edit(exit_id, "missing".into(), None, None, Some(".md".into()), None, None, None).is_err(),
             "an output not declared is not found"
         );
+
+        let room = |name: &str| {
+            let exit = step().exits.into_iter().find(|e| e.id == exit_id).expect("the way out");
+            exit.outputs.into_iter().find(|p| p.name == name).expect("the output").room_path
+        };
+        automation_output_edit(exit_id, "report".into(), None, None, None, None, Some("out/report.md".into()), None)
+            .unwrap();
+        assert_eq!(room("report"), Some("out/report.md".into()), "the room path reaches the screen");
+        assert!(
+            automation_output_edit(exit_id, "report".into(), None, None, None, None, Some("../report.md".into()), None)
+                .is_err(),
+            "a room path that climbs out is refused"
+        );
+        assert!(
+            automation_output_edit(exit_id, "verdict".into(), None, None, None, None, Some("verdict.md".into()), None)
+                .is_err(),
+            "a value output has no file in the room"
+        );
+
+        automation_input_declare("step".into(), step_id, "brief".into(), "file".into(), true).unwrap();
+        let input_room = || step().inputs.into_iter().find(|p| p.name == "brief").expect("the input").room_path;
+        automation_input_edit("step".into(), step_id, "brief".into(), None, None, None, Some("in/brief.md".into()), None)
+            .unwrap();
+        assert_eq!(input_room(), Some("in/brief.md".into()));
+        assert!(
+            automation_input_edit(
+                "step".into(),
+                step_id,
+                "brief".into(),
+                None,
+                None,
+                None,
+                Some("OUT/report.md".into()),
+                None
+            )
+            .is_err(),
+            "a room path another of the step's already takes is refused"
+        );
+        automation_input_edit("step".into(), step_id, "brief".into(), None, None, None, None, Some(true)).unwrap();
+        assert_eq!(input_room(), None, "a clear takes it away");
+
+        automation_step_file_add(step_id, "guide".into(), "docs/guide.md".into(), false).unwrap();
+        let file = || step().files.into_iter().next().expect("the file");
+        automation_step_file_edit(file().id, None, None, None, Some("ref/guide.md".into()), None).unwrap();
+        assert_eq!(file().room_path, Some("ref/guide.md".into()));
+        assert_eq!(file().path, "docs/guide.md", "what is not named is kept");
+        assert!(
+            automation_step_file_edit(file().id, None, None, None, Some("/ref/guide.md".into()), None).is_err(),
+            "an absolute room path is refused"
+        );
+        automation_step_file_edit(file().id, None, None, None, None, Some(true)).unwrap();
+        assert_eq!(file().room_path, None);
 
         let servers = || step().mcp;
         automation_step_mcp_add(step_id, "search".into(), "/usr/bin/search".into(), vec!["--stdio".into()], vec![])

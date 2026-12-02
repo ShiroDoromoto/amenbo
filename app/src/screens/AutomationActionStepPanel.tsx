@@ -57,6 +57,11 @@
 // and the step takes a section of MCP servers, one to a row. Both are the definition alone: the lines
 // the agent is handed are made from it by core (`AMB-D-1229`), so nothing here writes a sentence.
 //
+// **Every file the step has in its room says where it goes there** (`AMB-D-1240`): an input carrying
+// a value or a file, a file output on a way out other than the error one, and each file it reads, each
+// in a box of its own. Whoever builds the step names the path, since the room names nothing at random;
+// whether it stays inside the room and runs into no other path of the step is core's to say.
+//
 // **A refusal is drawn, once, at the top**, for `./AutomationStepPanel`'s reason: every press here
 // can be refused by core — a name already taken, the error way out, a line that leaves the picture —
 // and the last refusal stands where the reader is looking.
@@ -158,7 +163,9 @@ function ExitCard({
           {step.cleanRoom &&
             declared
               .filter((port) => port.kind === "file")
-              .map((port) => <OutputFileFields key={port.name} exit={exit} port={port} run={run} />)}
+              .map((port) => (
+                <OutputFileFields key={port.name} exit={exit} port={port} inRoom={!isError} run={run} />
+              ))}
           <NextRow
             graph={actionGraph(action)!}
             picture="action"
@@ -200,11 +207,23 @@ function byFill(outputs: AutomationPortDto[]): AutomationPortDto[] {
 }
 
 /**
- * Where a clean room step's file output is copied to and the extension it is named with, each written
- * when the caret leaves its box. A box emptied takes what it held away; whether a path stays inside
- * the working folder and an extension starts with its dot is core's to say.
+ * Where a clean room step's file output is copied to, the extension it is named with and, on a way out
+ * other than the error one, where it is written inside the room's temporary folder — each written when
+ * the caret leaves its box. A box emptied takes what it held away; whether a path stays inside its
+ * folder and an extension starts with its dot is core's to say.
  */
-function OutputFileFields({ exit, port, run }: { exit: AutomationExitDto; port: AutomationPortDto; run: Run }) {
+function OutputFileFields({
+  exit,
+  port,
+  inRoom,
+  run,
+}: {
+  exit: AutomationExitDto;
+  port: AutomationPortDto;
+  /** Whether the output has a file in the room — not on the error way out, whose step wrote nothing. */
+  inRoom: boolean;
+  run: Run;
+}) {
   const [placeAt, setPlaceAt] = useDraft(port.placeAt ?? "");
   const [ext, setExt] = useDraft(port.ext ?? "");
   const write = (field: "placeAt" | "ext", typed: string) => {
@@ -239,13 +258,62 @@ function OutputFileFields({ exit, port, run }: { exit: AutomationExitDto; port: 
           onBlur={() => write("ext", ext)}
         />
       </label>
+      {inRoom && (
+        <RoomPathField
+          held={port.roomPath}
+          name={port.name}
+          onWrite={(to) => void run(editAutomationOutput(exit.id, port.name, { roomPath: to }))}
+        />
+      )}
     </div>
   );
 }
 
 /**
+ * **Where a clean room step's file goes inside the room's temporary folder** (`AMB-D-1240`), written
+ * when the caret leaves the box. Whoever builds the step names it, since the room names nothing at
+ * random; a box emptied takes it away. Whether it is a path inside the folder that no other file of the
+ * step already takes is core's to say.
+ */
+function RoomPathField({
+  held,
+  name,
+  onWrite,
+}: {
+  held: string | undefined;
+  /** The input, output or file the path is of, for the box's label. */
+  name: string;
+  onWrite: (to: string | null) => void;
+}) {
+  const [typed, setTyped] = useDraft(held ?? "");
+  return (
+    <label className="autostep__pair">
+      <span className="autostep__label">{t("auto.step.roomPath")}</span>
+      <input
+        {...asTyped}
+        className="autostep__mono"
+        aria-label={tf("auto.step.roomPathOf", { name })}
+        placeholder="src/score.abc"
+        value={typed}
+        onChange={(e) => setTyped(e.target.value)}
+        onBlur={() => {
+          const to = typed.trim() === "" ? null : typed.trim();
+          // The box shows the path as it is written, without the spaces around it.
+          setTyped(to ?? "");
+          if (to !== (held ?? null)) onWrite(to);
+        }}
+      />
+    </label>
+  );
+}
+
+/** The kinds of input a clean room step puts a file of in its room: a value or a file. */
+const ROOM_INPUT_KINDS: AutomationPortDto["kind"][] = ["value", "file"];
+
+/**
  * One thing a step takes in, read the way the automation's panel reads a way out: where it comes from,
- * an arrow, and what it is.
+ * an arrow, and what it is. On a clean room step, a value or a file says under it where it goes inside
+ * the room.
  */
 function InputRow({
   action,
@@ -284,6 +352,17 @@ function InputRow({
           }
           onRemove={() => void run(removeAutomationInput("step", step.id, input.name))}
         />
+      }
+      below={
+        step.cleanRoom && ROOM_INPUT_KINDS.includes(input.kind) ? (
+          <div className="autostep__outfile">
+            <RoomPathField
+              held={input.roomPath}
+              name={input.name}
+              onWrite={(to) => void run(editAutomationInput("step", step.id, input.name, { roomPath: to }))}
+            />
+          </div>
+        ) : undefined
       }
     >
       <select
@@ -360,9 +439,10 @@ function GiveToggles({ step, run }: { step: AutomationStepDto; run: Run }) {
 }
 
 /**
- * One file a clean room step reads: its name and its path, each written when the caret leaves its
- * box, whether it may be missing, and the press that takes it off the list. A box emptied goes back to
- * what it held — a file keeps a name and a path, and taking one away is the press beside them.
+ * One file a clean room step reads: its name, its path and where it goes inside the room, each written
+ * when the caret leaves its box, whether it may be missing, and the press that takes it off the list.
+ * An emptied name or path goes back to what it held — a file keeps both, and taking one away is the
+ * press beside them. An emptied path inside the room takes it away.
  */
 function FileRow({ file, run }: { file: AutomationStepFileDto; run: Run }) {
   const [name, setName] = useDraft(file.name);
@@ -394,6 +474,11 @@ function FileRow({ file, run }: { file: AutomationStepFileDto; run: Run }) {
           if (now === "") setPath(file.path);
           else if (now !== file.path) void run(editAutomationStepFile(file.id, { path: now }));
         }}
+      />
+      <RoomPathField
+        held={file.roomPath}
+        name={file.name}
+        onWrite={(to) => void run(editAutomationStepFile(file.id, { roomPath: to }))}
       />
       <Switch
         label={t("auto.step.fileOptional")}
@@ -925,7 +1010,7 @@ export function AutomationActionStepPanel({
         </Sec>
       )}
 
-      {!byScript && step.cleanRoom && <StepFiles key={step.id} step={step} run={run} />}
+      {!byScript && step.cleanRoom && <StepFiles key={`files-${step.id}`} step={step} run={run} />}
 
       <DeclSec
         title={t("auto.decl.inputs")}
@@ -1011,7 +1096,7 @@ export function AutomationActionStepPanel({
         </Sec>
       )}
 
-      {!byScript && step.cleanRoom && <McpSec key={step.id} step={step} run={run} />}
+      {!byScript && step.cleanRoom && <McpSec key={`mcp-${step.id}`} step={step} run={run} />}
 
       <div className="actpanel__foot">
         <button type="button" className="btn btn--danger" onClick={() => void remove()}>

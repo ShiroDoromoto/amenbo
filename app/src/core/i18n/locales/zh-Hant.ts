@@ -1306,6 +1306,8 @@ export const zhHant: Translation = {
     "auto.step.placeAtNone": "不複製（工作資料夾內的路徑）",
     "auto.step.ext": "副檔名",
     "auto.step.extOf": "{name} 的副檔名",
+    "auto.step.roomPath": "暫存資料夾中的路徑",
+    "auto.step.roomPathOf": "{name} 在暫存資料夾中的路徑",
     "auto.step.mcp": "MCP 伺服器",
     "auto.step.mcpName": "名稱",
     "auto.step.mcpTools": "工具",

@@ -1316,6 +1316,8 @@ export const es: Translation = {
     "auto.step.placeAtNone": "No se copia (ruta dentro de la carpeta de trabajo)",
     "auto.step.ext": "Extensión",
     "auto.step.extOf": "Extensión de {name}",
+    "auto.step.roomPath": "Ruta en la carpeta temporal",
+    "auto.step.roomPathOf": "Ruta de {name} en la carpeta temporal",
     "auto.step.mcp": "Servidores MCP",
     "auto.step.mcpName": "Nombre",
     "auto.step.mcpTools": "Herramientas",

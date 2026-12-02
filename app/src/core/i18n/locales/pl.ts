@@ -1321,6 +1321,8 @@ export const pl: Translation = {
     "auto.step.placeAtNone": "Nie kopiowany (ścieżka w folderze roboczym)",
     "auto.step.ext": "Rozszerzenie",
     "auto.step.extOf": "Rozszerzenie {name}",
+    "auto.step.roomPath": "Ścieżka w folderze tymczasowym",
+    "auto.step.roomPathOf": "Ścieżka {name} w folderze tymczasowym",
     "auto.step.mcp": "Serwery MCP",
     "auto.step.mcpName": "Nazwa",
     "auto.step.mcpTools": "Narzędzia",

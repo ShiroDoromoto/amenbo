@@ -531,6 +531,27 @@ describe("how the step is carried out", () => {
         expect(path.value).toBe("docs/spec.md");
       });
 
+      it("writes where it goes inside the room, and takes it away once the box is emptied", async () => {
+        await render({ action: withFile(), stepId: 11, onRemoved: () => undefined });
+        const room = boxOf(rowOf(), tf("auto.step.roomPathOf", { name: "spec" }));
+        expect(room.value).toBe("");
+        await leave(room);
+        expect(hoisted.editFile).not.toHaveBeenCalled();
+        await typeInto(room, " ref/spec.md ");
+        await leave(room);
+        expect(hoisted.editFile).toHaveBeenCalledWith(31, { roomPath: "ref/spec.md" });
+        await render({
+          action: action({ steps: [step({ cleanRoom: true, files: [{ ...file, roomPath: "ref/spec.md" }] })] }),
+          stepId: 11,
+          onRemoved: () => undefined,
+        });
+        const held = boxOf(rowOf(), tf("auto.step.roomPathOf", { name: "spec" }));
+        expect(held.value).toBe("ref/spec.md");
+        await typeInto(held, "");
+        await leave(held);
+        expect(hoisted.editFile).toHaveBeenCalledWith(31, { roomPath: null });
+      });
+
       it("writes whether it may be missing, and takes it off the list", async () => {
         await render({ action: withFile(), stepId: 11, onRemoved: () => undefined });
         await act(async () => switchOf(t("auto.step.fileOptional")).click());
@@ -549,7 +570,7 @@ describe("how the step is carried out", () => {
               cleanRoom: true,
               exits: [
                 { id: 10, name: "完了", outputs: [report, { name: "verdict", kind: "value", required: true }] },
-                { id: 19, name: "*", outputs: [] },
+                { id: 19, name: "*", outputs: [{ name: "trace", kind: "file", required: false }] },
               ],
               ...over,
             }),
@@ -587,6 +608,78 @@ describe("how the step is carried out", () => {
         expect(box(tf("auto.step.placeAtOf", { name: "verdict" }))).toBeNull();
         await render({ action: withReport({ cleanRoom: false }), stepId: 11, onRemoved: () => undefined });
         expect(box(tf("auto.step.placeAtOf", { name: "report" }))).toBeNull();
+      });
+
+      it("writes where it is written inside the room, and takes it away once the box is emptied", async () => {
+        await render({ action: withReport(), stepId: 11, onRemoved: () => undefined });
+        const room = box(tf("auto.step.roomPathOf", { name: "report" }))!;
+        expect(room.value).toBe("");
+        await typeInto(room, " out/report.md ");
+        await leave(room);
+        expect(hoisted.editOutput).toHaveBeenCalledWith(10, "report", { roomPath: "out/report.md" });
+        await render({
+          action: withReport({
+            exits: [
+              { id: 10, name: "完了", outputs: [{ ...report, roomPath: "out/report.md" }] },
+              { id: 19, name: "*", outputs: [] },
+            ],
+          }),
+          stepId: 11,
+          onRemoved: () => undefined,
+        });
+        expect(room.value).toBe("out/report.md");
+        await typeInto(room, "");
+        await leave(room);
+        expect(hoisted.editOutput).toHaveBeenCalledWith(10, "report", { roomPath: null });
+      });
+
+      it("has no room path on the error way out, nor on a step that is no clean room", async () => {
+        await render({ action: withReport(), stepId: 11, onRemoved: () => undefined });
+        expect(box(tf("auto.step.placeAtOf", { name: "trace" }))).not.toBeNull();
+        expect(box(tf("auto.step.roomPathOf", { name: "trace" }))).toBeNull();
+        expect(box(tf("auto.step.roomPathOf", { name: "verdict" }))).toBeNull();
+        await render({ action: withReport({ cleanRoom: false }), stepId: 11, onRemoved: () => undefined });
+        expect(box(tf("auto.step.roomPathOf", { name: "report" }))).toBeNull();
+      });
+    });
+
+    describe("an input", () => {
+      const withInputs = (over: Partial<AutomationStepDto> = {}) =>
+        action({
+          steps: [
+            step({
+              cleanRoom: true,
+              inputs: [
+                { name: "brief", kind: "file", required: true, roomPath: "in/brief.md" },
+                { name: "score", kind: "value", required: true },
+              ],
+              ...over,
+            }),
+          ],
+        });
+      const box = (label: string) => container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+      const leave = (one: HTMLInputElement) =>
+        act(async () => one.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+
+      it("writes where a value or a file goes inside the room when the caret leaves the box", async () => {
+        await render({ action: withInputs(), stepId: 11, onRemoved: () => undefined });
+        const brief = box(tf("auto.step.roomPathOf", { name: "brief" }))!;
+        expect(brief.value).toBe("in/brief.md");
+        await leave(brief);
+        expect(hoisted.editInput).not.toHaveBeenCalled();
+        const score = box(tf("auto.step.roomPathOf", { name: "score" }))!;
+        await typeInto(score, "in/score.txt");
+        await leave(score);
+        expect(hoisted.editInput).toHaveBeenCalledWith("step", 11, "score", { roomPath: "in/score.txt" });
+        await typeInto(brief, " ");
+        await leave(brief);
+        expect(hoisted.editInput).toHaveBeenCalledWith("step", 11, "brief", { roomPath: null });
+      });
+
+      it("has no room path on a step that is no clean room", async () => {
+        await render({ action: withInputs({ cleanRoom: false }), stepId: 11, onRemoved: () => undefined });
+        expect(box(tf("auto.step.roomPathOf", { name: "brief" }))).toBeNull();
+        expect(box(tf("auto.step.roomPathOf", { name: "score" }))).toBeNull();
       });
     });
 

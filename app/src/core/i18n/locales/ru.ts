@@ -1321,6 +1321,8 @@ export const ru: Translation = {
     "auto.step.placeAtNone": "Не копируется (путь внутри рабочей папки)",
     "auto.step.ext": "Расширение",
     "auto.step.extOf": "Расширение {name}",
+    "auto.step.roomPath": "Путь во временной папке",
+    "auto.step.roomPathOf": "Путь {name} во временной папке",
     "auto.step.mcp": "MCP-серверы",
     "auto.step.mcpName": "Имя",
     "auto.step.mcpTools": "Инструменты",

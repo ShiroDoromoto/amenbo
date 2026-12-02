@@ -827,10 +827,13 @@ export async function addAutomationStepFile(
   return ack("automation_step_file_add", { stepId, ...file });
 }
 
-/** **Change a file a step reads.** Only what is passed is written. */
+/**
+ * **Change a file a step reads.** Only what is passed is written; a `roomPath` of `null` takes the
+ * path inside the clean room away.
+ */
 export async function editAutomationStepFile(
   id: number,
-  patch: { name?: string; path?: string; optional?: boolean },
+  patch: { name?: string; path?: string; optional?: boolean; roomPath?: string | null },
 ): Promise<void> {
   if (!inTauri()) return;
   return ack("automation_step_file_edit", {
@@ -838,6 +841,8 @@ export async function editAutomationStepFile(
     name: patch.name ?? null,
     path: patch.path ?? null,
     optional: patch.optional ?? null,
+    roomPath: patch.roomPath ?? null,
+    clearRoomPath: patch.roomPath === null ? true : null,
   });
 }
 
@@ -1115,13 +1120,18 @@ export async function declareAutomationInput(
 
 /**
  * **Change an input's declaration.** Renaming parts every wire that named the old name, for
- * `renameAutomationExit`'s reason.
+ * `renameAutomationExit`'s reason. A `roomPath` of `null` takes the path inside the clean room away.
  */
 export async function editAutomationInput(
   owner: Declarer,
   ownerId: number,
   name: string,
-  patch: { name?: string; kind?: AutomationPortDto["kind"]; required?: boolean },
+  patch: {
+    name?: string;
+    kind?: AutomationPortDto["kind"];
+    required?: boolean;
+    roomPath?: string | null;
+  },
 ): Promise<void> {
   if (!inTauri()) return;
   return ack("automation_input_edit", {
@@ -1131,6 +1141,8 @@ export async function editAutomationInput(
     rename: patch.name ?? null,
     kind: patch.kind ?? null,
     required: patch.required ?? null,
+    roomPath: patch.roomPath ?? null,
+    clearRoomPath: patch.roomPath === null ? true : null,
   });
 }
 
@@ -1261,13 +1273,13 @@ export async function addAutomationOutput(
 }
 
 /**
- * **Change where a clean room step's file output is copied to, and the extension it is named with.**
- * `null` takes one away; one left out stays as it is.
+ * **Change where a clean room step's file output is copied to, the extension it is named with, and
+ * where it is written inside the room.** `null` takes one away; one left out stays as it is.
  */
 export async function editAutomationOutput(
   exitId: number,
   name: string,
-  patch: { placeAt?: string | null; ext?: string | null },
+  patch: { placeAt?: string | null; ext?: string | null; roomPath?: string | null },
 ): Promise<void> {
   if (!inTauri()) return;
   return ack("automation_output_edit", {
@@ -1277,6 +1289,8 @@ export async function editAutomationOutput(
     clearPlaceAt: patch.placeAt === null ? true : null,
     ext: patch.ext ?? null,
     clearExt: patch.ext === null ? true : null,
+    roomPath: patch.roomPath ?? null,
+    clearRoomPath: patch.roomPath === null ? true : null,
   });
 }
 

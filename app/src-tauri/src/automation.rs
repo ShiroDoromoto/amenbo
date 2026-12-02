@@ -805,7 +805,7 @@ pub fn automation_step_file_add(
     optional: bool,
 ) -> Result<WriteAck, CmdError> {
     with_store_mut(|store| {
-        store.automation_step_file_add(step_id, &name, &path, optional)?;
+        store.automation_step_file_add(step_id, &name, &path, optional, None)?;
         Ok(())
     })?;
     Ok(WriteAck::new(&["automations", "automationActions"]))
@@ -892,6 +892,7 @@ pub fn automation_step_add(
                 name,
                 *kind,
                 *required,
+                None,
             )?;
         }
         if first {
@@ -1367,6 +1368,7 @@ pub fn automation_input_declare(
             &name,
             kind,
             required,
+            None,
         )?;
         Ok(())
     })?;
@@ -1799,6 +1801,7 @@ pub fn automation_output_add(
             &name,
             kind,
             required,
+            None,
         )?;
         Ok(())
     })?;

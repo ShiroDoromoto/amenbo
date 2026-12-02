@@ -2808,6 +2808,95 @@ fn a_step_is_put_in_a_clean_room_and_taken_out_of_it() {
     assert!(moved["automation_step"]["script"].is_null(), "{moved}");
 }
 
+/// **A clean room step's files say where they go inside the room** (`AMB-D-1240`): `port-add` and
+/// `step-file-add` take `--room-path` as they make the port or the file, and `port-update` and
+/// `step-file-update` take it and `--clear-room-path` after. Core does the checking: an empty path, an
+/// absolute one, a `..`, two paths of one step that overlap and a step not run in a clean room are
+/// refused, and a refused path leaves no port or file behind. action-show writes the path on the line,
+/// and `action-save` is refused until every file of the step has one.
+#[test]
+fn a_clean_room_steps_files_say_where_they_go_inside_the_room() {
+    let cli = Cli::new();
+    let p = cli.a_project();
+    let (action, step) = an_action(&cli, &p, "one", "do it");
+
+    let (err, code) = cli.run_err(&[
+        "automation", "step-file-add", "--step", &step, "--name", "spec", "--path", "docs/spec.md", "--room-path",
+        "spec.md", "--json",
+    ]);
+    assert_ne!(code, 0, "a step that is not a clean room is refused: {err}");
+    assert!(err.contains("not run in a clean room"), "{err}");
+    let files = cli.json(&["automation", "action-show", &action, "--json"]);
+    assert!(files["steps"][0]["files"].as_array().is_none_or(|f| f.is_empty()), "nothing is left behind: {files}");
+    cli.json(&["automation", "step-update", &step, "--clean-room", "true", "--json"]);
+
+    let input = cli.json(&[
+        "automation", "port-add", "--step", &step, "--name", "score", "--kind", "file", "--room-path", "src/score.abc",
+        "--json",
+    ]);
+    assert_eq!(input["automation_port"]["room_path"].as_str(), Some("src/score.abc"), "{input}");
+    let input = id_of(&input, "automation_port");
+    let file = cli.json(&[
+        "automation", "step-file-add", "--step", &step, "--name", "spec", "--path", "docs/spec.md", "--room-path",
+        "spec.md", "--json",
+    ]);
+    assert_eq!(file["automation_step_file"]["room_path"].as_str(), Some("spec.md"), "{file}");
+    let file = id_of(&file, "automation_step_file");
+    let exit = id_of(
+        &cli.json(&["automation", "exit-add", "--step", &step, "--name", "found", "--json"]),
+        "automation_exit",
+    );
+    let output = id_of(
+        &cli.json(&["automation", "port-add", "--exit", &exit, "--name", "plan", "--kind", "file", "--json"]),
+        "automation_port",
+    );
+
+    let (shown, _) = cli.run(&["automation", "action-show", &action]);
+    assert!(shown.contains(&format!("score  file  optional  in the room: src/score.abc  [{input}]")), "{shown}");
+    assert!(shown.contains(&format!("spec  docs/spec.md  required  in the room: spec.md  [{file}]")), "{shown}");
+
+    let refused: [&[&str]; 7] = [
+        &["port-update", output.as_str(), "--room-path", ""],
+        &["port-update", output.as_str(), "--room-path", "/tmp/plan.md"],
+        &["port-update", output.as_str(), "--room-path", "../plan.md"],
+        &["port-update", output.as_str(), "--room-path", "SRC/Score.abc"],
+        &["port-update", output.as_str(), "--room-path", "spec.md/plan.md"],
+        &["step-file-update", file.as_str(), "--room-path", "src"],
+        &["port-add", "--step", step.as_str(), "--name", "notes", "--kind", "value", "--room-path", "spec.md"],
+    ];
+    for bad in refused {
+        let mut args = vec!["automation"];
+        args.extend_from_slice(bad);
+        args.push("--json");
+        let (err, code) = cli.run_err(&args);
+        assert_ne!(code, 0, "{bad:?} is refused: {err}");
+    }
+    let view = cli.json(&["automation", "action-show", &action, "--json"]);
+    let inputs: Vec<&str> =
+        view["steps"][0]["inputs"].as_array().unwrap().iter().filter_map(|i| i["name"].as_str()).collect();
+    assert_eq!(inputs, ["score"], "a refused path leaves no port behind: {view}");
+
+    cli.json(&["automation", "edge-add", "--in-action", "--from", &format!("{step}:"), "--exit-to", "--json"]);
+    cli.json(&["automation", "edge-add", "--in-action", "--from", &format!("{step}:found"), "--exit-to", "--json"]);
+    let (err, code) = cli.run_err(&["automation", "action-save", &action, "--json"]);
+    assert_ne!(code, 0, "the output says no path inside the room: {err}");
+    assert!(err.contains("the output 'plan'"), "{err}");
+
+    let placed = cli.json(&["automation", "port-update", &output, "--room-path", "out/plan.md", "--json"]);
+    assert_eq!(placed["automation_port"]["room_path"].as_str(), Some("out/plan.md"), "{placed}");
+    let moved = cli.json(&["automation", "step-file-update", &file, "--room-path", "docs/spec.md", "--json"]);
+    assert_eq!(moved["automation_step_file"]["room_path"].as_str(), Some("docs/spec.md"), "{moved}");
+    cli.json(&["automation", "action-save", &action, "--json"]);
+
+    let cleared = cli.json(&["automation", "port-update", &output, "--clear-room-path", "--json"]);
+    assert!(cleared["automation_port"]["room_path"].is_null(), "{cleared}");
+    let cleared = cli.json(&["automation", "step-file-update", &file, "--clear-room-path", "--json"]);
+    assert!(cleared["automation_step_file"]["room_path"].is_null(), "{cleared}");
+    let (err, code) =
+        cli.run_err(&["automation", "port-update", &output, "--room-path", "a.md", "--clear-room-path", "--json"]);
+    assert_eq!(code, 2, "clap refuses both at once: {err}");
+}
+
 /// **A file output says where its file is put back and what it is named with** through
 /// `port-update --place-at` / `--ext`, and `--clear-place-at` / `--clear-ext` take them off. Core does the
 /// checking: an input or a value output is refused them, as are an absolute path, a `..` and an extension

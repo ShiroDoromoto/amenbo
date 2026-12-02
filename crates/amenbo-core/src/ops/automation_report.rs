@@ -1123,9 +1123,10 @@ pub enum AgentEnded {
 /// way-out file that names no way out the step offers. Every output is checked before any file is put back.
 ///
 /// **The report is the agent's last message** (the `result` of its last `result` line), or, where it
-/// left none, a sentence naming the way out. The report, the end of what it printed and each value
-/// output are kept with the names of the room turned back into the names the step declared them
-/// under (`AMB-D-1229`); a file output keeps what the agent wrote in it.
+/// left none, a sentence naming the way out. In the report, the end of what it printed, each value
+/// output and the reason it failed, **only the names Amenbo gave in the room are turned back** into
+/// the names the step declared them under ([`names_turned_back`]); a path whoever built the step
+/// decided stays as it is. A file output keeps what the agent wrote in it.
 ///
 /// **A file output over the per-file limit of an attachment leaves by the error way out**, as
 /// [`FailureKind::BadOutput`]; so does a value output over [`crate::ops::automation_room::VALUE_MAX`].
@@ -1280,33 +1281,60 @@ fn attached_as(port: &RunDefPort, room: &str) -> String {
 /// name for it.
 const WAY_OUT_FILE: &str = "the way-out file";
 
-/// **`text` with the names of the room turned back into the names the step declared them
-/// under** (`AMB-D-1229`): each input and file to read ([`AutomationRunStep::placed_files`]), each
-/// output, and the way-out file — with the room's path before it too, as the agent's tool calls print
-/// it. No other name is touched.
+/// **`text` with the names Amenbo gave in the room turned back into the names the step declared them
+/// under**: the way-out file, and the file of each value output — with the room's path before it too,
+/// as the agent's tool calls print it. A path whoever built the step decided — of an input, a file to
+/// read or a file output — is one they chose to show the agent (`AMB-D-1225`, `AMB-D-1240`), so it is
+/// left as it is; so is any other name. **A name is turned back only where it stands whole**
+/// ([`name_replaced`]), so a decided path that holds one — `docs/exit.txt`, `myexit.txt` — stays whole.
 fn names_turned_back(text: &str, run_step: &AutomationRunStep, exits: &[RunDefExit], left: &RoomLeft) -> String {
-    let mut names: Vec<(String, String)> =
-        run_step.placed_files().into_iter().map(|f| (f.placed_as, f.name)).collect();
-    names.push((left.exit_file.clone(), WAY_OUT_FILE.to_string()));
+    let mut names = vec![(left.exit_file.clone(), WAY_OUT_FILE.to_string())];
     for out in &left.outs {
         let declared = exits
             .iter()
             .filter(|e| e.id == out.out.exit_id)
             .flat_map(|e| &e.outs)
-            .find(|p| p.id == out.out.port_id);
+            .find(|p| p.id == out.out.port_id && p.kind == AutomationPortKind::Value);
         if let Some(port) = declared {
             names.push((out.out.room.clone(), port.name.clone()));
         }
     }
     let room = run_step.room.trim_end_matches('/');
     let mut text = text.to_string();
-    for (random, declared) in names.iter().filter(|(r, d)| !r.is_empty() && !d.is_empty()) {
+    for (given, declared) in names.iter().filter(|(g, d)| !g.is_empty() && !d.is_empty()) {
         if !room.is_empty() {
-            text = text.replace(&format!("{room}/{random}"), declared);
+            text = name_replaced(&text, &format!("{room}/{given}"), declared);
         }
-        text = text.replace(random.as_str(), declared);
+        text = name_replaced(&text, given, declared);
     }
     text
+}
+
+/// **`text` with each `name` that stands whole replaced by `with`**: one with no letter, digit, `_`,
+/// `-`, `.` or path separator just before it, and none of those just after it — a `.` after it counts
+/// only where a letter or digit follows, so a sentence may end on the name.
+fn name_replaced(text: &str, name: &str, with: &str) -> String {
+    let joins = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '/' | '\\');
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for (at, _) in text.match_indices(name) {
+        let end = at + name.len();
+        let before = text[..at].chars().next_back();
+        let mut after = text[end..].chars();
+        let whole = !before.is_some_and(|c| joins(c) || c == '.')
+            && match after.next() {
+                Some('.') => !after.next().is_some_and(|c| c.is_ascii_alphanumeric()),
+                Some(c) => !joins(c),
+                None => true,
+            };
+        if whole {
+            out.push_str(&text[from..at]);
+            out.push_str(with);
+            from = end;
+        }
+    }
+    out.push_str(&text[from..]);
+    out
 }
 
 /// **Why the agent failed**, or `None` where it exited with 0 and its last `result` line, if it printed

@@ -4080,8 +4080,9 @@ mod tests {
     /// **A clean-room step hands on what its agent wrote to the files of its outputs**: a value as its
     /// text, the spaces around it dropped; a file attached under the name of where it is put back, and
     /// copied there; a file put back nowhere attached as `<output>.<extension>`. The report is the
-    /// agent's last message, and it and the end of what it printed name each file by the name the step
-    /// declared it under, the room's path before it or not.
+    /// agent's last message. In it and in the end of what it printed, a path the step decided stays as
+    /// it is; the way-out file and a value output's file, which Amenbo named, are called by the name the
+    /// step declared them under, the room's path before them or not.
     #[test]
     fn a_clean_room_step_hands_on_what_its_agent_wrote() {
         with_tx(|tx| {
@@ -4091,13 +4092,14 @@ mod tests {
             let note = down.placed_files().into_iter().find(|f| f.name == "note").expect("the input");
             let n = &note.placed_as;
             let tail = format!(
-                "{{\"type\":\"tool_use\",\"file_path\":\"{room}/s1a2b3.md\"}}\n\
-                 {{\"type\":\"result\",\"is_error\":false,\"result\":\"Read {n}, wrote s1a2b3.md and v4c5d6.txt, and 完了 to x9y8z7.txt.\"}}\n"
+                "{{\"type\":\"tool_use\",\"file_path\":\"{room}/summary.md\"}}\n\
+                 {{\"type\":\"tool_use\",\"file_path\":\"{room}/out-1.txt\"}}\n\
+                 {{\"type\":\"result\",\"is_error\":false,\"result\":\"Read {n}, wrote summary.md and out-1.txt, and 完了 to x9y8z7.txt.\"}}\n"
             );
             let (came, kept) = the_agent_wrote(
                 &opening,
                 &dir,
-                &[("summary", "s1a2b3.md", Some("# まとめ")), ("score", "v4c5d6.txt", Some(" 42\n")), ("notes", "n7e8f9.txt", Some("メモ"))],
+                &[("summary", "summary.md", Some("# まとめ")), ("score", "out-1.txt", Some(" 42\n")), ("notes", "notes.txt", Some("メモ"))],
                 &tail,
             );
 
@@ -4105,9 +4107,10 @@ mod tests {
 
             let ended = read::automation_run_step(tx.conn(), opening.run_step.id).expect("read").expect("row");
             assert_eq!(ended.exit_id, crate::ops::test_support::way_out(tx, ended.id, crate::model::DONE_EXIT));
-            assert_eq!(ended.report, "Read note, wrote summary and score, and 完了 to the way-out file.");
-            assert!(ended.output_tail.contains("\"file_path\":\"summary\""), "{}", ended.output_tail);
-            assert!(!ended.output_tail.contains("s1a2b3") && !ended.output_tail.contains(n.as_str()), "{}", ended.output_tail);
+            assert_eq!(ended.report, format!("Read {n}, wrote summary.md and score, and 完了 to the way-out file."));
+            assert!(ended.output_tail.contains(&format!("\"file_path\":\"{room}/summary.md\"")), "{}", ended.output_tail);
+            assert!(ended.output_tail.contains("\"file_path\":\"score\""), "{}", ended.output_tail);
+            assert!(!ended.output_tail.contains("out-1.txt") && !ended.output_tail.contains("x9y8z7"), "{}", ended.output_tail);
             let values = read::automation_run_values_of(tx.conn(), ended.id).expect("values");
             let out = |name: &str| {
                 let exits: Vec<RunDefExit> = serde_json::from_str(&opening.run_def.exits).expect("exits");
@@ -4128,9 +4131,10 @@ mod tests {
         });
     }
 
-    /// **A value output names each file by the name the step declared it under**, the room's path before
-    /// it or not, as the report does; a file output keeps what the agent wrote in it, attached and put
-    /// back as it is.
+    /// **A value output calls the files Amenbo named by the names the step declared them under**, the
+    /// room's path before them or not, as the report does, and keeps a path the step decided as it is —
+    /// even one that holds one of those names; a file output keeps what the agent wrote in it, attached
+    /// and put back as it is.
     #[test]
     fn a_clean_room_step_turns_the_names_in_its_room_back_in_its_value_outputs_only() {
         with_tx(|tx| {
@@ -4139,12 +4143,14 @@ mod tests {
             let down = read::automation_run_step(tx.conn(), opening.run_step.id).expect("read").expect("row");
             let note = down.placed_files().into_iter().find(|f| f.name == "note").expect("the input");
             let n = &note.placed_as;
-            let value = format!("Read {n}, saved {room}/s1a2b3.md and s1a2b3.md, and 完了 to x9y8z7.txt.");
-            let file = format!("Read {n} and saved s1a2b3.md.");
+            let value = format!(
+                "Read {n}, saved {room}/summary.md and summary.md, wrote {room}/out-1.txt, and 完了 to x9y8z7.txt; old/x9y8z7.txt and myout-1.txt stay."
+            );
+            let file = format!("Read {n} and saved summary.md and out-1.txt.");
             let (came, kept) = the_agent_wrote(
                 &opening,
                 &dir,
-                &[("summary", "s1a2b3.md", Some(file.as_str())), ("score", "v4c5d6.txt", Some(value.as_str()))],
+                &[("summary", "summary.md", Some(file.as_str())), ("score", "out-1.txt", Some(value.as_str()))],
                 "",
             );
 
@@ -4160,7 +4166,12 @@ mod tests {
             };
             assert_eq!(
                 out("score").and_then(|v| v.value).as_deref(),
-                Some("Read note, saved summary and summary, and 完了 to the way-out file.")
+                Some(
+                    format!(
+                        "Read {n}, saved {room}/summary.md and summary.md, wrote score, and 完了 to the way-out file; old/x9y8z7.txt and myout-1.txt stay."
+                    )
+                    .as_str()
+                )
             );
             let id = out("summary").and_then(|v| v.attachment_id).expect("attached");
             let hash = read::attachment(tx.conn(), id).expect("read").expect("row").blob_hash.expect("a blob");

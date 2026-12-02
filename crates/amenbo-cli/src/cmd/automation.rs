@@ -2803,8 +2803,8 @@ fn one_run_value(def: Option<&AutomationRunDef>, v: &AutomationRunValue) -> Stri
     format!("{way} {name} = {what}{from}")
 }
 
-/// **One file a clean-room step was handed in its room**: the name it was declared under, the name it
-/// was put down as, and where it came from — an input, or a file to read with the path it was read from
+/// **One file a clean-room step was handed in its room**: the name it was declared under, the path it
+/// was put down at, and where it came from — an input, or a file to read with the path it was read from
 /// and the attachment that keeps what it held, or that it was put down empty.
 fn one_placed(p: &amenbo_core::model::PlacedFile) -> String {
     let from = match (&p.path, p.port_id) {
@@ -2835,8 +2835,8 @@ fn span(from: Option<Timestamp>, to: Option<Timestamp>) -> String {
 mod tests {
     use super::{one_placed, tail_lines};
 
-    /// A file put down in a clean room reads as the name it was declared under and the name it was put
-    /// down as, then where it came from: the input, or the path it was read from with the attachment
+    /// A file put down in a clean room reads as the name it was declared under and the path it was put
+    /// down at, then where it came from: the input, or the path it was read from with the attachment
     /// keeping it — or that it was put down empty.
     #[test]
     fn a_placed_file_says_both_names_and_where_it_came_from() {

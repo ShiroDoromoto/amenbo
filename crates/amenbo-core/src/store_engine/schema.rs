@@ -1877,10 +1877,10 @@ datasets! {
     // the program ended by itself and the code was heard. NULL on every other step.
     //
     // `placed` is what a clean-room step was handed in its room (`AMB-D-1226`): a JSON list, one entry
-    // per file put down there, each the name the step declared it under, the random name it was put
-    // down as, and where it came from — the input's port, or the file to read's path, the attachment
-    // that keeps what it held, and whether it was put down empty for want of one. '' on every other
-    // step, and on one whose files were not put down.
+    // per file put down there, each the name the step declared it under, the path inside the room it
+    // was put down at (`AMB-D-1240`), and where it came from — the input's port, or the file to read's
+    // path, the attachment that keeps what it held, and whether it was put down empty for want of one.
+    // '' on every other step, and on one whose files were not put down.
     //
     // `room` is where a clean-room step's room is (`AMB-D-1226`): the folder chosen for it as it was
     // opened, outside every git repository, and removed once the step is closed. '' on every other step.

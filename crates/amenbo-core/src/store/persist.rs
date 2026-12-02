@@ -2091,8 +2091,8 @@ impl Store {
     /// that was not there — `None` where it goes on to start its agent
     /// ([`crate::ops::automation_report::room_placed`]).
     ///
-    /// What each file to read held is put in the blob store first, outside the transaction, as an
-    /// attachment's bytes always are.
+    /// Each file to read is put in the blob store first, from where it was put down in the room, outside
+    /// the transaction, as an attachment's bytes always are.
     pub fn automation_room_placed(
         &mut self,
         run_step_id: i64,
@@ -2102,7 +2102,7 @@ impl Store {
         let kept = placing
             .placed
             .iter()
-            .map(|one| one.read.as_deref().map(|bytes| blobs.ingest_bytes(bytes)).transpose())
+            .map(|one| one.read.as_deref().map(|path| blobs.ingest_path(path)).transpose())
             .collect::<Result<Vec<_>>>()?;
         self.write_on_run_step(run_step_id, |tx| crate::ops::automation_report::room_placed(tx, run_step_id, placing, &kept))
     }
@@ -2110,20 +2110,17 @@ impl Store {
     /// **A clean-room step's agent has ended**: write down what it came to, and answer with what the
     /// run does next, as [`Self::automation_done`] does ([`crate::ops::automation_report::room_left`]).
     ///
-    /// What it wrote to each output's file is put in the blob store first, outside the transaction, as
-    /// an attachment's bytes always are. One that no file output takes stays unreferenced, and the sweep
-    /// collects it ([`Self::gc_blobs`]).
+    /// Each output's file it wrote is put in the blob store first, as a file and held to the per-file
+    /// limit of an attachment, outside the transaction, as an attachment's bytes always are
+    /// ([`crate::ops::automation_room::outs_kept`]). One that no file output takes stays unreferenced,
+    /// and the sweep collects it ([`Self::gc_blobs`]).
     pub fn automation_room_left(
         &mut self,
         run_step_id: i64,
         left: &crate::ops::automation_report::RoomLeft,
     ) -> Result<crate::ops::automation_report::Next> {
-        let blobs = self.blobs();
-        let kept = left
-            .outs
-            .iter()
-            .map(|one| one.written.as_deref().map(|bytes| blobs.ingest_bytes(bytes)).transpose())
-            .collect::<Result<Vec<_>>>()?;
+        let kept =
+            crate::ops::automation_room::outs_kept(&left.outs, &self.config.attachment_limits, &self.blobs())?;
         self.write_on_run_step(run_step_id, |tx| crate::ops::automation_report::room_left(tx, run_step_id, left, &kept))
     }
 

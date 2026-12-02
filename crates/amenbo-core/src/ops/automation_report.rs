@@ -1066,8 +1066,8 @@ fn read_output<'a>(
 // ───────────────────────── a clean room's agent ─────────────────────────
 
 /// **What a clean-room step's agent came to**, as the app saw it once it was gone: how it ended, what
-/// it wrote in the file it names its way out in and in each output's file, and the end of what it
-/// printed — read out of its room before the room is removed.
+/// it wrote in the file it names its way out in, where each output's file it wrote is, and the end of
+/// what it printed — taken out of its room before the room is removed.
 ///
 /// An agent stopped because its run ended is not one of these: the step was closed with its run
 /// ([`super::automation_stop::ended`]), and there is no way out left to decide.
@@ -1082,8 +1082,9 @@ pub struct RoomLeft {
     pub output_tail: String,
     /// The name of the way-out file in the room ([`super::automation_step::RoomNames::exit`]).
     pub exit_file: String,
-    /// What it wrote to each output's file ([`crate::ops::automation_room::outs_written`]), read with
-    /// the names the step was opened with ([`super::automation_step::RoomNames::outs`]).
+    /// Where each output's file it wrote is in the room, and how large
+    /// ([`crate::ops::automation_room::outs_written`]), looked up with the names the step was opened
+    /// with ([`super::automation_step::RoomNames::outs`]).
     pub outs: Vec<crate::ops::automation_room::OutWritten>,
     /// The step's working folder, which a file output's place to be put back at is relative to. `None`
     /// where it has none.
@@ -1126,14 +1127,17 @@ pub enum AgentEnded {
 /// output are kept with the random names of the room turned back into the names the step declared them
 /// under (`AMB-D-1229`); a file output keeps what the agent wrote in it.
 ///
-/// `kept` is what each of [`RoomLeft::outs`] held, in the same order, already in the blob store — put
-/// there before the transaction, as an attachment's bytes always are ([`crate::ops::attachment`]).
+/// **A file output over the per-file limit of an attachment leaves by the error way out**, as
+/// [`FailureKind::BadOutput`]; so does a value output over [`crate::ops::automation_room::VALUE_MAX`].
+///
+/// `kept` is what became of each of [`RoomLeft::outs`], in the same order, in the blob store — put there
+/// before the transaction, as an attachment's bytes always are ([`crate::ops::automation_room::outs_kept`]).
 /// `None` where the agent wrote none.
 pub fn room_left(
     tx: &WriteTx<'_>,
     run_step_id: i64,
     left: &RoomLeft,
-    kept: &[Option<crate::blob::BlobRef>],
+    kept: &[Option<crate::ops::automation_room::Kept>],
 ) -> Result<Next> {
     let run_step = live_execution(tx, run_step_id)?;
     let def = def_of(tx, &run_step)?;
@@ -1182,7 +1186,7 @@ pub fn room_left(
 fn room_outs<'a>(
     taken: &'a RunDefExit,
     left: &RoomLeft,
-    kept: &[Option<crate::blob::BlobRef>],
+    kept: &[Option<crate::ops::automation_room::Kept>],
 ) -> std::result::Result<Vec<(&'a RunDefPort, Listed)>, String> {
     let mut listed = Vec::new();
     let mut missing = Vec::new();
@@ -1195,21 +1199,23 @@ fn room_outs<'a>(
             .iter()
             .enumerate()
             .find(|(_, o)| (o.out.exit_id, o.out.port_id) == (taken.id, port.id))
-            .and_then(|(n, o)| o.written.as_deref().map(|bytes| (n, o, bytes)));
-        let Some((n, out, bytes)) = found else {
+            .and_then(|(n, o)| o.written.as_ref().map(|written| (n, o, written)));
+        let Some((n, out, written)) = found else {
             if port.required {
                 missing.push(format!("\"{}\"", port.name));
             }
             continue;
         };
         let what = match port.kind {
-            AutomationPortKind::Value => Listed::Value(String::from_utf8_lossy(bytes).trim().to_string()),
-            _ => {
-                let Some(blob) = kept.get(n).and_then(Option::as_ref) else {
-                    return Err(format!("output \"{}\" was not kept", port.name));
-                };
-                Listed::File { name: attached_as(port, &out.out.room), blob: blob.clone() }
-            }
+            AutomationPortKind::Value => Listed::Value(
+                crate::ops::automation_room::value_written(written)
+                    .map_err(|why| format!("output \"{}\" {why}", port.name))?,
+            ),
+            _ => match kept.get(n).and_then(Option::as_ref) {
+                Some(Ok(blob)) => Listed::File { name: attached_as(port, &out.out.room), blob: blob.clone() },
+                Some(Err(why)) => return Err(format!("output \"{}\" was not kept: {why}", port.name)),
+                None => return Err(format!("output \"{}\" was not kept", port.name)),
+            },
         };
         listed.push((port, what));
     }
@@ -1223,16 +1229,17 @@ fn room_outs<'a>(
     Ok(listed)
 }
 
-/// **Copy each file output the agent wrote to where it is put back**, relative to the step's working
-/// folder, making the folders on the way — or say why one could not be.
+/// **Copy each file output the agent wrote to where it is put back**, from its file in the room — which
+/// is removed only once the step's transaction commits — relative to the step's working folder, making
+/// the folders on the way; or say why one could not be.
 fn put_back(taken: &RunDefExit, left: &RoomLeft) -> std::result::Result<(), String> {
     for port in taken.outs.iter().filter(|p| p.kind == AutomationPortKind::File) {
         let Some(place_at) = port.place_at.as_deref() else { continue };
-        let Some(bytes) = left
+        let Some(written) = left
             .outs
             .iter()
             .find(|o| (o.out.exit_id, o.out.port_id) == (taken.id, port.id))
-            .and_then(|o| o.written.as_deref())
+            .and_then(|o| o.written.as_ref())
         else {
             continue;
         };
@@ -1240,7 +1247,7 @@ fn put_back(taken: &RunDefExit, left: &RoomLeft) -> std::result::Result<(), Stri
             return Err(format!("output \"{}\" cannot be put back at {place_at}: the step has no working folder", port.name));
         };
         let to = folder.join(place_at);
-        let wrote = to.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&to, bytes));
+        let wrote = to.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::copy(&written.path, &to));
         if let Err(e) = wrote {
             return Err(format!("output \"{}\" could not be put back at {place_at}: {e}", port.name));
         }

@@ -3592,7 +3592,7 @@ mod tests {
         let kept: Vec<_> = placing
             .placed
             .iter()
-            .map(|one| one.read.as_deref().map(|bytes| blobs.ingest_bytes(bytes).expect("ingest")))
+            .map(|one| one.read.as_deref().map(|path| blobs.ingest_path(path).expect("ingest")))
             .collect();
         crate::ops::automation_report::room_placed(tx, opening.run_step.id, &placing, &kept).expect("recorded")
     }
@@ -3900,13 +3900,24 @@ mod tests {
     }
 
     /// What the agent of `opening` wrote, `files` being each output's file in the room by the output's
-    /// name; read out of the room and kept as the store does.
+    /// name; read out of the room and kept as the store does, to the default limits.
     fn the_agent_wrote(
         opening: &Opening,
         dir: &std::path::Path,
         files: &[(&str, &str, Option<&str>)],
         tail: &str,
-    ) -> (crate::ops::automation_report::RoomLeft, Vec<Option<crate::blob::BlobRef>>) {
+    ) -> (crate::ops::automation_report::RoomLeft, Vec<Option<crate::ops::automation_room::Kept>>) {
+        the_agent_wrote_within(opening, dir, files, tail, &crate::blob::CapacityPolicy::default())
+    }
+
+    /// [`the_agent_wrote`], each output's file held to `limits` as it is kept.
+    fn the_agent_wrote_within(
+        opening: &Opening,
+        dir: &std::path::Path,
+        files: &[(&str, &str, Option<&str>)],
+        tail: &str,
+        limits: &crate::blob::CapacityPolicy,
+    ) -> (crate::ops::automation_report::RoomLeft, Vec<Option<crate::ops::automation_room::Kept>>) {
         let room = std::path::Path::new(&opening.run_step.room);
         let exits: Vec<RunDefExit> = serde_json::from_str(&opening.run_def.exits).expect("exits");
         let mut outs = Vec::new();
@@ -3922,10 +3933,7 @@ mod tests {
         }
         let read = crate::ops::automation_room::outs_written(room, &outs).expect("read");
         let blobs = crate::blob::BlobStore::at(dir.join("blobs"));
-        let kept = read
-            .iter()
-            .map(|o| o.written.as_deref().map(|bytes| blobs.ingest_bytes(bytes).expect("ingest")))
-            .collect();
+        let kept = crate::ops::automation_room::outs_kept(&read, limits, &blobs).expect("kept");
         let mut came = left(0, None, tail);
         came.exit_file = "x9y8z7.txt".to_string();
         came.outs = read;
@@ -4049,6 +4057,60 @@ mod tests {
             assert_eq!(ended.exit_id, crate::ops::test_support::way_out(tx, ended.id, ERROR_EXIT));
             assert!(ended.report.contains("\"score\""), "{}", ended.report);
             assert_eq!(failure_said(tx, &ended), said("出力が不正", &ended.report), "nothing the agent wrote is handed on");
+            assert!(!dir.join("work/docs/out/summary.md").exists(), "nothing is put back");
+            crate::tmpdir::clear_room(std::path::Path::new(&opening.run_step.room));
+            std::fs::remove_dir_all(&dir).ok();
+        });
+    }
+
+    /// **A file output over the per-file limit of an attachment leaves by the error way out**, as a bad
+    /// output: it is not put in the blob store, nothing is handed on, and nothing is put back.
+    #[test]
+    fn a_clean_room_step_with_a_file_output_over_its_limit_hands_on_nothing() {
+        with_tx(|tx| {
+            let (opening, dir) = in_its_room_with_outputs(tx, "over-limit");
+            let limits = crate::blob::CapacityPolicy { document_max: 4, ..crate::blob::CapacityPolicy::default() };
+            let (came, kept) = the_agent_wrote_within(
+                &opening,
+                &dir,
+                &[("summary", "s1a2b3.md", Some("# まとめ")), ("score", "v4c5d6.txt", Some("42"))],
+                "",
+                &limits,
+            );
+            assert!(matches!(kept.first(), Some(Some(Err(_)))), "not put in the store: {kept:?}");
+
+            let next = crate::ops::automation_report::room_left(tx, opening.run_step.id, &came, &kept).expect("recorded");
+
+            assert!(matches!(next, crate::ops::automation_report::Next::Halted(_)), "{next:?}");
+            let ended = read::automation_run_step(tx.conn(), opening.run_step.id).expect("read").expect("row");
+            assert_eq!(ended.exit_id, crate::ops::test_support::way_out(tx, ended.id, ERROR_EXIT));
+            assert!(ended.report.contains("\"summary\" was not kept"), "{}", ended.report);
+            assert_eq!(failure_said(tx, &ended), said("出力が不正", &ended.report), "nothing the agent wrote is handed on");
+            assert!(!dir.join("work/docs/out/summary.md").exists(), "nothing is put back");
+            crate::tmpdir::clear_room(std::path::Path::new(&opening.run_step.room));
+            std::fs::remove_dir_all(&dir).ok();
+        });
+    }
+
+    /// **A value output larger than a value may hold leaves by the error way out**, as a bad output.
+    #[test]
+    fn a_clean_room_step_with_a_value_output_too_large_hands_on_nothing() {
+        with_tx(|tx| {
+            let (opening, dir) = in_its_room_with_outputs(tx, "value-too-large");
+            let large = "a".repeat(usize::try_from(crate::ops::automation_room::VALUE_MAX).expect("fits") + 1);
+            let (came, kept) = the_agent_wrote(
+                &opening,
+                &dir,
+                &[("summary", "s1a2b3.md", Some("# まとめ")), ("score", "v4c5d6.txt", Some(large.as_str()))],
+                "",
+            );
+
+            crate::ops::automation_report::room_left(tx, opening.run_step.id, &came, &kept).expect("recorded");
+
+            let ended = read::automation_run_step(tx.conn(), opening.run_step.id).expect("read").expect("row");
+            assert_eq!(ended.exit_id, crate::ops::test_support::way_out(tx, ended.id, ERROR_EXIT));
+            assert!(ended.report.contains("\"score\" is"), "{}", ended.report);
+            assert_eq!(failure_said(tx, &ended), said("出力が不正", &ended.report));
             assert!(!dir.join("work/docs/out/summary.md").exists(), "nothing is put back");
             crate::tmpdir::clear_room(std::path::Path::new(&opening.run_step.room));
             std::fs::remove_dir_all(&dir).ok();

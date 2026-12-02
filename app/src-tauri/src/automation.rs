@@ -821,7 +821,7 @@ pub fn automation_step_file_edit(
     optional: Option<bool>,
 ) -> Result<WriteAck, CmdError> {
     with_store_mut(|store| {
-        store.automation_step_file_update(id, name.as_deref(), path.as_deref(), optional)?;
+        store.automation_step_file_update(id, name.as_deref(), path.as_deref(), optional, None)?;
         Ok(())
     })?;
     Ok(WriteAck::new(&["automations", "automationActions"]))
@@ -1388,7 +1388,7 @@ pub fn automation_input_edit(
     let kind = kind.as_deref().map(port_kind).transpose()?;
     with_store_mut(|store| {
         let id = input_row(store, owner, owner_id, &name)?;
-        store.automation_port_update(id, rename.as_deref(), kind, required, None, None)?;
+        store.automation_port_update(id, rename.as_deref(), kind, required, None, None, None)?;
         Ok(())
     })?;
     Ok(WriteAck::new(&["automations", "automationActions"]))
@@ -1833,7 +1833,7 @@ pub fn automation_output_edit(
         let id = found.map(|one| one.id).ok_or_else(|| {
             amenbo_core::Error::not_found(format!("way out {exit_id} hands on no output '{name}'"))
         })?;
-        store.automation_port_update(id, None, None, None, place_at, ext)?;
+        store.automation_port_update(id, None, None, None, place_at, ext, None)?;
         Ok(())
     })?;
     Ok(WriteAck::new(&["automations", "automationActions"]))
@@ -5880,6 +5880,7 @@ mod tests {
             place_at: None,
             ext: None,
             fills,
+            room_path: None,
             created_at: amenbo_core::time::Timestamp::now(),
             updated_at: amenbo_core::time::Timestamp::now(),
         };

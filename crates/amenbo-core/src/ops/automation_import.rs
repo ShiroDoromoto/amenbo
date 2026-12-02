@@ -302,7 +302,7 @@ fn exits(tx: &WriteTx<'_>, owner: AutomationOwner, owner_id: i64, exits: &[ExitF
                 automation::port_add(tx, AutomationPortOwner::Exit, row.id, out, &port.name, port.kind, port.required)?;
             if port.place_at.is_some() || port.ext.is_some() {
                 let (place_at, ext) = (port.place_at.as_deref(), port.ext.as_deref());
-                automation::port_update(tx, added.id, None, None, None, Some(place_at), Some(ext))?;
+                automation::port_update(tx, added.id, None, None, None, Some(place_at), Some(ext), None)?;
             }
         }
     }
@@ -416,7 +416,7 @@ mod tests {
         automation::port_add(tx, AutomationPortOwner::Exit, done, out_of, "結果", value, false).expect("output");
         let summary = automation::port_add(tx, AutomationPortOwner::Exit, done, out_of, "まとめ", AutomationPortKind::File, false)
             .expect("a file output");
-        automation::port_update(tx, summary.id, None, None, None, Some(Some("docs/summary.md")), Some(Some(".md")))
+        automation::port_update(tx, summary.id, None, None, None, Some(Some("docs/summary.md")), Some(Some(".md")), None)
             .expect("put back, with an extension");
         automation::port_add(tx, AutomationPortOwner::Action, action.id, into, "前から", value, false).expect("input");
         automation::cfg_add(tx, action.id, "深さ", AutomationCfgKind::Number, false, None).expect("setting");

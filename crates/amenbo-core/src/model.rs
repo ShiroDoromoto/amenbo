@@ -2592,6 +2592,12 @@ pub struct AutomationPort {
     /// the JSON when `None`, as `place_at` is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fills: Option<AutomationPortFill>,
+    /// **Where this port's file is put inside the clean room's temporary folder**, relative to it
+    /// (`src/score.abc`) — an input (value or file) of a clean-room step, or a file output of one of its
+    /// ways out, alone. Whoever builds the step decides it: the room names nothing at random
+    /// (`AMB-D-1240`). Left out of the JSON when unwritten, as `place_at` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_path: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -2658,6 +2664,11 @@ pub struct AutomationStepFile {
     /// as [`AutomationStep::clean_room`] is.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
+    /// **Where the file is put inside the clean room's temporary folder**, relative to it, as
+    /// [`AutomationPort::room_path`] is — a clean-room step's file alone. Left out of the JSON when
+    /// unwritten.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_path: Option<String>,
     pub order_key: String,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
@@ -3409,6 +3420,10 @@ pub struct RunDefPort {
     /// every port a person declared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fills: Option<AutomationPortFill>,
+    /// Where the port's file is put inside the clean room's temporary folder
+    /// ([`AutomationPort::room_path`]). `None` outside a clean room, and on a row written before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_path: Option<String>,
 }
 
 /// One file the step is handed to read, as [`AutomationRunDef::files`] holds it
@@ -3422,6 +3437,10 @@ pub struct RunDefFile {
     pub path: String,
     #[serde(default)]
     pub optional: bool,
+    /// Where the file is put inside the clean room's temporary folder
+    /// ([`AutomationStepFile::room_path`]). `None` outside a clean room, and on a row written before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_path: Option<String>,
 }
 
 /// One MCP server the step is handed, as [`AutomationRunDef::mcp`] holds it ([`AutomationStepMcp`]).

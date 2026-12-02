@@ -421,6 +421,7 @@ fn failure_outputs(tx: &WriteTx<'_>, exit_id: i64) -> Result<()> {
             place_at: None,
             ext: None,
             fills: Some(fills),
+            room_path: None,
             created_at: now,
             updated_at: now,
         };
@@ -948,7 +949,9 @@ pub fn action_save(tx: &WriteTx<'_>, action_id: i64) -> Result<AutomationActionV
     if !unmet.is_empty() {
         return Err(automation_run::not_ready_to_save_action(&action.name, &unmet));
     }
-    let unchanged = match read::automation_action_version_latest(tx.conn(), action_id)? {
+    let latest = read::automation_action_version_latest(tx.conn(), action_id)?;
+    room_paths_checked(tx.conn(), action_id, latest.is_none())?;
+    let unchanged = match latest {
         Some(latest) if ActionDef::live(tx.conn(), action_id)?.is(&latest)? => Some(latest),
         _ => None,
     };
@@ -4133,6 +4136,7 @@ pub fn step_file_add(
         name,
         path,
         optional,
+        room_path: None,
         order_key,
         created_at: now,
         updated_at: now,
@@ -4141,14 +4145,16 @@ pub fn step_file_add(
     Ok(file)
 }
 
-/// Change a file a step reads: its name, where it is, or whether the step goes on without it. Only the
-/// `Some` fields are written.
+/// Change a file a step reads: its name, where it is, whether the step goes on without it, or where it
+/// is put inside the clean room ([`room_path_written`]). Only the `Some` fields are written, and
+/// `room_path` with `Some(None)` takes it off.
 pub fn step_file_update(
     tx: &WriteTx<'_>,
     id: i64,
     name: Option<&str>,
     path: Option<&str>,
     optional: Option<bool>,
+    room_path: Option<Option<&str>>,
 ) -> Result<AutomationStepFile> {
     let before = live_step_file(tx, id)?;
     rewritable(tx, Def::Step(before.step_id))?;
@@ -4163,6 +4169,10 @@ pub fn step_file_update(
     }
     if let Some(optional) = optional {
         after.optional = optional;
+    }
+    if let Some(room_path) = room_path {
+        let step = live_step(tx, before.step_id)?;
+        after.room_path = room_path_written(tx, &step, RoomHolder::File(id), room_path)?;
     }
     after.updated_at = Timestamp::now();
     emit_update(tx, record::automation_step_file(&before), record::automation_step_file(&after))?;
@@ -4699,6 +4709,7 @@ pub(crate) fn declare_port(
         place_at: None,
         ext: None,
         fills: None,
+        room_path: None,
         created_at: now,
         updated_at: now,
     };
@@ -4707,12 +4718,16 @@ pub(crate) fn declare_port(
 }
 
 /// Change a port's name, what it carries, whether it is required, or, on a file output, where its file
-/// is put back and the extension it is named with. Only the `Some` fields are written, and `place_at` or
-/// `ext` with `Some(None)` takes it off. A port that ends up with either while it is not a file output is
-/// refused ([`checked_file_out`]).
+/// is put back and the extension it is named with. On a clean-room step's input or file output, where its
+/// file is put inside the room ([`room_path_written`]). Only the `Some` fields are written, and
+/// `place_at`, `ext` or `room_path` with `Some(None)` takes it off. A port that ends up with `place_at`
+/// or `ext` while it is not a file output is refused ([`checked_file_out`]), and one that ends up with a
+/// `room_path` while it is neither an input carrying a value or a file nor a file output is refused too
+/// ([`checked_room_port`]).
 ///
 /// Renaming leaves every wire on the port standing: a wire keys the port it joins, not its name
 /// (`AMB-D-961`).
+#[allow(clippy::too_many_arguments)]
 pub fn port_update(
     tx: &WriteTx<'_>,
     id: i64,
@@ -4721,6 +4736,7 @@ pub fn port_update(
     required: Option<bool>,
     place_at: Option<Option<&str>>,
     ext: Option<Option<&str>>,
+    room_path: Option<Option<&str>>,
 ) -> Result<AutomationPort> {
     let before = live_port(tx, id)?;
     rewritable(tx, def_of_port_owner(tx, before.owner_kind, before.owner_id)?)?;
@@ -4762,6 +4778,15 @@ pub fn port_update(
         after.ext = ext.map(checked_ext).transpose()?;
     }
     checked_file_out(&after)?;
+    let step = room_step_of_port(tx, &after)?;
+    if let Some(room_path) = room_path {
+        after.room_path = match &step {
+            Some(step) if room_port(&after) => room_path_written(tx, step, RoomHolder::Port(id), room_path)?,
+            _ if room_path.is_none() => None,
+            _ => return Err(not_a_room_port(&after)),
+        };
+    }
+    checked_room_port(&after, step.is_some())?;
     after.updated_at = Timestamp::now();
     emit_update(tx, record::automation_port(&before), record::automation_port(&after))?;
     Ok(after)
@@ -4786,6 +4811,11 @@ fn checked_file_out(port: &AutomationPort) -> Result<()> {
 /// **A path a step reads or puts a file back at**: one file, relative to the step's working folder, and
 /// inside it. An absolute path, a `..` that climbs out and a path ending in a folder are refused.
 fn checked_relative_path(what: &str, path: &str) -> Result<String> {
+    checked_path_inside(what, "the working folder", path)
+}
+
+/// [`checked_relative_path`], for a path inside `folder`, which the refusal names.
+fn checked_path_inside(what: &str, folder: &str, path: &str) -> Result<String> {
     use std::path::Component;
     let path = path.trim();
     if path.is_empty() {
@@ -4800,9 +4830,9 @@ fn checked_relative_path(what: &str, path: &str) -> Result<String> {
         match part {
             Component::Normal(_) => names_a_file = true,
             Component::CurDir => {}
-            Component::ParentDir => return refused("climbs out of the working folder with '..'"),
+            Component::ParentDir => return refused(&format!("climbs out of {folder} with '..'")),
             Component::RootDir | Component::Prefix(_) => {
-                return refused("is not relative to the working folder");
+                return refused(&format!("is not relative to {folder}"));
             }
         }
     }
@@ -4810,6 +4840,194 @@ fn checked_relative_path(what: &str, path: &str) -> Result<String> {
         return refused("names no file");
     }
     Ok(path.to_string())
+}
+
+// ───────────────────────────── where a clean-room step's files go in the room ─────────────────────────────
+
+/// **Which row a path inside the clean room belongs to** — a port or a file the step is handed. The two
+/// are told apart because their ids are counted apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RoomHolder {
+    Port(i64),
+    File(i64),
+}
+
+/// One file a clean-room step has in its room: the row it belongs to, how a refusal names that row, and
+/// the path it says, or `None` where it says none yet.
+struct RoomPath {
+    holder: RoomHolder,
+    said: String,
+    path: Option<String>,
+}
+
+/// **Whether a port has a file in a clean room** (`AMB-D-1240`): an input carrying a value or a file,
+/// which the room puts down for the agent to read, or a file output a person declared, which the agent
+/// writes there. A value output is written to a file Amenbo names, and an output Amenbo fills is never
+/// written by the agent, so neither has one. A task port has none either: a clean-room step declares
+/// none ([`not_a_task_port_in_a_clean_room`]).
+fn room_port(port: &AutomationPort) -> bool {
+    match port.direction {
+        AutomationPortDirection::In => {
+            matches!(port.kind, AutomationPortKind::Value | AutomationPortKind::File)
+        }
+        AutomationPortDirection::Out => port.kind == AutomationPortKind::File && port.fills.is_none(),
+    }
+}
+
+/// **The step a port would have a file in the room of**: [`step_of_port_owner`], but `None` for an
+/// output on the error way out. A step that fell over writes nothing in the room, so the room names no
+/// file for any output of that way out.
+fn room_step_of_port(tx: &WriteTx<'_>, port: &AutomationPort) -> Result<Option<AutomationStep>> {
+    if port.owner_kind == AutomationPortOwner::Exit && live_exit(tx, port.owner_id)?.name == ERROR_EXIT {
+        return Ok(None);
+    }
+    step_of_port_owner(tx, port.owner_kind, port.owner_id)
+}
+
+/// The refusal of a path inside the clean room on a port that has no file there ([`room_port`],
+/// [`room_step_of_port`]).
+fn not_a_room_port(port: &AutomationPort) -> Error {
+    Error::invalid(format!(
+        "port '{}' is neither an input of a step carrying a value or a file nor a file output of a step's \
+         way out other than the error one, and only those say where their file is put inside the clean \
+         room — take the path off to change what it carries",
+        port.name
+    ))
+}
+
+/// **A port that says where its file goes in the clean room still has a file there**, read off the port
+/// as it is to be saved, so a kind changed under a path is refused as [`checked_file_out`] refuses one.
+/// `on_a_step` says whether the port is a step's input or an output on a step's way out other than the
+/// error one ([`room_step_of_port`]).
+fn checked_room_port(port: &AutomationPort, on_a_step: bool) -> Result<()> {
+    if port.room_path.is_none() || (on_a_step && room_port(port)) {
+        return Ok(());
+    }
+    Err(not_a_room_port(port))
+}
+
+/// **Where a file of a clean-room step goes inside the room**, as `holder` is to be written with it
+/// (`AMB-D-1240`): `None` takes it off. A path is one file, relative to the room's temporary folder
+/// ([`checked_path_inside`]), and is refused where it overlaps another path of the same step
+/// ([`room_paths_overlap`]). Refused on a step not run in a clean room: no room is made for it.
+///
+/// **A step taken out of its clean room keeps the paths it had.** Nothing reads them outside a room, and
+/// they are there again when it is put back in.
+fn room_path_written(
+    tx: &WriteTx<'_>,
+    step: &AutomationStep,
+    holder: RoomHolder,
+    room_path: Option<&str>,
+) -> Result<Option<String>> {
+    let Some(path) = room_path else { return Ok(None) };
+    if !step.clean_room {
+        return Err(Error::invalid(format!(
+            "step '{}' is not run in a clean room, and only a step run in one says where its files go \
+             inside the room — put it in a clean room first",
+            step.name
+        )));
+    }
+    let path = checked_path_inside("the path inside the clean room", "the clean room's folder", path)?;
+    let paths = room_paths_of_step(tx.conn(), step.id)?;
+    let one = paths.iter().find(|p| p.holder == holder).map_or("this file", |p| p.said.as_str());
+    for other in paths.iter().filter(|p| p.holder != holder) {
+        let Some(theirs) = other.path.as_deref() else { continue };
+        if room_paths_overlap(&path, theirs) {
+            return Err(room_paths_collide(&step.name, one, &path, &other.said, theirs));
+        }
+    }
+    Ok(Some(path))
+}
+
+/// The refusal of two paths of one clean-room step that overlap inside the room: `one` going to `path`,
+/// and `other` to `theirs`.
+fn room_paths_collide(step: &str, one: &str, path: &str, other: &str, theirs: &str) -> Error {
+    Error::invalid(format!(
+        "in step '{step}', {one} goes to '{path}' inside the clean room, which overlaps '{theirs}', where \
+         {other} goes — give each file a path of its own (two paths that differ only in upper and lower \
+         case are the same path, and a file cannot sit where another path makes a folder)"
+    ))
+}
+
+/// **Every file a clean-room step has in its room**, with the path each says, in the order its inputs,
+/// the outputs of its ways out but the error one, and the files it is handed are listed: what overlap
+/// is asked of, and what a save asks to say a path.
+fn room_paths_of_step(conn: &Connection, step_id: i64) -> Result<Vec<RoomPath>> {
+    let (into, out) = (AutomationPortDirection::In, AutomationPortDirection::Out);
+    let mut paths = Vec::new();
+    for port in read::automation_ports_of(conn, AutomationPortOwner::Step, step_id, into)? {
+        if room_port(&port) {
+            let said = format!("the input '{}'", port.name);
+            paths.push(RoomPath { holder: RoomHolder::Port(port.id), said, path: port.room_path });
+        }
+    }
+    let ways_out = read::automation_exits_of(conn, AutomationOwner::Step, step_id)?;
+    for exit in ways_out.into_iter().filter(|x| x.name != ERROR_EXIT) {
+        for port in read::automation_ports_of(conn, AutomationPortOwner::Exit, exit.id, out)? {
+            if room_port(&port) {
+                let said = format!("the output '{}' of the way out '{}'", port.name, exit.name);
+                paths.push(RoomPath { holder: RoomHolder::Port(port.id), said, path: port.room_path });
+            }
+        }
+    }
+    for file in read::automation_step_files_of(conn, step_id)? {
+        let said = format!("the file '{}'", file.name);
+        paths.push(RoomPath { holder: RoomHolder::File(file.id), said, path: file.room_path });
+    }
+    Ok(paths)
+}
+
+/// **Whether two paths inside the clean room overlap**: the same file, or one sitting where the other
+/// makes a folder (`src` and `src/score.abc`). Upper and lower case are not told apart, since the folder
+/// may be on a disk that does not tell them apart, and `.` is read past.
+fn room_paths_overlap(a: &str, b: &str) -> bool {
+    let parts = |path: &str| -> Vec<String> {
+        std::path::Path::new(path)
+            .components()
+            .filter_map(|part| match part {
+                std::path::Component::Normal(name) => Some(name.to_string_lossy().to_lowercase()),
+                _ => None,
+            })
+            .collect()
+    };
+    let (a, b) = (parts(a), parts(b));
+    let shorter = a.len().min(b.len());
+    a[..shorter] == b[..shorter]
+}
+
+/// **Every clean-room step of an action says where each of its files goes, and no two of them overlap**
+/// (`AMB-D-1240`) — asked by [`action_save`], since a port or a file is written one row at a time.
+///
+/// `required` says whether a file with no path is refused. A store written before the path existed holds
+/// none on any row, and is given them later; until then only an action nobody has saved yet is asked
+/// for them, so an action saved before is saved again as it was.
+fn room_paths_checked(conn: &Connection, action_id: i64, required: bool) -> Result<()> {
+    for step in read::automation_action_steps_of(conn, action_id)? {
+        if !step.clean_room {
+            continue;
+        }
+        let paths = room_paths_of_step(conn, step.id)?;
+        if required {
+            let missing: Vec<&str> = paths.iter().filter(|p| p.path.is_none()).map(|p| p.said.as_str()).collect();
+            if !missing.is_empty() {
+                return Err(Error::invalid(format!(
+                    "step '{}' is run in a clean room, and does not say where {} goes inside the room — give \
+                     each a path inside the clean room",
+                    step.name,
+                    missing.join(", ")
+                )));
+            }
+        }
+        let said: Vec<(&str, &str)> =
+            paths.iter().filter_map(|p| Some((p.said.as_str(), p.path.as_deref()?))).collect();
+        for (i, &(one, path)) in said.iter().enumerate() {
+            let later = said[i + 1..].iter().find(|&&(_, theirs)| room_paths_overlap(path, theirs));
+            if let Some(&(other, theirs)) = later {
+                return Err(room_paths_collide(&step.name, one, path, other, theirs));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The extension a file output's file is named with: a dot and what follows it (`.json`), with no
@@ -7011,7 +7229,7 @@ mod tests {
                     true,
                 )
                 .expect("declare a value");
-                port_update(tx, note.id, None, Some(AutomationPortKind::TaskTake), None, None, None)
+                port_update(tx, note.id, None, Some(AutomationPortKind::TaskTake), None, None, None, None)
                     .expect_err("turning an output into the task taken is refused");
                 assert_eq!(live_port(tx, note.id).expect("read").kind, AutomationPortKind::Value);
             }
@@ -7027,7 +7245,7 @@ mod tests {
                 true,
             )
             .expect("an input reads the task taken");
-            port_update(tx, input.id, None, Some(AutomationPortKind::TaskTake), Some(false), None, None)
+            port_update(tx, input.id, None, Some(AutomationPortKind::TaskTake), Some(false), None, None, None)
                 .expect("an input may stay the task taken");
         });
     }
@@ -7789,14 +8007,14 @@ mod tests {
             let kind = read::automation_port_by_name(tx.conn(), AutomationPortOwner::Exit, error.id, out, "種類")
                 .expect("read")
                 .expect("the kind");
-            assert!(port_update(tx, kind.id, Some("区分"), None, None, None, None).is_err(), "not renamed");
-            assert!(port_update(tx, kind.id, None, None, Some(true), None, None).is_err(), "not changed");
+            assert!(port_update(tx, kind.id, Some("区分"), None, None, None, None, None).is_err(), "not renamed");
+            assert!(port_update(tx, kind.id, None, None, Some(true), None, None, None).is_err(), "not changed");
             assert!(port_delete(tx, kind.id).is_err(), "not deleted");
             let mine = |name: &str| port_add(tx, AutomationPortOwner::Exit, error.id, out, name, AutomationPortKind::Value, false);
             let taken = mine("理由").unwrap_err();
             assert!(taken.to_string().contains("Amenbo fills"), "{taken}");
             let own = mine("詳しく").expect("a person's own output beside them");
-            assert!(port_update(tx, own.id, Some("時刻"), None, None, None, None).is_err(), "nor renamed onto one");
+            assert!(port_update(tx, own.id, Some("時刻"), None, None, None, None, None).is_err(), "nor renamed onto one");
             port_delete(tx, own.id).expect("theirs goes as any does");
         });
     }
@@ -8024,8 +8242,8 @@ mod tests {
             let wire = wire_add(tx, on, from.id, None, "差分", to.id, "差分").expect("wire");
             assert_eq!((wire.from_port_id, wire.to_port_id), (out.id, into.id));
 
-            port_update(tx, out.id, Some("変更点"), None, None, None, None).expect("rename the output");
-            port_update(tx, into.id, Some("見る差分"), None, None, None, None).expect("rename the input");
+            port_update(tx, out.id, Some("変更点"), None, None, None, None, None).expect("rename the output");
+            port_update(tx, into.id, Some("見る差分"), None, None, None, None, None).expect("rename the input");
             assert_eq!(
                 read::automation_wire(tx.conn(), wire.id).expect("read").map(|w| (w.from_port_id, w.to_port_id)),
                 Some((out.id, into.id)),
@@ -8123,7 +8341,7 @@ mod tests {
 
             exit_delete(tx, gone_exit.id).expect("delete the way out");
             port_delete(tx, outs[1].id).expect("delete the output");
-            port_update(tx, outs[0].id, Some("変更点"), None, None, None, None).expect("rename the output");
+            port_update(tx, outs[0].id, Some("変更点"), None, None, None, None, None).expect("rename the output");
             step_delete(tx, gone_step.id).expect("delete the step");
             action_version_add(tx, action.id).expect("save version 2");
             let moved = placement_version_set(tx, placed.id, 2).expect("onto version 2");
@@ -8264,7 +8482,7 @@ mod tests {
             )
             .expect("read")
             .expect("the input");
-            port_update(tx, into.id, None, Some(AutomationPortKind::File), None, None, None).expect("retype it");
+            port_update(tx, into.id, None, Some(AutomationPortKind::File), None, None, None, None).expect("retype it");
             let (wire, drawn) = draw_wire(
                 tx,
                 AutomationPictureOwner::Automation,
@@ -9209,7 +9427,7 @@ mod tests {
             let plain_out = port_add(tx, on_exit, done.id, out, "結果", value, false).expect("a value output");
             for port in [&plain_in, &plain_out] {
                 assert!(
-                    refused(port_update(tx, port.id, None, Some(make), None, None, None)),
+                    refused(port_update(tx, port.id, None, Some(make), None, None, None, None)),
                     "{} changed to task_make",
                     port.name
                 );
@@ -9282,13 +9500,13 @@ mod tests {
                 );
             }
             assert!(matches!(step_file_add(tx, step.id, "計画", "other.md", false), Err(Error::Invalid(_))), "a name taken");
-            assert!(matches!(step_file_update(tx, notes.id, Some("計画"), None, None), Err(Error::Invalid(_))));
-            assert!(matches!(step_file_update(tx, notes.id, None, Some("../x"), None), Err(Error::Invalid(_))));
+            assert!(matches!(step_file_update(tx, notes.id, Some("計画"), None, None, None), Err(Error::Invalid(_))));
+            assert!(matches!(step_file_update(tx, notes.id, None, Some("../x"), None, None), Err(Error::Invalid(_))));
             assert_eq!(read::automation_step_file(tx.conn(), notes.id).unwrap().unwrap(), notes, "a refusal writes nothing");
 
-            let rewritten = step_file_update(tx, notes.id, Some("覚え書き"), Some("memo.md"), Some(false)).expect("rewrite");
+            let rewritten = step_file_update(tx, notes.id, Some("覚え書き"), Some("memo.md"), Some(false), None).expect("rewrite");
             assert_eq!((rewritten.name.as_str(), rewritten.path.as_str(), rewritten.optional), ("覚え書き", "memo.md", false));
-            step_file_update(tx, plan.id, Some("計画"), None, None).expect("keep its own name");
+            step_file_update(tx, plan.id, Some("計画"), None, None, None).expect("keep its own name");
             step_file_delete(tx, plan.id).expect("take it off");
             assert_eq!(read::automation_step_files_of(tx.conn(), step.id).unwrap(), vec![rewritten]);
 
@@ -9311,28 +9529,28 @@ mod tests {
             let file = port_add(tx, AutomationPortOwner::Exit, exit.id, out, "計画", AutomationPortKind::File, false)
                 .expect("a file output");
             assert_eq!((file.place_at.clone(), file.ext.clone()), (None, None), "it says nothing at first");
-            let set = port_update(tx, file.id, None, None, None, Some(Some("docs/plan.md")), Some(Some(".json")))
+            let set = port_update(tx, file.id, None, None, None, Some(Some("docs/plan.md")), Some(Some(".json")), None)
                 .expect("say where it goes");
             assert_eq!(set.place_at.as_deref(), Some("docs/plan.md"));
             assert_eq!(set.ext.as_deref(), Some(".json"));
             for (place_at, ext) in [(Some(Some("/tmp/plan.md")), None), (Some(Some("../plan.md")), None), (None, Some(Some("json"))), (None, Some(Some(".")))] {
                 assert!(
-                    matches!(port_update(tx, file.id, None, None, None, place_at, ext), Err(Error::Invalid(_))),
+                    matches!(port_update(tx, file.id, None, None, None, place_at, ext, None), Err(Error::Invalid(_))),
                     "{place_at:?} {ext:?}"
                 );
             }
             assert!(
-                matches!(port_update(tx, file.id, None, Some(AutomationPortKind::Value), None, None, None), Err(Error::Invalid(_))),
+                matches!(port_update(tx, file.id, None, Some(AutomationPortKind::Value), None, None, None, None), Err(Error::Invalid(_))),
                 "a value does not go anywhere"
             );
-            let value = port_update(tx, file.id, None, Some(AutomationPortKind::Value), None, Some(None), Some(None))
+            let value = port_update(tx, file.id, None, Some(AutomationPortKind::Value), None, Some(None), Some(None), None)
                 .expect("taken off, and the kind changed");
             assert_eq!((value.place_at, value.ext), (None, None));
 
             let input = port_add(tx, AutomationPortOwner::Step, step.id, AutomationPortDirection::In, "仕様", AutomationPortKind::File, false)
                 .expect("a file input");
             assert!(
-                matches!(port_update(tx, input.id, None, None, None, Some(Some("spec.md")), None), Err(Error::Invalid(_))),
+                matches!(port_update(tx, input.id, None, None, None, Some(Some("spec.md")), None, None), Err(Error::Invalid(_))),
                 "an input is not put back anywhere"
             );
         });
@@ -9365,7 +9583,7 @@ mod tests {
             assert!(read::automation_step_file(tx.conn(), read_one.id).unwrap().is_none());
             assert!(!action_unsaved(tx.conn(), action.id).expect("unsaved"));
 
-            port_update(tx, file.id, None, None, None, Some(Some("docs/plan.md")), None).expect("say where it goes");
+            port_update(tx, file.id, None, None, None, Some(Some("docs/plan.md")), None, None).expect("say where it goes");
             assert!(action_unsaved(tx.conn(), action.id).expect("unsaved"), "where it goes is part of the version");
             let read_one = step_file_add(tx, step.id, "仕様", "spec.md", true).expect("hand it a file");
             let saved = action_save(tx, action.id).expect("save again");
@@ -9376,10 +9594,156 @@ mod tests {
             assert_eq!(kept.place_at.as_deref(), Some("docs/plan.md"));
 
             step_file_delete(tx, read_one.id).expect("take it off");
-            port_update(tx, file.id, None, None, None, Some(None), None).expect("take the place off");
+            port_update(tx, file.id, None, None, None, Some(None), None, None).expect("take the place off");
             action_discard(tx, action.id).expect("go back to the version");
             assert_eq!(read::automation_step_file(tx.conn(), read_one.id).unwrap(), Some(read_one), "back under its id");
             assert_eq!(live_port(tx, file.id).unwrap().place_at.as_deref(), Some("docs/plan.md"));
+        });
+    }
+
+    /// **A clean-room step says where each of its files goes inside the room** (`AMB-D-1240`): an input
+    /// carrying a value or a file, a file output of one of its ways out, and a file it is handed, each at
+    /// a path of its own, folders and all. An empty path, an absolute one, a `..` and a folder are
+    /// refused, as is a path that overlaps another of the same step — the same file whatever its upper
+    /// and lower case, or one sitting where the other makes a folder. A value output, an output on the
+    /// error way out, an action's input and a step outside a clean room say none. A refusal writes
+    /// nothing.
+    #[test]
+    fn a_clean_room_step_says_where_its_files_go_inside_the_room() {
+        with_tx(|tx| {
+            let action = action_add(tx, None, "確かめる", "").expect("add action");
+            let step = step_add(tx, action.id, NewStep { clean_room: true, ..NewStep::new("読む", "read") })
+                .expect("a step in a clean room");
+            let (into, out) = (AutomationPortDirection::In, AutomationPortDirection::Out);
+            let (value, file) = (AutomationPortKind::Value, AutomationPortKind::File);
+            let score = port_add(tx, AutomationPortOwner::Step, step.id, into, "楽譜", value, true).expect("input");
+            let sample = port_add(tx, AutomationPortOwner::Step, step.id, into, "見本", file, false).expect("input");
+            let done = read::automation_exit_by_name(tx.conn(), AutomationOwner::Step, step.id, None)
+                .unwrap()
+                .expect("the done way out");
+            let clean = port_add(tx, AutomationPortOwner::Exit, done.id, out, "清書", file, true).expect("output");
+            let points = port_add(tx, AutomationPortOwner::Exit, done.id, out, "点数", value, true).expect("output");
+            let spec = step_file_add(tx, step.id, "仕様", "docs/spec.md", false).expect("a file to read");
+            assert_eq!(score.room_path, None, "a port says nothing at first");
+            assert_eq!(spec.room_path, None, "and so does a file");
+
+            let set = port_update(tx, score.id, None, None, None, None, None, Some(Some("src/score.abc"))).expect("set");
+            assert_eq!(set.room_path.as_deref(), Some("src/score.abc"));
+            assert_eq!(live_port(tx, score.id).unwrap().room_path.as_deref(), Some("src/score.abc"), "read back");
+            let set = step_file_update(tx, spec.id, None, None, None, Some(Some("docs/spec.md"))).expect("set");
+            assert_eq!(set.room_path.as_deref(), Some("docs/spec.md"));
+            port_update(tx, clean.id, None, None, None, None, None, Some(Some("out/clean.abc"))).expect("an output");
+
+            let refused = |port: i64, path: &str| {
+                matches!(port_update(tx, port, None, None, None, None, None, Some(Some(path))), Err(Error::Invalid(_)))
+            };
+            for path in ["", "  ", "/tmp/sample.abc", "../sample.abc", "src/../../sample.abc", "src/", "."] {
+                assert!(refused(sample.id, path), "{path:?}");
+            }
+            for path in ["src/score.abc", "SRC/Score.ABC", "./src/score.abc", "src", "src/score.abc/more", "Docs/Spec.md"] {
+                assert!(refused(sample.id, path), "overlaps: {path:?}");
+            }
+            assert!(refused(points.id, "points.txt"), "a value output's file is Amenbo's to name");
+            let error = read::automation_exit_by_name(tx.conn(), AutomationOwner::Step, step.id, Some(ERROR_EXIT))
+                .unwrap()
+                .expect("the error way out");
+            let why = port_add(tx, AutomationPortOwner::Exit, error.id, out, "経緯", file, false).expect("output");
+            assert!(refused(why.id, "why.md"), "a step that fell over writes nothing in the room");
+            let taken = step_file_update(tx, spec.id, None, None, None, Some(Some("OUT/clean.abc")));
+            assert!(matches!(taken, Err(Error::Invalid(_))), "a file overlaps an output too");
+            assert_eq!(live_port(tx, sample.id).unwrap().room_path, None, "a refusal writes nothing");
+            assert_eq!(live_port(tx, points.id).unwrap().room_path, None);
+            assert_eq!(live_step_file(tx, spec.id).unwrap().room_path.as_deref(), Some("docs/spec.md"));
+
+            let set = port_update(tx, sample.id, None, None, None, None, None, Some(Some("src/sample/one.abc")))
+                .expect("a folder of its own");
+            assert_eq!(set.room_path.as_deref(), Some("src/sample/one.abc"));
+            let kept = port_update(tx, sample.id, Some("例"), None, None, None, None, None).expect("rename it");
+            assert_eq!(kept.room_path.as_deref(), Some("src/sample/one.abc"), "a rename keeps the path");
+            let changed = port_update(tx, clean.id, None, Some(value), None, None, None, None);
+            assert!(matches!(changed, Err(Error::Invalid(_))), "a value output under a path is refused");
+            let cleared = port_update(tx, score.id, None, None, None, None, None, Some(None)).expect("take it off");
+            assert_eq!(cleared.room_path, None);
+            port_update(tx, sample.id, None, None, None, None, None, Some(Some("src/score.abc")))
+                .expect("a path taken off is free again");
+
+            let outside = step_add(tx, action.id, NewStep::new("書く", "write")).expect("a step outside");
+            let input = port_add(tx, AutomationPortOwner::Step, outside.id, into, "下書き", value, true).expect("input");
+            assert!(refused(input.id, "draft.md"), "no room is made for a step outside one");
+            let read_one = step_file_add(tx, outside.id, "メモ", "memo.md", false).expect("a file to read");
+            let refused_file = step_file_update(tx, read_one.id, None, None, None, Some(Some("memo.md")));
+            assert!(matches!(refused_file, Err(Error::Invalid(_))));
+            let of_action = port_add(tx, AutomationPortOwner::Action, action.id, into, "前から", value, false)
+                .expect("an action's input");
+            assert!(refused(of_action.id, "before.md"), "an action is not run in a room");
+
+            step_update(tx, step.id, None, None, None, None, None, None, None, None, None, None, None, Some(false))
+                .expect("out of the clean room");
+            assert_eq!(live_port(tx, sample.id).unwrap().room_path.as_deref(), Some("src/score.abc"), "kept");
+        });
+    }
+
+    /// **Two paths inside the clean room overlap** where they name the same file whatever its upper and
+    /// lower case, or where one sits where the other makes a folder — and not where they only begin alike.
+    #[test]
+    fn paths_inside_the_room_overlap_on_the_same_file_and_on_a_folder() {
+        for (a, b) in [
+            ("score.abc", "score.abc"),
+            ("score.abc", "Score.ABC"),
+            ("./src/score.abc", "src/score.abc"),
+            ("src", "src/score.abc"),
+            ("SRC/score.abc", "src"),
+            ("ノート.md", "ノート.md"),
+        ] {
+            assert!(room_paths_overlap(a, b), "{a} {b}");
+        }
+        for (a, b) in [("src/score.abc", "src/score.abc.bak"), ("src", "src2/score.abc"), ("a/b.md", "b/a.md")] {
+            assert!(!room_paths_overlap(a, b), "{a} {b}");
+        }
+    }
+
+    /// **An action nobody has saved is saved only where each file of its clean-room steps says where it
+    /// goes inside the room** (`AMB-D-1240`). An action saved before is saved again with a file that says
+    /// none: a store written before the path existed holds none on any row. Where a path goes is part of
+    /// the version, and comes back with the draft thrown away.
+    #[test]
+    fn an_action_is_saved_first_only_where_its_clean_room_files_say_where_they_go() {
+        with_tx(|tx| {
+            let action = action_add(tx, None, "確かめる", "").expect("add action");
+            let step = fill(tx, action.id);
+            step_update(tx, step.id, None, None, None, None, None, None, None, None, None, None, None, Some(true))
+                .expect("into a clean room");
+            let into = AutomationPortDirection::In;
+            let score = port_add(tx, AutomationPortOwner::Step, step.id, into, "楽譜", AutomationPortKind::File, false)
+                .expect("an input");
+            let spec = step_file_add(tx, step.id, "仕様", "docs/spec.md", false).expect("a file to read");
+            let error = read::automation_exit_by_name(tx.conn(), AutomationOwner::Step, step.id, Some(ERROR_EXIT))
+                .unwrap()
+                .expect("the error way out");
+            let (out, file) = (AutomationPortDirection::Out, AutomationPortKind::File);
+            port_add(tx, AutomationPortOwner::Exit, error.id, out, "経緯", file, false)
+                .expect("an output on the error way out, which has no file in the room");
+
+            let refused = action_save(tx, action.id);
+            assert!(matches!(&refused, Err(Error::Invalid(m)) if m.to_string().contains("楽譜")), "{refused:?}");
+            port_update(tx, score.id, None, None, None, None, None, Some(Some("score.abc"))).expect("say where");
+            assert!(matches!(action_save(tx, action.id), Err(Error::Invalid(_))), "the file says nothing yet");
+            step_file_update(tx, spec.id, None, None, None, Some(Some("spec.md"))).expect("say where");
+            let saved = action_save(tx, action.id).expect("save");
+            let ports: Vec<AutomationPort> = serde_json::from_str(&saved.ports).expect("read the ports back");
+            let held = ports.iter().find(|p| p.id == score.id).expect("the input");
+            assert_eq!(held.room_path.as_deref(), Some("score.abc"));
+            let files: Vec<AutomationStepFile> = serde_json::from_str(&saved.files).expect("read the files back");
+            assert_eq!(files[0].room_path.as_deref(), Some("spec.md"));
+            assert!(!action_unsaved(tx.conn(), action.id).expect("unsaved"));
+
+            port_update(tx, score.id, None, None, None, None, None, Some(Some("src/score.abc"))).expect("move it");
+            assert!(action_unsaved(tx.conn(), action.id).expect("unsaved"), "where it goes is part of the version");
+            action_discard(tx, action.id).expect("go back to the version");
+            assert_eq!(live_port(tx, score.id).unwrap().room_path.as_deref(), Some("score.abc"));
+
+            port_update(tx, score.id, None, None, None, None, None, Some(None)).expect("take it off");
+            action_save(tx, action.id).expect("an action saved before is saved again");
         });
     }
 
@@ -10306,7 +10670,7 @@ mod rewritten_under_a_run {
                 false,
             ),
         );
-        not_held("rewrite a port", port_update(tx, note, Some("memo"), None, None, None, None));
+        not_held("rewrite a port", port_update(tx, note, Some("memo"), None, None, None, None, None));
         not_held("reorder a port", port_move(tx, note, Position::Top));
         not_held("delete a port", port_delete(tx, note));
         not_held(

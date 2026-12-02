@@ -3890,7 +3890,7 @@ mod tests {
             )
             .expect("read")
             .expect("summary");
-            automation::port_update(tx, summary.id, None, None, None, Some(Some("docs/out/summary.md")), None)
+            automation::port_update(tx, summary.id, None, None, None, Some(Some("docs/out/summary.md")), None, None)
                 .expect("put back");
         });
         let opening = ready(open(tx, run.id, def_of(tx, &run, &p.second).key(), None).expect("open"));
@@ -4145,7 +4145,7 @@ mod tests {
     }
 
     fn port(id: i64, name: &str, kind: AutomationPortKind, required: bool) -> RunDefPort {
-        RunDefPort { id, name: name.to_string(), kind, required, place_at: None, ext: None, fills: None }
+        RunDefPort { id, name: name.to_string(), kind, required, place_at: None, ext: None, fills: None, room_path: None }
     }
 
     fn way_out(id: i64, name: &str, outs: Vec<RunDefPort>) -> RunDefExit {

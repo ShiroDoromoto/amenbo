@@ -812,6 +812,7 @@ pub(super) fn automation_port_row(r: &Row) -> rusqlite::Result<AutomationPort> {
         place_at: get(r, C.place_at)?,
         ext: get(r, C.ext)?,
         fills: enum_opt(r, C.fills, AutomationPortFill::parse)?,
+        room_path: get(r, C.room_path)?,
         created_at,
         updated_at,
     })
@@ -827,6 +828,7 @@ pub(super) fn automation_step_file_row(r: &Row) -> rusqlite::Result<AutomationSt
         name: get(r, C.name)?,
         path: get(r, C.path)?,
         optional: get(r, C.optional)?,
+        room_path: get(r, C.room_path)?,
         order_key: get(r, C.order_key)?,
         created_at,
         updated_at,

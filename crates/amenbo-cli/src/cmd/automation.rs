@@ -1044,7 +1044,7 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
                 false => ext.as_deref().map(Some),
             };
             let p = store
-                .automation_port_update(id, name.as_deref(), kind, required, place_at, ext)
+                .automation_port_update(id, name.as_deref(), kind, required, place_at, ext, None)
                 .map_err(CliError::from)?;
             write_draft(flags, "automation.port-update", "automation_port", serde_json::to_value(&p).unwrap(), None, format!("✓ Updated port: {} ({})", p.name, p.id), Draft::of_port_owner(store, p.owner_kind, p.owner_id));
         }
@@ -1062,7 +1062,7 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
         }
         AutomationCmd::StepFileUpdate { id, name, path, optional } => {
             let f = store
-                .automation_step_file_update(id, name.as_deref(), path.as_deref(), optional)
+                .automation_step_file_update(id, name.as_deref(), path.as_deref(), optional, None)
                 .map_err(CliError::from)?;
             write_draft(flags, "automation.step-file-update", "automation_step_file", serde_json::to_value(&f).unwrap(), None, format!("✓ Updated file to read: {} ({})", f.name, f.id), Draft::of_step(store, f.step_id));
         }

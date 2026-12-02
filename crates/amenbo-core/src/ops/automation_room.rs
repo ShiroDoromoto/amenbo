@@ -278,7 +278,7 @@ mod tests {
     use super::*;
 
     fn read(id: i64, name: &str, path: &str, optional: bool) -> RunDefFile {
-        RunDefFile { id, name: name.into(), path: path.into(), optional }
+        RunDefFile { id, name: name.into(), path: path.into(), optional, room_path: None }
     }
 
     fn scratch(tag: &str) -> std::path::PathBuf {

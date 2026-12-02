@@ -1443,6 +1443,10 @@ datasets! {
         // What Amenbo fills the output with when the step fell over (`AMB-D-1234`): the three outputs
         // every error way out carries, and only those. NULL on every port a person declared.
         fills: enum_opt("kind", "reason", "time"),
+        // Where the port's file is put inside a clean room's temporary folder, relative to it
+        // (`AMB-D-1240`). An input of a clean-room step, or a file output of one of its ways out, alone;
+        // NULL on every other port, and on a row written before v162.
+        room_path: col(OPT),
     }
 
     // **A file a step is handed to read**, one file to a row: its name, and where it is, relative to
@@ -1457,6 +1461,9 @@ datasets! {
         name: col(REQ),
         path: col(REQ),
         optional: bool_col,
+        // Where the file is put inside a clean room's temporary folder, as `automation_port.room_path`
+        // is. A clean-room step's file alone; NULL on every other, and on a row written before v162.
+        room_path: col(OPT),
         order_key: col(ORDER_KEY),
     }
 

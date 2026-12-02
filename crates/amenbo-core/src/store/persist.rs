@@ -2584,8 +2584,10 @@ impl Store {
         })
     }
 
-    /// Change a port's name, what it carries, or whether it is required (one operation = one
+    /// Change a port's name, what it carries, whether it is required, where a file output's file is put
+    /// back and what it is named with, or where its file goes in a clean room (one operation = one
     /// transaction).
+    #[allow(clippy::too_many_arguments)]
     pub fn automation_port_update(
         &mut self,
         id: i64,
@@ -2594,9 +2596,10 @@ impl Store {
         required: Option<bool>,
         place_at: Option<Option<&str>>,
         ext: Option<Option<&str>>,
+        room_path: Option<Option<&str>>,
     ) -> Result<crate::model::AutomationPort> {
         self.write_one(&[WriteTarget::AutomationPart(AutomationPart::Port, id)], |tx| {
-            crate::ops::automation::port_update(tx, id, name, kind, required, place_at, ext)
+            crate::ops::automation::port_update(tx, id, name, kind, required, place_at, ext, room_path)
         })
     }
 
@@ -2631,17 +2634,18 @@ impl Store {
         })
     }
 
-    /// Change a file a step reads: its name, where it is, or whether it is optional (one operation =
-    /// one transaction).
+    /// Change a file a step reads: its name, where it is, whether it is optional, or where it goes in a
+    /// clean room (one operation = one transaction).
     pub fn automation_step_file_update(
         &mut self,
         id: i64,
         name: Option<&str>,
         path: Option<&str>,
         optional: Option<bool>,
+        room_path: Option<Option<&str>>,
     ) -> Result<crate::model::AutomationStepFile> {
         self.write_one(&[WriteTarget::AutomationPart(AutomationPart::StepFile, id)], |tx| {
-            crate::ops::automation::step_file_update(tx, id, name, path, optional)
+            crate::ops::automation::step_file_update(tx, id, name, path, optional, room_path)
         })
     }
 

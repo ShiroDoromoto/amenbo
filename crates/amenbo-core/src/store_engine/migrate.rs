@@ -1764,6 +1764,13 @@ pub const STEPS: &[Step] = &[
         // value and every line drawn from it stay. No task is touched.
         apply: Apply::Custom(rename_the_split_by_an_axis),
     },
+    Step {
+        to: 162,
+        name: "add automation_port.room_path and automation_step_file.room_path, where a clean-room step's file is put inside the room",
+        // `AMB-D-1240`. Every row written before says nothing: what is filled in for them is a later
+        // step's. No task is touched.
+        apply: Apply::Custom(say_where_a_file_goes_in_the_room),
+    },
 ];
 
 /// The name the built-in that splits by an axis was written under before v161.
@@ -1834,6 +1841,22 @@ fn rename_the_split_by_an_axis(ctx: &Ctx<'_>) -> Result<()> {
                 "UPDATE automation_action_version SET steps = ?1 WHERE id = ?2",
                 rusqlite::params![serde_json::Value::Array(steps).to_string(), version_id],
             )?;
+        }
+    }
+    Ok(())
+}
+
+/// v162: `automation_port.room_path` and `automation_step_file.room_path`, **where a clean-room step's
+/// file is put inside the room's temporary folder** (`AMB-D-1240`). Every row written before is left
+/// `NULL`.
+///
+/// **Appended only where missing**, v68's guard and for v53's reason. `automation_run_def` is not given
+/// them, as v156 gave it nothing: nothing writes or reads that table's rows any more (`AMB-D-1219`).
+fn say_where_a_file_goes_in_the_room(ctx: &Ctx<'_>) -> Result<()> {
+    let tx = ctx.tx;
+    for table in ["automation_port", "automation_step_file"] {
+        if !column_names(tx, table)?.iter().any(|c| c == "room_path") {
+            tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN room_path TEXT;"))?;
         }
     }
     Ok(())
@@ -18085,6 +18108,42 @@ mod tests {
                 .unwrap();
             assert_eq!(moved, 0, "no updated_at is moved in {table}");
         }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// v162: a port and a file written before it say nothing of where they go in a clean room, and
+    /// either can say it after.
+    #[test]
+    fn a_port_and_a_file_written_before_v162_say_nothing_of_the_room() {
+        let dir = scratch("room-path");
+        let engine = store_at(&dir, 161);
+        engine
+            .conn()
+            .execute_batch(
+                "INSERT INTO project (id, name) VALUES (1, 'A');
+                 INSERT INTO automation_action (id, project_id, name) VALUES (1, 1, 'work');
+                 INSERT INTO automation_action_step (id, action_id, name, clean_room) VALUES (1, 1, 'write', 1);
+                 INSERT INTO automation_port (id, owner_kind, owner_id, direction, name, kind)
+                     VALUES (1, 'step', 1, 'in', '楽譜', 'file');
+                 INSERT INTO automation_step_file (id, step_id, name, path) VALUES (1, 1, '仕様', 'spec.md');",
+            )
+            .unwrap();
+
+        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+
+        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        let room_path = |sql: &str| -> Option<String> { engine.conn().query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(room_path("SELECT room_path FROM automation_port WHERE id = 1"), None);
+        assert_eq!(room_path("SELECT room_path FROM automation_step_file WHERE id = 1"), None);
+        engine
+            .conn()
+            .execute_batch(
+                "UPDATE automation_port SET room_path = 'src/score.abc' WHERE id = 1;
+                 UPDATE automation_step_file SET room_path = 'spec.md' WHERE id = 1;",
+            )
+            .unwrap();
+        assert_eq!(room_path("SELECT room_path FROM automation_port WHERE id = 1").as_deref(), Some("src/score.abc"));
+        assert_eq!(room_path("SELECT room_path FROM automation_step_file WHERE id = 1").as_deref(), Some("spec.md"));
         std::fs::remove_dir_all(&dir).ok();
     }
 }

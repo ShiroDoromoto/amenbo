@@ -17,8 +17,9 @@
 //!
 //! **Which name stands for which is decided once, when the step is opened** ([`Room`]), and kept on the
 //! step execution once the files are down ([`crate::model::AutomationRunStep::placed`]). The text the
-//! agent is handed reads the files by it, and a name the agent writes back is turned into the declared
-//! one by it.
+//! agent is handed reads the files by it. Of the names the agent writes back, only the ones Amenbo
+//! gave are turned into the declared ones ([`super::automation_report::room_left`]); a path the step
+//! decided is kept as it is.
 //!
 //! **The room itself is not this module's.** Its path is chosen as the step is opened and kept on the
 //! execution ([`crate::model::AutomationRunStep::room`]); the caller makes it

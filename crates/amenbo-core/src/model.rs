@@ -3691,9 +3691,8 @@ impl AutomationRunStep {
 /// **One file put down in a clean-room step's room**, as [`AutomationRunStep::placed`] holds it: the
 /// name the step declared it under, the path inside the room it was put down at, and where it came from.
 ///
-/// The path is the one whoever built the step decided (`AMB-D-1240`), and it is the only name besides
-/// the declared one that the agent sees of the file (`AMB-D-1225`), so this is what turns one back into
-/// the other — a name the agent wrote in its report, or the name the step's text reads it by.
+/// The path is the one whoever built the step decided (`AMB-D-1240`): they chose to show it to the agent
+/// (`AMB-D-1225`), so a report that names it keeps it as it is.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlacedFile {
     /// The input's port name, or the file to read's name ([`RunDefFile::name`]).

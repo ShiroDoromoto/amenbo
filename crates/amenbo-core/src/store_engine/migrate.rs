@@ -1771,6 +1771,16 @@ pub const STEPS: &[Step] = &[
         // step's. No task is touched.
         apply: Apply::Custom(say_where_a_file_goes_in_the_room),
     },
+    Step {
+        to: 163,
+        name: "say where each file of a clean-room step already there goes inside the room",
+        // `AMB-D-1240`. Every input carrying a value or a file, every file output a person declared on a
+        // way out other than the error one, and every file handed to read, of a step run in a clean room,
+        // is given a path — on the live rows and in each saved version of an action alike, so an action
+        // nobody touched since its last save stays saved, and saving asks every row for one from here on.
+        // A path already said is kept. No task is touched.
+        apply: Apply::Custom(say_where_each_file_already_there_goes_in_the_room),
+    },
 ];
 
 /// The name the built-in that splits by an axis was written under before v161.
@@ -1860,6 +1870,305 @@ fn say_where_a_file_goes_in_the_room(ctx: &Ctx<'_>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The extension v163 names an input carrying a value with, as the room names the file it writes one to.
+const V163_TEXT_EXT: &str = ".md";
+
+/// The extension v163 names a file output with where it says neither an extension nor a place with one.
+const V163_OUT_EXT: &str = ".md";
+
+/// What a file of a clean-room step v163 gives a path to is, and so what the path is made from.
+enum V163Room {
+    /// An input carrying a value: its declared name and [`V163_TEXT_EXT`].
+    Value,
+    /// An input carrying a file: its declared name alone. What the file is is known only once a run
+    /// hands one, so no extension is made up for it.
+    FileIn,
+    /// A file output a person declared, with the extension its file is named with.
+    FileOut(String),
+    /// A file handed to read, with its path in the working folder.
+    Read(String),
+}
+
+/// One file a clean-room step has in its room, as v163 reads it off the rows or off a saved version:
+/// the name it is declared under, what it is, and the path it says already, if any.
+struct V163File {
+    name: String,
+    room: V163Room,
+    path: Option<String>,
+}
+
+/// v163: **where each file of a clean-room step already there goes inside the room** (`AMB-D-1240`) — on
+/// the rows v162 left `NULL`, and in each saved version of an action, which a run reads (`AMB-D-1219`).
+/// A step not run in a clean room, an output on the error way out, an output Amenbo fills and a value
+/// output say none, as a person may not write one on them.
+///
+/// **What each is given** ([`v163_paths`]): an input carrying a value, its declared name and `.md`; an
+/// input carrying a file, its declared name alone; a file output, its declared name and the extension
+/// its file has been named with ([`v163_out_ext`]); a file handed to read, its path in the working
+/// folder. A `/` or a `\` in a name is written `_`, so a name makes one file at the top of the room.
+///
+/// **A saved version is given paths by the same rule, read in the same order**, so a version and the
+/// rows it was saved from are still the same JSON (`ops::automation::action_unsaved`). No `updated_at`
+/// is moved. A path already said is kept, and is in the way of the paths given.
+fn say_where_each_file_already_there_goes_in_the_room(ctx: &Ctx<'_>) -> Result<()> {
+    let tx = ctx.tx;
+    let steps: Vec<i64> = {
+        let mut stmt = tx.prepare("SELECT id FROM automation_action_step WHERE clean_room = 1 ORDER BY id")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for step in steps {
+        // The rows of the step, each with the table it is in: listed as the save asks them, inputs, then
+        // the outputs of each way out, then the files handed to read.
+        let mut rows: Vec<(&str, i64, V163File)> = Vec::new();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT id, name, kind, room_path FROM automation_port \
+                 WHERE owner_kind = 'step' AND owner_id = ?1 AND direction = 'in' AND kind IN ('value', 'file') \
+                 ORDER BY order_key, id",
+            )?;
+            let found = stmt.query_map([step], |r| {
+                let kind: String = r.get(2)?;
+                let room = if kind == "value" { V163Room::Value } else { V163Room::FileIn };
+                Ok((r.get::<_, i64>(0)?, V163File { name: r.get(1)?, room, path: r.get(3)? }))
+            })?;
+            for row in found {
+                let (id, file) = row?;
+                rows.push(("automation_port", id, file));
+            }
+        }
+        {
+            let mut stmt = tx.prepare(
+                "SELECT p.id, p.name, p.ext, p.place_at, p.room_path FROM automation_exit x \
+                 JOIN automation_port p ON p.owner_kind = 'exit' AND p.owner_id = x.id \
+                 WHERE x.owner_kind = 'step' AND x.owner_id = ?1 AND x.name <> '*' \
+                   AND p.direction = 'out' AND p.kind = 'file' AND p.fills IS NULL \
+                 ORDER BY x.order_key, x.id, p.order_key, p.id",
+            )?;
+            let found = stmt.query_map([step], |r| {
+                let (ext, place_at): (Option<String>, Option<String>) = (r.get(2)?, r.get(3)?);
+                let room = V163Room::FileOut(v163_out_ext(ext.as_deref(), place_at.as_deref()));
+                Ok((r.get::<_, i64>(0)?, V163File { name: r.get(1)?, room, path: r.get(4)? }))
+            })?;
+            for row in found {
+                let (id, file) = row?;
+                rows.push(("automation_port", id, file));
+            }
+        }
+        {
+            let mut stmt = tx.prepare(
+                "SELECT id, name, path, room_path FROM automation_step_file WHERE step_id = ?1 ORDER BY order_key, id",
+            )?;
+            let found = stmt.query_map([step], |r| {
+                Ok((r.get::<_, i64>(0)?, V163File { name: r.get(1)?, room: V163Room::Read(r.get(2)?), path: r.get(3)? }))
+            })?;
+            for row in found {
+                let (id, file) = row?;
+                rows.push(("automation_step_file", id, file));
+            }
+        }
+        let files: Vec<&V163File> = rows.iter().map(|(_, _, file)| file).collect();
+        for ((table, id, _), path) in rows.iter().zip(v163_paths(&files)) {
+            let Some(path) = path else { continue };
+            tx.execute(
+                &format!("UPDATE {table} SET room_path = ?1 WHERE id = ?2"),
+                rusqlite::params![path, id],
+            )?;
+        }
+    }
+
+    let versions: Vec<(i64, String, String, String, String)> = {
+        let mut stmt = tx.prepare("SELECT id, steps, exits, ports, files FROM automation_action_version ORDER BY id")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for (version_id, steps, exits, ports, files) in versions {
+        let Ok(steps) = serde_json::from_str::<Vec<serde_json::Value>>(&steps) else { continue };
+        let Ok(exits) = serde_json::from_str::<Vec<serde_json::Value>>(&exits) else { continue };
+        let Ok(mut ports) = serde_json::from_str::<Vec<serde_json::Value>>(&ports) else { continue };
+        let Ok(mut files) = serde_json::from_str::<Vec<serde_json::Value>>(&files) else { continue };
+        if !v163_version_paths(&steps, &exits, &mut ports, &mut files) {
+            continue;
+        }
+        tx.execute(
+            "UPDATE automation_action_version SET ports = ?1, files = ?2 WHERE id = ?3",
+            rusqlite::params![
+                serde_json::Value::Array(ports).to_string(),
+                serde_json::Value::Array(files).to_string(),
+                version_id
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// **One saved version's ports and files, given paths in the room as v163 gives the rows** — `false`
+/// where it holds nothing to give one to. Each list is read in the order the rows are: by `order_key`,
+/// then `id`, the outputs way out by way out in the order of `exits`.
+fn v163_version_paths(
+    steps: &[serde_json::Value],
+    exits: &[serde_json::Value],
+    ports: &mut [serde_json::Value],
+    files: &mut [serde_json::Value],
+) -> bool {
+    let id = |v: &serde_json::Value| v["id"].as_i64();
+    let text = |v: &serde_json::Value, key: &str| v[key].as_str().map(str::to_string);
+    let listed = |v: &serde_json::Value| (text(v, "order_key").unwrap_or_default(), id(v).unwrap_or(0));
+    let in_order = |mut at: Vec<usize>, of: &[serde_json::Value]| {
+        at.sort_by_key(|&i| listed(&of[i]));
+        at
+    };
+    let mut changed = false;
+    for step in steps.iter().filter(|s| s["clean_room"] == true) {
+        let Some(step_id) = id(step) else { continue };
+        let on = |p: &serde_json::Value, owner_kind: &str, owner: i64| {
+            p["owner_kind"] == owner_kind && p["owner_id"].as_i64() == Some(owner)
+        };
+        let inputs = (0..ports.len())
+            .filter(|&i| on(&ports[i], "step", step_id) && ports[i]["direction"] == "in")
+            .filter(|&i| ports[i]["kind"] == "value" || ports[i]["kind"] == "file")
+            .collect();
+        // (whether it is a port, where it is in its list)
+        let mut held: Vec<(bool, usize)> = in_order(inputs, &*ports).into_iter().map(|i| (true, i)).collect();
+        let ways_out = (0..exits.len()).filter(|&i| on(&exits[i], "step", step_id) && exits[i]["name"] != "*").collect();
+        for x in in_order(ways_out, exits) {
+            let Some(exit) = id(&exits[x]) else { continue };
+            let outs = (0..ports.len())
+                .filter(|&i| on(&ports[i], "exit", exit) && ports[i]["direction"] == "out" && ports[i]["kind"] == "file")
+                .filter(|&i| ports[i].get("fills").is_none_or(serde_json::Value::is_null))
+                .collect();
+            held.extend(in_order(outs, &*ports).into_iter().map(|i| (true, i)));
+        }
+        let reads = (0..files.len()).filter(|&i| files[i]["step_id"].as_i64() == Some(step_id)).collect();
+        held.extend(in_order(reads, &*files).into_iter().map(|i| (false, i)));
+
+        let read: Vec<V163File> = held
+            .iter()
+            .map(|&(is_port, i)| {
+                let row = if is_port { &ports[i] } else { &files[i] };
+                let name = text(row, "name").unwrap_or_default();
+                let room = match (is_port, row["direction"].as_str(), row["kind"].as_str()) {
+                    (false, _, _) => V163Room::Read(text(row, "path").unwrap_or_default()),
+                    (true, Some("in"), Some("value")) => V163Room::Value,
+                    (true, Some("in"), _) => V163Room::FileIn,
+                    (true, _, _) => V163Room::FileOut(v163_out_ext(
+                        text(row, "ext").as_deref(),
+                        text(row, "place_at").as_deref(),
+                    )),
+                };
+                V163File { name, room, path: text(row, "room_path") }
+            })
+            .collect();
+        let refs: Vec<&V163File> = read.iter().collect();
+        for (&(is_port, i), path) in held.iter().zip(v163_paths(&refs)) {
+            let Some(path) = path else { continue };
+            let row = if is_port { &mut ports[i] } else { &mut files[i] };
+            row["room_path"] = serde_json::Value::from(path);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// The extension a file output's file is named with, its dot included: the one it says, or that of the
+/// place its file is put back at, or [`V163_OUT_EXT`] — what the room named it with until v163, frozen.
+fn v163_out_ext(ext: Option<&str>, place_at: Option<&str>) -> String {
+    let from_place = || {
+        let ext = Path::new(place_at?).extension()?;
+        Some(format!(".{}", ext.to_string_lossy()))
+    };
+    ext.filter(|ext| !ext.is_empty()).map(str::to_string).or_else(from_place).unwrap_or_else(|| V163_OUT_EXT.to_string())
+}
+
+/// **The path v163 gives each of one step's files**, in the order they come — `None` for one that says a
+/// path already. What each would be given is in [`say_where_each_file_already_there_goes_in_the_room`].
+///
+/// **No two overlap** ([`v163_overlap`]): a path already said is in the way first, then the files handed
+/// to read take theirs — the path in the working folder, which the person wrote and a prompt may name —
+/// and then the inputs and outputs, in the order they come. One in the way of an earlier one is numbered:
+/// `-2` before its extension (`draft-2.md`), then `-3`, and so on; where that cannot clear it, because a
+/// folder of its path is another's file, the first folder is numbered instead (`src-2/score.abc`).
+fn v163_paths(files: &[&V163File]) -> Vec<Option<String>> {
+    let mut taken: Vec<String> = files.iter().filter_map(|f| f.path.clone()).collect();
+    let mut given: Vec<Option<String>> = vec![None; files.len()];
+    let reads_first = (0..files.len())
+        .filter(|&i| matches!(files[i].room, V163Room::Read(_)))
+        .chain((0..files.len()).filter(|&i| !matches!(files[i].room, V163Room::Read(_))));
+    for i in reads_first {
+        let file = files[i];
+        if file.path.is_some() {
+            continue;
+        }
+        let wanted = v163_wanted(file);
+        let free = |path: &String| !taken.iter().any(|theirs| v163_overlap(path, theirs));
+        let path = std::iter::once(wanted.clone())
+            .chain((2..).flat_map(|n| v163_numbered(&wanted, n)))
+            .find(free)
+            .expect("a numbered path is free in the end");
+        taken.push(path.clone());
+        given[i] = Some(path);
+    }
+    given
+}
+
+/// The path a file is given where nothing is in its way.
+fn v163_wanted(file: &V163File) -> String {
+    let named = |ext: &str| {
+        let name = file.name.trim().replace(['/', '\\'], "_");
+        let name = if ext.is_empty() && matches!(name.as_str(), "" | "." | "..") { "_".to_string() } else { name };
+        format!("{name}{ext}")
+    };
+    match &file.room {
+        V163Room::Value => named(V163_TEXT_EXT),
+        V163Room::FileIn => named(""),
+        V163Room::FileOut(ext) => named(ext.as_str()),
+        V163Room::Read(path) => {
+            let parts = v163_parts(path);
+            if parts.is_empty() { named("") } else { parts.join("/") }
+        }
+    }
+}
+
+/// The names a path inside the room goes through, `.` read past.
+fn v163_parts(path: &str) -> Vec<String> {
+    Path::new(path)
+        .components()
+        .filter_map(|part| match part {
+            std::path::Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `path` numbered `n`: `-n` before the extension of its file, and then, where it is in a folder, `-n`
+/// after its first folder.
+fn v163_numbered(path: &str, n: u32) -> Vec<String> {
+    let mut parts = v163_parts(path);
+    let Some(last) = parts.last().cloned() else { return Vec::new() };
+    let (stem, ext) = match last.rfind('.') {
+        Some(dot) if dot > 0 => last.split_at(dot),
+        _ => (last.as_str(), ""),
+    };
+    let mut numbered = parts.clone();
+    *numbered.last_mut().expect("a file") = format!("{stem}-{n}{ext}");
+    let mut out = vec![numbered.join("/")];
+    if parts.len() > 1 {
+        parts[0] = format!("{}-{n}", parts[0]);
+        out.push(parts.join("/"));
+    }
+    out
+}
+
+/// **Whether two paths inside the room overlap**, as a save asks it (`ops::automation::room_paths_overlap`),
+/// frozen: the same file whatever its upper and lower case, or one sitting where the other makes a
+/// folder.
+fn v163_overlap(a: &str, b: &str) -> bool {
+    let lower = |path: &str| -> Vec<String> { v163_parts(path).into_iter().map(|p| p.to_lowercase()).collect() };
+    let (a, b) = (lower(a), lower(b));
+    let shorter = a.len().min(b.len());
+    a[..shorter] == b[..shorter]
 }
 
 /// The three outputs v160 gives every error way out, as `automation_port.fills` and the name each is
@@ -18129,9 +18438,10 @@ mod tests {
             )
             .unwrap();
 
-        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+        // Stop at v162: v163 gives each of them a path.
+        run(&engine, &dir, steps_through(162), &mut crate::progress::ignore).unwrap();
 
-        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        assert_eq!(engine.format_version().unwrap(), 162);
         let room_path = |sql: &str| -> Option<String> { engine.conn().query_row(sql, [], |r| r.get(0)).unwrap() };
         assert_eq!(room_path("SELECT room_path FROM automation_port WHERE id = 1"), None);
         assert_eq!(room_path("SELECT room_path FROM automation_step_file WHERE id = 1"), None);
@@ -18145,5 +18455,151 @@ mod tests {
         assert_eq!(room_path("SELECT room_path FROM automation_port WHERE id = 1").as_deref(), Some("src/score.abc"));
         assert_eq!(room_path("SELECT room_path FROM automation_step_file WHERE id = 1").as_deref(), Some("spec.md"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// v163: each file of a clean-room step already there is given a path in the room — an input from its
+    /// name and `.md` for a value, an output from its name and the extension its file is named with, a
+    /// file handed to read from its path in the working folder — and no two overlap. A path already said
+    /// is kept, and a step outside a clean room, a value output and the error way out's outputs are given
+    /// none. Each saved version is given the same paths where it holds the step in a clean room.
+    #[test]
+    fn each_file_of_a_clean_room_step_is_given_a_path_in_the_room_by_v163() {
+        let dir = scratch("room-path-filled");
+        let engine = store_at(&dir, 162);
+        let at = "2026-01-01T00:00:00Z";
+        engine
+            .conn()
+            .execute_batch(&format!(
+                "BEGIN;
+                 INSERT INTO project (id, name) VALUES (1, 'A');
+                 INSERT INTO automation_action (id, project_id, name) VALUES (1, 1, 'work');
+                 INSERT INTO automation_action_step (id, action_id, name, clean_room, order_key)
+                     VALUES (1, 1, 'write', 1, 'a'), (2, 1, 'check', 0, 'b');
+                 INSERT INTO automation_exit (id, owner_kind, owner_id, name, order_key)
+                     VALUES (1, 'step', 1, '完了', 'a'), (2, 'step', 1, '*', 'b'), (3, 'step', 2, '完了', 'a');
+                 INSERT INTO automation_port
+                     (id, owner_kind, owner_id, direction, name, kind, order_key, ext, place_at, fills, room_path)
+                 VALUES (1, 'step', 1, 'in', '前の稿', 'value', 'a', NULL, NULL, NULL, NULL),
+                        (2, 'step', 1, 'in', '楽譜', 'file', 'b', NULL, NULL, NULL, NULL),
+                        (3, 'step', 1, 'in', 'a/b', 'value', 'c', NULL, NULL, NULL, NULL),
+                        (4, 'step', 1, 'in', 'docs', 'file', 'd', NULL, NULL, NULL, NULL),
+                        (5, 'step', 1, 'in', '取る', 'task_take', 'e', NULL, NULL, NULL, NULL),
+                        (6, 'exit', 1, 'out', '計画', 'file', 'a', '.txt', NULL, NULL, NULL),
+                        (7, 'exit', 1, 'out', '図', 'file', 'b', NULL, 'img/fig.png', NULL, NULL),
+                        (8, 'exit', 1, 'out', '結果', 'value', 'c', NULL, NULL, NULL, NULL),
+                        (9, 'exit', 1, 'out', '既に', 'file', 'd', NULL, NULL, NULL, '楽譜'),
+                        (10, 'exit', 1, 'out', '下書き', 'file', 'e', NULL, NULL, NULL, NULL),
+                        (11, 'exit', 2, 'out', '経緯', 'file', 'a', NULL, NULL, NULL, NULL),
+                        (12, 'exit', 2, 'out', '種類', 'value', 'b', NULL, NULL, 'kind', NULL),
+                        (13, 'step', 2, 'in', 'x', 'value', 'a', NULL, NULL, NULL, NULL),
+                        (14, 'step', 1, 'in', '先', 'value', '0', NULL, NULL, NULL, NULL),
+                        (15, 'step', 1, 'in', 'ノート', 'value', 'f', NULL, NULL, NULL, NULL),
+                        (16, 'exit', 1, 'out', 'ノート', 'file', 'f', '.md', NULL, NULL, NULL);
+                 INSERT INTO automation_step_file (id, step_id, name, path, order_key)
+                     VALUES (1, 1, '仕様', 'docs/spec.md', 'a'), (2, 1, 'メモ', './前の稿.md', 'b'), (3, 2, 'y', 'y.md', 'a');
+                 INSERT INTO automation_action_version
+                     (id, action_id, version, steps, exits, ports, cfgs, edges, wires, files, mcp, created_at, updated_at)
+                 SELECT v, 1, v,
+                     (SELECT json_group_array(CASE WHEN clean_room AND v = 1
+                          THEN json_object('id', id, 'action_id', action_id, 'name', name, 'clean_room', json('true'))
+                          ELSE json_object('id', id, 'action_id', action_id, 'name', name) END)
+                      FROM automation_action_step),
+                     (SELECT json_group_array(json_object('id', id, 'owner_kind', owner_kind, 'owner_id', owner_id,
+                          'name', name, 'order_key', order_key)) FROM (SELECT * FROM automation_exit ORDER BY id DESC)),
+                     (SELECT json_group_array(json_patch(
+                          json_object('id', id, 'owner_kind', owner_kind, 'owner_id', owner_id, 'direction', direction,
+                              'name', name, 'kind', kind, 'order_key', order_key),
+                          json_object('ext', ext, 'place_at', place_at, 'fills', fills, 'room_path', room_path)))
+                      FROM (SELECT * FROM automation_port ORDER BY id DESC)),
+                     '[]', '[]', '[]',
+                     (SELECT json_group_array(json_object('id', id, 'step_id', step_id, 'name', name, 'path', path,
+                          'order_key', order_key)) FROM automation_step_file),
+                     '[]', '{at}', '{at}'
+                 FROM (SELECT 1 AS v UNION ALL SELECT 2);
+                 COMMIT;"
+            ))
+            .unwrap();
+        let outside: String =
+            engine.conn().query_row("SELECT ports FROM automation_action_version WHERE id = 2", [], |r| r.get(0)).unwrap();
+
+        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+
+        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        let conn = engine.conn();
+        let live = |table: &str| -> BTreeMap<i64, Option<String>> {
+            let mut stmt = conn.prepare(&format!("SELECT id, room_path FROM {table}")).unwrap();
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(|r| r.unwrap()).collect()
+        };
+        let path = |p: &str| Some(p.to_string());
+        let ports = live("automation_port");
+        let want: BTreeMap<i64, Option<String>> = BTreeMap::from([
+            (1, path("前の稿-2.md")),
+            (2, path("楽譜-2")),
+            (3, path("a_b.md")),
+            (4, path("docs-2")),
+            (5, None),
+            (6, path("計画.txt")),
+            (7, path("図.png")),
+            (8, None),
+            (9, path("楽譜")),
+            (10, path("下書き.md")),
+            (11, None),
+            (12, None),
+            (13, None),
+            (14, path("先.md")),
+            (15, path("ノート.md")),
+            (16, path("ノート-2.md")),
+        ]);
+        assert_eq!(ports, want);
+        let files = live("automation_step_file");
+        assert_eq!(files, BTreeMap::from([(1, path("docs/spec.md")), (2, path("前の稿.md")), (3, None)]));
+
+        let saved = |column: &str, id: i64| -> BTreeMap<i64, Option<String>> {
+            let json: String = conn
+                .query_row(&format!("SELECT {column} FROM automation_action_version WHERE id = ?1"), [id], |r| r.get(0))
+                .unwrap();
+            let rows: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+            rows.iter().map(|r| (r["id"].as_i64().unwrap(), r["room_path"].as_str().map(str::to_string))).collect()
+        };
+        assert_eq!(saved("ports", 1), ports, "the version holding the step in a clean room is given the same paths");
+        assert_eq!(saved("files", 1), files);
+        let ports_after: String =
+            conn.query_row("SELECT ports FROM automation_action_version WHERE id = 2", [], |r| r.get(0)).unwrap();
+        assert_eq!(ports_after, outside, "a version holding the step outside a clean room is left as it was");
+
+        for table in ["automation_port", "automation_step_file"] {
+            let moved: i64 =
+                conn.query_row(&format!("SELECT COUNT(*) FROM {table} WHERE updated_at <> ''"), [], |r| r.get(0)).unwrap();
+            assert_eq!(moved, 0, "no updated_at is moved in {table}");
+        }
+        let moved: i64 = conn
+            .query_row("SELECT COUNT(*) FROM automation_action_version WHERE updated_at <> ?1", [at], |r| r.get(0))
+            .unwrap();
+        assert_eq!(moved, 0, "no updated_at is moved on a version");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// v163 numbers a path in the way before its extension, and its first folder where a folder of the
+    /// path is another's file; upper and lower case are the same path.
+    #[test]
+    fn v163_numbers_a_path_in_the_way() {
+        let file = |name: &str, room: V163Room, path: Option<&str>| V163File {
+            name: name.to_string(),
+            room,
+            path: path.map(str::to_string),
+        };
+        let files = [
+            file("src", V163Room::FileIn, Some("SRC")),
+            file("楽譜", V163Room::Read("src/score.abc".into()), None),
+            file("readme", V163Room::Value, None),
+            file("説明", V163Room::Read("README.md".into()), None),
+            file(".env", V163Room::FileIn, None),
+            file("設定", V163Room::Read(".env".into()), None),
+            file("..", V163Room::FileIn, None),
+        ];
+        let refs: Vec<&V163File> = files.iter().collect();
+        let given = v163_paths(&refs);
+        let want = [None, Some("src-2/score.abc"), Some("readme-2.md"), Some("README.md"), Some(".env-2"), Some(".env"), Some("_")];
+        assert_eq!(given, want.map(|p| p.map(str::to_string)));
     }
 }

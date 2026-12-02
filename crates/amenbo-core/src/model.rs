@@ -3421,7 +3421,8 @@ pub struct RunDefPort {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fills: Option<AutomationPortFill>,
     /// Where the port's file is put inside the clean room's temporary folder
-    /// ([`AutomationPort::room_path`]). `None` outside a clean room, and on a row written before it.
+    /// ([`AutomationPort::room_path`]). `None` outside a clean room: a version saved before the path existed is
+    /// given one by v163, as the rows are.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room_path: Option<String>,
 }
@@ -3438,7 +3439,8 @@ pub struct RunDefFile {
     #[serde(default)]
     pub optional: bool,
     /// Where the file is put inside the clean room's temporary folder
-    /// ([`AutomationStepFile::room_path`]). `None` outside a clean room, and on a row written before it.
+    /// ([`AutomationStepFile::room_path`]). `None` outside a clean room: a version saved before the path existed is
+    /// given one by v163, as the rows are.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room_path: Option<String>,
 }

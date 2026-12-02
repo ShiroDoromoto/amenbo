@@ -60,8 +60,8 @@ pub struct Opening {
     /// on the setting or the input it names, and every step that reads it reads the same one.
     pub folder: Option<String>,
     /// **What a clean-room step is handed in its room** (`AMB-D-1226`): each input that stands ready
-    /// and each file the step is handed to read, with the random name it is put down as — or, in a test
-    /// run, which makes no room, the sample name that stands in for it. `None` on a step not run in a
+    /// and each file the step is handed to read, with the path inside the room it is put down at — or, in
+    /// a test run, which makes no room, the sample name that stands in for it. `None` on a step not run in a
     /// clean room.
     ///
     /// Nothing is put down here: the room is made outside this transaction at the path chosen for it
@@ -271,7 +271,7 @@ pub fn open(
 ///
 /// **A clean-room step makes no room**: no path is chosen for one, and its [`Opening::text`] names its
 /// files by sample names made up from their order ([`super::automation_room::Naming::Sample`]) in place
-/// of the random ones.
+/// of the paths inside the room the step decided.
 pub(crate) fn open_rehearsing(
     tx: &WriteTx<'_>,
     run_id: i64,
@@ -461,10 +461,10 @@ fn open_as(
         true => {
             let naming = match rehearsing {
                 true => super::automation_room::Naming::Sample,
-                false => super::automation_room::Naming::Random,
+                false => super::automation_room::Naming::Decided,
             };
             let room = room_for(tx, &def, &handed, naming)?;
-            let names = room_names_for(&room, &exits, naming);
+            let names = room_names_for(&def.name, &room, &exits, naming)?;
             (clean_room_prompt(tx, &def, &exits, &names)?, Some(room), Some(names))
         }
         false => (compose(tx, &def, &exits, &handed, start.as_ref(), stretch.as_ref())?, None, None),
@@ -487,7 +487,7 @@ fn room_for(
     handed: &[Handed],
     naming: super::automation_room::Naming,
 ) -> Result<super::automation_room::Room> {
-    use super::automation_room::{Room, RoomIn};
+    use super::automation_room::{Room, RoomIn, RoomInput};
     let mut ins = Vec::new();
     for one in handed {
         let held = match one.port.kind {
@@ -508,9 +508,14 @@ fn room_for(
             }
             AutomationPortKind::TaskTake | AutomationPortKind::TaskMake => continue,
         };
-        ins.push((one.port.id, one.port.name.clone(), held));
+        ins.push(RoomInput {
+            port_id: one.port.id,
+            name: one.port.name.clone(),
+            room_path: one.port.room_path.clone(),
+            held,
+        });
     }
-    Ok(Room::new(ins, &def.read_files(), naming))
+    Room::new(ins, &def.read_files(), naming, &def.name)
 }
 
 /// **Where this step's terminal is opened.** `work_dir_ref` names a setting or an input rather than
@@ -1399,37 +1404,59 @@ pub struct RoomOut {
     pub room: String,
 }
 
-/// **The names a clean-room step's room gives its files** — each file put down in it under the name
-/// [`super::automation_room::Room`] chose, and a name of its own, no two alike, for the file it names its
-/// way out in and for each output of each way out but the error one: at random, or, for a test run,
-/// `exit` and `out-<n>` ([`super::automation_room::Naming`]).
+/// **The names a clean-room step's room gives its files** — each file put down in it at the path
+/// [`super::automation_room::Room`] chose, each file output at the path the step decided for it
+/// ([`RunDefPort::room_path`], `AMB-D-1240`), and a name of Amenbo's own for the file it names its way out
+/// in and for each value output — `exit.txt` and `out-<n>.txt`, numbered on where one would overlap a
+/// path the step decided ([`super::automation_room::free_name`]). Only the outputs of the ways out but
+/// the error one are named.
+///
+/// **A test run names a file output by a sample too**: `out-<n>` and the extension its port names, or
+/// else that of where it is put back, or else `.md` ([`super::automation_room::Naming`]).
 ///
 /// Everything put down is listed as something to read, the inputs first: the agent sees no other way to
-/// know what they are. The way out is named in a `.txt`, and so is a value. A file output keeps the
-/// extension its port names, or else that of where it is put back, or else is a `.md`.
+/// know what they are. `step` is the step's name, for the refusal of a file output with no path.
 fn room_names_for(
+    step: &str,
     room: &super::automation_room::Room,
     exits: &[RunDefExit],
     naming: super::automation_room::Naming,
-) -> RoomNames {
-    let mut taken: std::collections::BTreeSet<String> = room.files.iter().map(|f| f.placed_as.clone()).collect();
+) -> Result<RoomNames> {
+    use super::automation_room::free_name;
+    let exits: Vec<&RunDefExit> = exits.iter().filter(|e| e.name != ERROR_EXIT).collect();
     let read = room.files.iter().map(|f| RoomFile { name: f.name.clone(), room: f.placed_as.clone() }).collect();
-    let exit = naming.name("exit", ".txt", &mut taken);
     let mut outs = Vec::new();
-    for way in exits.iter().filter(|e| e.name != ERROR_EXIT) {
+    for way in &exits {
         for port in &way.outs {
-            let room = naming.name(&format!("out-{}", outs.len() + 1), &out_ext(port), &mut taken);
-            outs.push(RoomOut { exit_id: way.id, port_id: port.id, room });
+            let room = match port.kind {
+                AutomationPortKind::File => {
+                    let said = format!("the output '{}' of the way out '{}'", port.name, way.name);
+                    let sample = format!("out-{}", outs.len() + 1);
+                    Some(naming.decided(port.room_path.as_deref(), &sample, &out_ext(port), step, &said)?)
+                }
+                _ => None,
+            };
+            outs.push((way.id, port.id, room));
         }
     }
-    RoomNames { read, exit, outs }
+    // The paths decided are all taken before Amenbo names a file, so none of its names overlaps one.
+    let mut taken: Vec<String> = room.files.iter().map(|f| f.placed_as.clone()).collect();
+    taken.extend(outs.iter().filter_map(|(_, _, room)| room.clone()));
+    let exit = free_name("exit", ".txt", &mut taken);
+    let outs = outs
+        .into_iter()
+        .enumerate()
+        .map(|(n, (exit_id, port_id, room))| {
+            let room = room.unwrap_or_else(|| free_name(&format!("out-{}", n + 1), ".txt", &mut taken));
+            RoomOut { exit_id, port_id, room }
+        })
+        .collect();
+    Ok(RoomNames { read, exit, outs })
 }
 
-/// The extension the file an output of a clean-room step is written to is named with, its dot included.
+/// The extension a test run's sample name for a file output of a clean-room step ends in, its dot
+/// included.
 fn out_ext(port: &RunDefPort) -> String {
-    if port.kind != AutomationPortKind::File {
-        return ".txt".to_string();
-    }
     let from_place = || {
         let place = port.place_at.as_deref()?;
         std::path::Path::new(place).extension().map(|ext| format!(".{}", ext.to_string_lossy()))
@@ -3387,14 +3414,28 @@ mod tests {
         more: impl FnOnce(&WriteTx<'_>, &Picture),
     ) -> (Picture, AutomationRun, (i64, i64, i64, i64)) {
         let p = picture(tx, true, true);
-        more(tx, &p);
         let step = crate::ops::test_support::only_step(tx, &p.second_action);
         automation::step_update(tx, step.id, None, None, None, None, None, None, None, None, None, None, None, Some(true))
             .expect("run it in a clean room");
         // Claude Code is the one provider a clean room is started on (`AMB-D-1226`).
         automation::placement_step_set(tx, p.second.id, step.id, "claude-code", None).expect("its agent");
-        automation::step_file_add(tx, step.id, "仕様", "docs/spec.md", false).expect("a file to read");
-        automation::step_file_add(tx, step.id, "メモ", "memo.md", true).expect("one it may go without");
+        more(tx, &p);
+        let spec = automation::step_file_add(tx, step.id, "仕様", "docs/spec.md", false).expect("a file to read");
+        let memo = automation::step_file_add(tx, step.id, "メモ", "memo.md", true).expect("one it may go without");
+        // Whoever builds a clean-room step decides where each of its files goes inside the room
+        // (`AMB-D-1240`), folders and all.
+        let note = read::automation_port_by_name(
+            tx.conn(),
+            crate::model::AutomationPortOwner::Step,
+            step.id,
+            AutomationPortDirection::In,
+            "note",
+        )
+        .expect("read")
+        .expect("the step's input");
+        automation::port_update(tx, note.id, None, None, None, None, None, Some(Some("in/note.md"))).expect("its path");
+        automation::step_file_update(tx, spec.id, None, None, None, Some(Some("docs/spec.md"))).expect("its path");
+        automation::step_file_update(tx, memo.id, None, None, None, Some(Some("memo.md"))).expect("its path");
         let context = a_task_with_its_context(tx, &p);
         let run = a_run(tx, &p.automation);
         let first = ready(open(tx, run.id, def_of(tx, &run, &p.first).key(), None).expect("open"));
@@ -3418,7 +3459,8 @@ mod tests {
             let as_read: Vec<(&str, &str)> = names.read.iter().map(|f| (f.name.as_str(), f.room.as_str())).collect();
             let as_put: Vec<(&str, &str)> = room.files.iter().map(|f| (f.name.as_str(), f.placed_as.as_str())).collect();
             assert_eq!(as_read, as_put, "everything put down is read, by the name it was put down as");
-            assert!(names.exit.ends_with(".txt"));
+            assert_eq!(as_read, [("note", "in/note.md"), ("仕様", "docs/spec.md"), ("メモ", "memo.md")], "at the paths decided");
+            assert_eq!(names.exit, "exit.txt", "a name of Amenbo's own");
             assert!(room.files.iter().all(|f| f.placed_as != names.exit), "no two alike");
             let exits: Vec<RunDefExit> = serde_json::from_str(&opening.run_def.exits).expect("exits");
             assert_eq!(opening.text, clean_room_prompt(tx, &opening.run_def, &exits, names).expect("told"));
@@ -3597,9 +3639,9 @@ mod tests {
         crate::ops::automation_report::room_placed(tx, opening.run_step.id, &placing, &kept).expect("recorded")
     }
 
-    /// **A clean-room step is handed its input and its files to read under random names, and what was
-    /// put down is kept on its execution**: the name each was declared under and the one it was put
-    /// down as, the input's port, the file to read's path and what it held, and that the one it may go
+    /// **A clean-room step is handed its input and its files to read at the paths it decided, and what
+    /// was put down is kept on its execution**: the name each was declared under and the path it was put
+    /// down at, the input's port, the file to read's path and what it held, and that the one it may go
     /// without was put down empty.
     #[test]
     fn a_clean_room_step_keeps_what_was_put_down_in_its_room() {
@@ -3609,7 +3651,8 @@ mod tests {
             let room = opening.room.clone().expect("a room");
             let names: Vec<&str> = room.files.iter().map(|f| f.name.as_str()).collect();
             assert_eq!(names, ["note", "仕様", "メモ"], "the input first, then the files to read");
-            assert!(room.files.iter().all(|f| f.placed_as.ends_with(".md") && f.placed_as.len() == 9));
+            let paths: Vec<&str> = room.files.iter().map(|f| f.placed_as.as_str()).collect();
+            assert_eq!(paths, ["in/note.md", "docs/spec.md", "memo.md"], "at the paths the step decided");
             let (dir, blobs) = a_room_on_disk("kept", true);
 
             assert!(placed(tx, &opening, &dir, &blobs).is_none(), "the step goes on to start its agent");
@@ -3619,7 +3662,11 @@ mod tests {
             let kept = after.placed_files();
             let as_named: Vec<(&str, &str)> = kept.iter().map(|f| (f.name.as_str(), f.placed_as.as_str())).collect();
             let as_put: Vec<(&str, &str)> = room.files.iter().map(|f| (f.name.as_str(), f.placed_as.as_str())).collect();
-            assert_eq!(as_named, as_put, "each name, and the random name it was put down as");
+            assert_eq!(as_named, as_put, "each name, and the path it was put down at");
+            assert_eq!(
+                std::fs::read(std::path::Path::new(&after.room).join("docs/spec.md")).expect("in its folder"),
+                "仕様です".as_bytes()
+            );
             let note = def_of(tx, &run, &p.second).port_name(kept[0].port_id.expect("the input's port"));
             assert_eq!(note.as_deref(), Some("note"));
             assert_eq!(
@@ -3867,9 +3914,79 @@ mod tests {
         }
     }
 
+    /// The clean-room step of [`a_clean_room_step`], its done way out handing on a file it requires, a
+    /// value, and a file it may go without, each file output at `paths` inside the room (`None`: no path).
+    fn a_clean_room_step_with_outputs(
+        tx: &WriteTx<'_>,
+        paths: [Option<&'static str>; 2],
+    ) -> (Picture, AutomationRun) {
+        use crate::model::{AutomationOwner, AutomationPortOwner, DONE_EXIT};
+        a_clean_room_step_with(tx, move |tx, p| {
+            let done = Some(DONE_EXIT);
+            crate::ops::test_support::mk_out(tx, &p.second_action, done, "summary", AutomationPortKind::File, true);
+            crate::ops::test_support::mk_out(tx, &p.second_action, done, "score", AutomationPortKind::Value, true);
+            crate::ops::test_support::mk_out(tx, &p.second_action, done, "notes", AutomationPortKind::File, false);
+            let step = crate::ops::test_support::only_step(tx, &p.second_action);
+            let exit = read::automation_exit_by_name(tx.conn(), AutomationOwner::Step, step.id, done)
+                .expect("read")
+                .expect("the done way out");
+            for (name, path) in ["summary", "notes"].into_iter().zip(paths) {
+                let Some(path) = path else { continue };
+                let port = read::automation_port_by_name(
+                    tx.conn(),
+                    AutomationPortOwner::Exit,
+                    exit.id,
+                    AutomationPortDirection::Out,
+                    name,
+                )
+                .expect("read")
+                .expect("the output");
+                automation::port_update(tx, port.id, None, None, None, None, None, Some(Some(path))).expect("its path");
+            }
+        })
+    }
+
+    /// **A clean-room step's file outputs are written at the paths it decided, and the files Amenbo
+    /// names keep clear of them** (`AMB-D-1240`): the way-out file and a value output take `exit.txt`
+    /// and `out-<n>.txt`, numbered where one would be the same as a path decided but for case, or a
+    /// folder of one. The text the agent is told says so.
+    #[test]
+    fn a_clean_room_steps_outputs_are_written_at_the_paths_it_decided() {
+        with_tx(|tx| {
+            let (p, run) = a_clean_room_step_with_outputs(tx, [Some("EXIT.txt"), Some("out-2.txt/notes.md")]);
+            let opening = ready(open(tx, run.id, def_of(tx, &run, &p.second).key(), None).expect("open"));
+            let names = opening.room_names.as_ref().expect("its names");
+
+            let outs: Vec<&str> = names.outs.iter().map(|o| o.room.as_str()).collect();
+            assert_eq!(outs, ["EXIT.txt", "out-2-2.txt", "out-2.txt/notes.md"]);
+            assert_eq!(names.exit, "exit-2.txt");
+            for line in ["- note: in/note.md", "- 仕様: docs/spec.md", "to exit-2.txt.", "summary (file, required) to EXIT.txt"] {
+                assert!(opening.text.contains(line), "{line}: {}", opening.text);
+            }
+            assert!(opening.text.contains("score (value, required) to out-2-2.txt"), "{}", opening.text);
+            assert!(opening.text.contains("notes (file) to out-2.txt/notes.md"), "{}", opening.text);
+        });
+    }
+
+    /// **A launch that meets a file the step decided no path for stops opening the step**, and names
+    /// it; a test run, which names by samples, opens it.
+    #[test]
+    fn a_clean_room_step_with_a_file_with_no_path_is_not_opened() {
+        with_tx(|tx| {
+            let (p, run) = a_clean_room_step_with_outputs(tx, [Some("summary.md"), None]);
+            let refused = open(tx, run.id, def_of(tx, &run, &p.second).key(), None).expect_err("refused");
+            assert!(refused.to_string().contains("the output 'notes'"), "{refused}");
+        });
+        with_tx(|tx| {
+            let (p, run) = a_clean_room_step_with_outputs(tx, [Some("summary.md"), None]);
+            let rehearsed = open_rehearsing(tx, run.id, def_of(tx, &run, &p.second).key(), None);
+            assert!(rehearsed.is_ok(), "a test run names it by a sample");
+        });
+    }
+
     /// The clean-room step of [`a_clean_room_step`], its done way out handing on a file put back at
-    /// `docs/out/summary.md` and a value it requires, and a file it may go without; opened, and its files
-    /// put down in its room.
+    /// `docs/out/summary.md` and a value it requires, and a file it may go without — the files written
+    /// at `out/summary.md` and `notes.txt` in the room; opened, and its files put down in its room.
     fn in_its_room_with_outputs(tx: &WriteTx<'_>, tag: &str) -> (Opening, std::path::PathBuf) {
         use crate::model::{AutomationOwner, AutomationPortOwner, DONE_EXIT};
         let (p, run) = a_clean_room_step_with(tx, |tx, p| {
@@ -3890,8 +4007,27 @@ mod tests {
             )
             .expect("read")
             .expect("summary");
-            automation::port_update(tx, summary.id, None, None, None, Some(Some("docs/out/summary.md")), None, None)
-                .expect("put back");
+            automation::port_update(
+                tx,
+                summary.id,
+                None,
+                None,
+                None,
+                Some(Some("docs/out/summary.md")),
+                None,
+                Some(Some("out/summary.md")),
+            )
+            .expect("put back");
+            let notes = read::automation_port_by_name(
+                tx.conn(),
+                AutomationPortOwner::Exit,
+                exit.id,
+                AutomationPortDirection::Out,
+                "notes",
+            )
+            .expect("read")
+            .expect("notes");
+            automation::port_update(tx, notes.id, None, None, None, None, None, Some(Some("notes.txt"))).expect("its path");
         });
         let opening = ready(open(tx, run.id, def_of(tx, &run, &p.second).key(), None).expect("open"));
         let (dir, blobs) = a_room_on_disk(tag, true);
@@ -3996,7 +4132,7 @@ mod tests {
     /// it or not, as the report does; a file output keeps what the agent wrote in it, attached and put
     /// back as it is.
     #[test]
-    fn a_clean_room_step_turns_the_random_names_back_in_its_value_outputs_only() {
+    fn a_clean_room_step_turns_the_names_in_its_room_back_in_its_value_outputs_only() {
         with_tx(|tx| {
             let (opening, dir) = in_its_room_with_outputs(tx, "value-names");
             let room = opening.run_step.room.clone();
@@ -4156,16 +4292,15 @@ mod tests {
         RoomOut { exit_id, port_id, room: room.to_string() }
     }
 
-    /// A value is written to a `.txt`; a file output to the extension its port names, or else that of
-    /// where it is put back, or else a `.md`.
+    /// A test run's sample name for a file output ends in the extension its port names, or else that of
+    /// where it is put back, or else `.md`.
     #[test]
-    fn a_clean_room_output_is_written_to_a_file_named_for_what_it_holds() {
+    fn a_test_runs_sample_name_for_a_file_output_keeps_what_it_holds() {
         let file = |ext: Option<&str>, place_at: Option<&str>| RunDefPort {
             ext: ext.map(str::to_string),
             place_at: place_at.map(str::to_string),
             ..port(1, "out", AutomationPortKind::File, true)
         };
-        assert_eq!(out_ext(&port(1, "v", AutomationPortKind::Value, true)), ".txt");
         assert_eq!(out_ext(&file(Some(".json"), Some("docs/plan.md"))), ".json");
         assert_eq!(out_ext(&file(None, Some("docs/plan.yaml"))), ".yaml");
         assert_eq!(out_ext(&file(None, None)), ".md");

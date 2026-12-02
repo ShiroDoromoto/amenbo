@@ -4980,7 +4980,7 @@ fn room_paths_of_step(conn: &Connection, step_id: i64) -> Result<Vec<RoomPath>> 
 /// **Whether two paths inside the clean room overlap**: the same file, or one sitting where the other
 /// makes a folder (`src` and `src/score.abc`). Upper and lower case are not told apart, since the folder
 /// may be on a disk that does not tell them apart, and `.` is read past.
-fn room_paths_overlap(a: &str, b: &str) -> bool {
+pub(crate) fn room_paths_overlap(a: &str, b: &str) -> bool {
     let parts = |path: &str| -> Vec<String> {
         std::path::Path::new(path)
             .components()

@@ -3689,15 +3689,16 @@ impl AutomationRunStep {
 }
 
 /// **One file put down in a clean-room step's room**, as [`AutomationRunStep::placed`] holds it: the
-/// name the step declared it under, the random name it was put down as, and where it came from.
+/// name the step declared it under, the path inside the room it was put down at, and where it came from.
 ///
-/// The random name is the only name the agent sees of it (`AMB-D-1225`), so this is what turns one
-/// back into the other — a name the agent wrote in its report, or the name the step's text reads it by.
+/// The path is the one whoever built the step decided (`AMB-D-1240`), and it is the only name besides
+/// the declared one that the agent sees of the file (`AMB-D-1225`), so this is what turns one back into
+/// the other — a name the agent wrote in its report, or the name the step's text reads it by.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlacedFile {
     /// The input's port name, or the file to read's name ([`RunDefFile::name`]).
     pub name: String,
-    /// The name it was put down under, directly inside the room, its extension kept.
+    /// The path inside the room it was put down at ([`RunDefPort::room_path`], [`RunDefFile::room_path`]).
     pub placed_as: String,
     /// The input it was handed through ([`RunDefPort::id`]); `None` for a file to read. What it held is
     /// the input's own record ([`AutomationRunValue`]).

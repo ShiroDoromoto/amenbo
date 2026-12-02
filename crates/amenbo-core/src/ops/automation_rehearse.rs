@@ -29,8 +29,8 @@
 //!
 //! **A clean-room step is shown the text it would be told, and no room is made for it** (`AMB-D-1229`,
 //! `AMB-D-1226`): its prompt and the fixed sentences after it, composed as a launch composes them, with
-//! the files of the room named by sample names made up from their order in place of the random ones
-//! ([`crate::ops::automation_room::Naming::Sample`]). No temporary folder is looked for or made.
+//! the files of the room named by sample names made up from their order in place of the paths the step
+//! decided ([`crate::ops::automation_room::Naming::Sample`]). No temporary folder is looked for or made.
 //!
 //! **Nothing it writes is kept.** The whole walk is one write transaction that is never committed
 //! ([`crate::store::Store::automation_rehearse`]): the run, its steps, the task filed from what was

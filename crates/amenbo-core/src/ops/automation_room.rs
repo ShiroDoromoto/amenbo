@@ -3,9 +3,8 @@
 //! decided for it ([`crate::model::RunDefPort::room_path`], [`crate::model::RunDefFile::room_path`],
 //! `AMB-D-1240`). A path may hold folders (`src/score.abc`); they are made as the file is put down.
 //!
-//! **A test run makes no room** ([`Naming::Sample`]): the files are given names made up from their order
-//! instead — `file-1.md`, `file-2.png` — so the text the agent would be handed can be shown, and reads
-//! the same each time it is shown.
+//! **A test run makes no room**, and names the files by the same paths, so the text it shows is the
+//! one the agent would be handed, and the order of the files in it the one the room would hold.
 //!
 //! **The agent sees two names of a file, and no other** (`AMB-D-1225`): the name the step declared it
 //! under, and the path it was put down at. The file's own name, the working folder's path and anything
@@ -49,7 +48,7 @@ use crate::ops::automation::room_paths_overlap;
 use crate::ops::automation_step::RoomOut;
 
 /// **The files a clean-room step is handed, each with the name it is put down as** — decided when the
-/// step is opened ([`Naming`]), and put down by [`Room::place`].
+/// step is opened ([`Room::new`]), and put down by [`Room::place`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Room {
     /// The inputs first, in the order the step declares them, then the files to read, in the order the
@@ -62,7 +61,7 @@ pub struct Room {
 pub struct RoomFile {
     /// The name the step declared it under: the input's port name, or the file to read's name.
     pub name: String,
-    /// The path inside the room it is put down at, as the step decided it — or a sample in a test run.
+    /// The path inside the room it is put down at, as the step decided it.
     pub placed_as: String,
     pub from: RoomSource,
 }
@@ -93,49 +92,25 @@ pub struct RoomInput {
 /// What one input holds, as [`Room::new`] takes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RoomIn {
-    /// Text — a test run's sample name for it is a `.md`.
+    /// Text.
     Text(String),
-    /// A file's bytes by their content address, and the file's name — read for a test run's sample
-    /// name's extension alone.
-    Blob { blob_hash: String, filename: String },
+    /// A file's bytes by their content address.
+    Blob { blob_hash: String },
 }
 
-/// **How the files of a clean-room step's room are named.**
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Naming {
-    /// At the paths the step decided (`AMB-D-1240`) — a step that is launched, whose room is made. A
-    /// file the step decided no path for is refused ([`Naming::decided`]).
-    Decided,
-    /// After a sample name made up from the file's order, its extension kept — a test run, which makes
-    /// no room and shows the names that stand in for the paths.
-    Sample,
-}
-
-impl Naming {
-    /// **The path inside the room one file the step decides a path for is put at**: `decided` where the
-    /// room is made, and `sample` before `ext` in a test run. `step` and `said` name the step and the
-    /// file in the refusal of one with no path.
-    ///
-    /// Every row and every saved version was given a path by v163, and a save refuses a file with none,
-    /// so a launch that meets one stops rather than make a name up.
-    pub(crate) fn decided(
-        self,
-        decided: Option<&str>,
-        sample: &str,
-        ext: &str,
-        step: &str,
-        said: &str,
-    ) -> Result<String> {
-        match self {
-            Naming::Decided => decided.map(str::to_string).ok_or_else(|| {
-                Error::invalid(format!(
-                    "step '{step}' is run in a clean room, and does not say where {said} goes inside the room \
-                     — give it a path inside the clean room and save the automation again"
-                ))
-            }),
-            Naming::Sample => Ok(format!("{sample}{ext}")),
-        }
-    }
+/// **The path inside the room one file the step decides a path for is put at** — the one the step
+/// decided (`AMB-D-1240`), in a launch and a test run alike. `step` and `said` name the step and the
+/// file in the refusal of one with no path.
+///
+/// Every row and every saved version was given a path by v163, and a save refuses a file with none,
+/// so a step that meets one stops rather than make a name up.
+pub(crate) fn decided_path(decided: Option<&str>, step: &str, said: &str) -> Result<String> {
+    decided.map(str::to_string).ok_or_else(|| {
+        Error::invalid(format!(
+            "step '{step}' is run in a clean room, and does not say where {said} goes inside the room \
+             — give it a path inside the clean room and save the automation again"
+        ))
+    })
 }
 
 /// **A name of Amenbo's own for a file the step decides no path for** — the file the agent names its way
@@ -154,31 +129,23 @@ pub(crate) fn free_name(stem: &str, ext: &str, taken: &mut Vec<String>) -> Strin
 }
 
 impl Room {
-    /// **Give each input and each file to read the path the step decided for it** — or, for a test run,
-    /// `file-<n>` in the order they are listed ([`Naming`]). `ins` is each input that stands ready;
-    /// `reads` the files the step is handed to read. `step` is the step's name, for the refusal of a
-    /// file with no path.
-    pub fn new(ins: Vec<RoomInput>, reads: &[RunDefFile], naming: Naming, step: &str) -> Result<Room> {
-        let mut n = 0;
-        let mut sample = || {
-            n += 1;
-            format!("file-{n}")
-        };
+    /// **Give each input and each file to read the path the step decided for it** ([`decided_path`]).
+    /// `ins` is each input that stands ready; `reads` the files the step is handed to read. `step` is the
+    /// step's name, for the refusal of a file with no path.
+    pub fn new(ins: Vec<RoomInput>, reads: &[RunDefFile], step: &str) -> Result<Room> {
         let mut files = Vec::with_capacity(ins.len() + reads.len());
         for one in ins {
-            let (ext, from) = match one.held {
-                RoomIn::Text(text) => (TEXT_EXT.to_string(), RoomSource::Text { port_id: one.port_id, text }),
-                RoomIn::Blob { blob_hash, filename } => {
-                    (ext_of(&filename), RoomSource::Blob { port_id: one.port_id, blob_hash })
-                }
+            let from = match one.held {
+                RoomIn::Text(text) => RoomSource::Text { port_id: one.port_id, text },
+                RoomIn::Blob { blob_hash } => RoomSource::Blob { port_id: one.port_id, blob_hash },
             };
             let said = format!("the input '{}'", one.name);
-            let placed_as = naming.decided(one.room_path.as_deref(), &sample(), &ext, step, &said)?;
+            let placed_as = decided_path(one.room_path.as_deref(), step, &said)?;
             files.push(RoomFile { name: one.name, placed_as, from });
         }
         for read in reads {
             let said = format!("the file '{}'", read.name);
-            let placed_as = naming.decided(read.room_path.as_deref(), &sample(), &ext_of(&read.path), step, &said)?;
+            let placed_as = decided_path(read.room_path.as_deref(), step, &said)?;
             files.push(RoomFile {
                 name: read.name.clone(),
                 placed_as,
@@ -392,18 +359,6 @@ pub fn value_written(written: &Written) -> std::result::Result<String, String> {
     Ok(String::from_utf8_lossy(&bytes).trim().to_string())
 }
 
-/// The extension a test run's sample name for a value ends in: it is text, and a `.md` is read as text
-/// by every agent.
-const TEXT_EXT: &str = ".md";
-
-/// The extension of `name` with its dot, or empty where it has none.
-fn ext_of(name: &str) -> String {
-    Path::new(name)
-        .extension()
-        .map(|ext| format!(".{}", ext.to_string_lossy()))
-        .unwrap_or_default()
-}
-
 /// Open one file to read in `folder`, or say why it cannot be.
 fn open_from(folder: Option<&Path>, path: &str) -> std::result::Result<File, String> {
     let Some(folder) = folder else {
@@ -439,10 +394,9 @@ mod tests {
         let room = Room::new(
             vec![
                 input(1, "計画", "plan.md", RoomIn::Text("書く".into())),
-                input(2, "図", "img/figure.png", RoomIn::Blob { blob_hash: "h".into(), filename: "secret-plan.PNG".into() }),
+                input(2, "図", "img/figure.png", RoomIn::Blob { blob_hash: "h".into() }),
             ],
             &[read(7, "仕様", "docs/spec.json", false, "src/score.abc"), read(8, "メモ", "NOTES", true, "notes")],
-            Naming::Decided,
             "直す",
         )
         .unwrap();
@@ -450,44 +404,17 @@ mod tests {
         assert_eq!(names, [("計画", "plan.md"), ("図", "img/figure.png"), ("仕様", "src/score.abc"), ("メモ", "notes")]);
     }
 
-    /// **A launch that meets a file the step decided no path for stops**, and names the step and the
-    /// file; a test run, which names by samples, does not need one.
+    /// **A step that meets a file it decided no path for stops**, and names the step and the file.
     #[test]
     fn a_file_with_no_path_is_refused_where_the_room_is_made() {
         let unplaced = RoomInput { port_id: 1, name: "計画".into(), room_path: None, held: RoomIn::Text("書く".into()) };
-        let refused = Room::new(vec![unplaced.clone()], &[], Naming::Decided, "直す").unwrap_err().to_string();
+        let refused = Room::new(vec![unplaced], &[], "直す").unwrap_err().to_string();
         assert!(refused.contains("'直す'") && refused.contains("the input '計画'"), "{refused}");
 
         let mut file = read(7, "仕様", "docs/spec.json", false, "spec.json");
         file.room_path = None;
-        let refused = Room::new(Vec::new(), &[file.clone()], Naming::Decided, "直す").unwrap_err().to_string();
+        let refused = Room::new(Vec::new(), &[file], "直す").unwrap_err().to_string();
         assert!(refused.contains("the file '仕様'"), "{refused}");
-
-        let sampled = Room::new(vec![unplaced], &[file], Naming::Sample, "直す").unwrap();
-        let names: Vec<&str> = sampled.files.iter().map(|f| f.placed_as.as_str()).collect();
-        assert_eq!(names, ["file-1.md", "file-2.json"]);
-    }
-
-    /// **A test run's names are made up from the order of the files**, each keeping its extension, and
-    /// read the same each time.
-    #[test]
-    fn a_test_run_names_each_file_after_its_order() {
-        let made = || {
-            Room::new(
-                vec![
-                    input(1, "計画", "plan.md", RoomIn::Text("書く".into())),
-                    input(2, "図", "img/figure.png", RoomIn::Blob { blob_hash: "h".into(), filename: "secret-plan.PNG".into() }),
-                ],
-                &[read(7, "仕様", "docs/spec.json", false, "spec.json"), read(8, "メモ", "NOTES", true, "notes")],
-                Naming::Sample,
-                "直す",
-            )
-            .unwrap()
-        };
-        let room = made();
-        let names: Vec<&str> = room.files.iter().map(|f| f.placed_as.as_str()).collect();
-        assert_eq!(names, ["file-1.md", "file-2.PNG", "file-3.json", "file-4"]);
-        assert_eq!(room, made(), "the same each time");
     }
 
     /// **A name of Amenbo's own keeps clear of every path taken**: the same file, a folder of one, and
@@ -516,10 +443,9 @@ mod tests {
         let room = Room::new(
             vec![
                 input(1, "計画", "plan.md", RoomIn::Text("書く".into())),
-                input(2, "図", "img/a.png", RoomIn::Blob { blob_hash: blob.hash.clone(), filename: "a.png".into() }),
+                input(2, "図", "img/a.png", RoomIn::Blob { blob_hash: blob.hash.clone() }),
             ],
             &[read(7, "仕様", "docs/spec.md", false, "src/deep/spec.md"), read(8, "メモ", "notes.md", true, "notes.md")],
-            Naming::Decided,
             "直す",
         )
         .unwrap();
@@ -576,7 +502,6 @@ mod tests {
         let room = Room::new(
             vec![input(1, "計画", "plan.md", RoomIn::Text("書く".into()))],
             &[read(7, "仕様", "docs/spec.md", false, "spec.md"), read(8, "メモ", "notes.md", true, "notes.md")],
-            Naming::Decided,
             "直す",
         )
         .unwrap();

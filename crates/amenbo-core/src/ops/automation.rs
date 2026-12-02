@@ -740,10 +740,16 @@ pub fn action_set_entry(
             )));
         }
     }
+    write_entry(tx, &before, step_id)
+}
+
+/// Write the entry onto the action, unchecked: [`action_set_entry`] asks whether its insides may be
+/// written first, and [`action_delete`] clears it on an action that is going whole.
+fn write_entry(tx: &WriteTx<'_>, before: &AutomationAction, step_id: Option<i64>) -> Result<AutomationAction> {
     let mut after = before.clone();
     after.entry_step_id = step_id;
     after.updated_at = Timestamp::now();
-    emit_update(tx, record::automation_action(&before), record::automation_action(&after))?;
+    emit_update(tx, record::automation_action(before), record::automation_action(&after))?;
     Ok(after)
 }
 
@@ -1328,9 +1334,10 @@ pub fn action_delete(tx: &WriteTx<'_>, id: i64) -> Result<()> {
     for edge in read::automation_edge_ids(tx.conn(), AutomationPictureOwner::Action, id)? {
         tx.delete_record("automation_edge", edge)?;
     }
-    // The entry is a reference into the steps that are about to go, so it is dropped before them.
+    // The entry is a reference into the steps that are about to go, so it is dropped before them. It is
+    // written unchecked: a built-in whose insides are Amenbo's (`split_by_value`) is still deleted whole.
     if action.entry_step_id.is_some() {
-        action_set_entry(tx, id, None)?;
+        write_entry(tx, &action, None)?;
     }
     for step in read::automation_action_step_ids(tx.conn(), id)? {
         delete_step_row(tx, step)?;

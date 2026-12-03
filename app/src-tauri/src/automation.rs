@@ -4935,7 +4935,7 @@ mod tests {
         let none_of = |table: &str| -> i64 {
             conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap()
         };
-        for table in ["automation_run_step", "automation_run_def", "automation_run_value"] {
+        for table in ["automation_run_step", "automation_run_value"] {
             assert_eq!(none_of(table), 0, "{table} holds nothing, as after v148");
         }
 

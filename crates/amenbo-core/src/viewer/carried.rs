@@ -438,13 +438,15 @@ pub fn fold(engine: &StoreEngine) -> Result<()> {
 }
 
 /// Take every record off the queue whose table is one the Viewer is not sent
-/// ([`super::send::WITHHELD_FROM_THE_VIEWER`]) — writes and deletes alike, wherever they wait.
+/// ([`super::send::WITHHELD_FROM_THE_VIEWER`]) or one the store dropped
+/// ([`super::send::DROPPED_FROM_THE_STORE`]) — writes and deletes alike, wherever they wait.
 ///
 /// **The cursor is not moved** (`AMB-D-809`): it says how far the feed was read into this queue, and that
 /// stays true of what is left. A key is `<table>/<id>`, so a table is matched up to its slash and no
 /// further — `automation_run/` is not `automation_run_step/`.
 pub fn drop_withheld(engine: &StoreEngine) -> Result<()> {
-    let tables = super::send::WITHHELD_FROM_THE_VIEWER.iter().map(|table| {
+    let tables = super::send::WITHHELD_FROM_THE_VIEWER.iter().chain(super::send::DROPPED_FROM_THE_STORE);
+    let tables = tables.map(|table| {
         Pred::like(VP.record_key, format!("{}/%", crate::store_engine::search::escape_like(table)))
     });
     let Some(withheld) = Pred::any(tables) else {

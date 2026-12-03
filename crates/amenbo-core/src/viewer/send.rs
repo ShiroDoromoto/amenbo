@@ -67,10 +67,10 @@ pub const RECORDS_PER_WRITE: usize = 500;
 /// this machine for every road out.
 ///
 /// **They are an automation's working rows**: a launch and the headcount it holds for each role, and a
-/// run — the run, the copy of its definition, the tasks it carried, its passes, its steps and the values
-/// they handed on. The phone shows none of them, and they are written on every launch and every step of
-/// every run — sent, they are what fills the feed this carrier reads and the server it writes to. They
-/// stay on the export's road, which is why this is a list of its own rather than more lines on that one.
+/// run — the run, the tasks it carried, its passes, its steps and the values they handed on. The phone
+/// shows none of them, and they are written on every launch and every step of every run — sent, they are
+/// what fills the feed this carrier reads and the server it writes to. They stay on the export's road,
+/// which is why this is a list of its own rather than more lines on that one.
 ///
 /// Both halves of a turn answer to it — the feed's stretch and the whole picture — and so does what was
 /// queued before it was drawn ([`super::carried::drop_withheld`]).
@@ -78,16 +78,21 @@ pub(super) const WITHHELD_FROM_THE_VIEWER: &[&str] = &[
     "automation_launch",
     "automation_launch_role",
     "automation_run",
-    "automation_run_def",
     "automation_run_pass",
     "automation_run_step",
     "automation_run_task",
     "automation_run_value",
 ];
 
-/// Whether a dataset is one the Viewer is sent.
+/// **The tables the store no longer holds that were withheld from the Viewer** — `automation_run_def`, the
+/// copy of a run's steps a build before v154 took, dropped at v166. A build from before the withholding
+/// may still have placed their rows on the server, so a key of one is a stray as a run's working row is
+/// ([`is_a_stray`]), and taken off the queue as one ([`super::carried::drop_withheld`]).
+pub(super) const DROPPED_FROM_THE_STORE: &[&str] = &["automation_run_def"];
+
+/// Whether a dataset is one the Viewer is sent: neither withheld from it nor a table the store dropped.
 fn carried_to_the_viewer(dataset: &str) -> bool {
-    !WITHHELD_FROM_THE_VIEWER.contains(&dataset)
+    !WITHHELD_FROM_THE_VIEWER.contains(&dataset) && !DROPPED_FROM_THE_STORE.contains(&dataset)
 }
 
 /// How many changes one read of the feed takes. It is [`crate::sync_snapshot::RECORDS_PER_READ`] because
@@ -536,8 +541,9 @@ fn the_number_to_send(version: i64, left: &Carried) -> i64 {
 /// Read the server's keys for an automation's working rows an older build placed there, and write down in
 /// `left` whether any are there.
 ///
-/// **One is enough.** The reading stops at the first key whose dataset is in [`WITHHELD_FROM_THE_VIEWER`],
-/// whether what the server last heard of it was a write or a delete: either is a row that is still there.
+/// **One is enough.** The reading stops at the first key whose dataset is in [`WITHHELD_FROM_THE_VIEWER`]
+/// or [`DROPPED_FROM_THE_STORE`], whether what the server last heard of it was a write or a delete: either
+/// is a row that is still there.
 /// A reading that gets to the end without one answers "none".
 ///
 /// **The server reads in its own ordering, not by key**, so where a reading stopped is a `seq`, and that
@@ -577,7 +583,8 @@ fn strays_to_clear(left: &Carried) -> bool {
 ///
 /// **The keys are chosen here, and the Worker deletes what it is handed.** The server is read from the
 /// beginning of its ordering, page by page as [`look_for_strays`] reads it, and every key whose dataset is
-/// in [`WITHHELD_FROM_THE_VIEWER`] is handed to `DELETE /records`, [`RECORDS_PER_WRITE`] at a time.
+/// in [`WITHHELD_FROM_THE_VIEWER`] or [`DROPPED_FROM_THE_STORE`] is handed to `DELETE /records`,
+/// [`RECORDS_PER_WRITE`] at a time.
 ///
 /// **It spends the day's rows the sending spends**, and stops where they run out — asked between
 /// requests, as [`drain`] asks it, so a removal overshoots by at most the one request after the asking.
@@ -1530,6 +1537,22 @@ mod tests {
             assert!(
                 !crate::export::WITHHELD_ON_THE_WAY_OUT.contains(table),
                 "`{table}` still leaves by the export"
+            );
+        }
+    }
+
+    /// **A key of a table the store dropped is a stray** as a run's working row is, and nothing whose name
+    /// only starts the same way is; the table is one the registry no longer has.
+    #[test]
+    fn a_key_of_a_dropped_table_is_a_stray() {
+        assert!(is_a_stray("automation_run_def/2"));
+        assert!(is_a_stray("automation_run/1"));
+        assert!(!is_a_stray("automation_run_defX/2"));
+        assert!(!is_a_stray("task/1"));
+        for table in DROPPED_FROM_THE_STORE {
+            assert!(
+                crate::store_engine::schema::DATASETS.iter().all(|d| d.name != *table),
+                "`{table}` is still in the registry"
             );
         }
     }

@@ -1038,11 +1038,6 @@ mod tests {
             assert_eq!(waiting.key(), resumed.next.key(), "the new version's entry, not the take it paused before");
             let now = crate::ops::automation_run::current_defs(tx.conn(), run.id).expect("defs");
             assert!(now.iter().all(|d| d.automation_version == Some(2)), "the run reads the newer version");
-            let copies: i64 = tx
-                .conn()
-                .query_row("SELECT COUNT(*) FROM automation_run_def WHERE run_id = ?1", [run.id], |r| r.get(0))
-                .expect("count");
-            assert_eq!(copies, 0, "nothing is copied");
             for step in read::automation_run_steps_of(tx.conn(), run.id).expect("steps") {
                 assert_eq!(step.automation_version, Some(1), "what it opened before names the version it ran on");
             }

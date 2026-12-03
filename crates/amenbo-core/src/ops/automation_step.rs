@@ -1836,7 +1836,6 @@ mod tests {
                 read::automation_run_tasks_of(tx.conn(), run.id).expect("rounds").iter().map(|r| r.seq).collect();
             assert_eq!(seqs, vec![1, 2, 3], "every round row stays");
             assert_eq!(read::automation_run_pass_ids(tx.conn(), run.id).expect("passes"), vec![pass.id]);
-            assert!(read::automation_run_def_ids(tx.conn(), run.id).expect("defs").is_empty(), "nothing is copied");
             assert_eq!(read::automation_run_values_of(tx.conn(), b2.id).expect("values").len(), 1);
             let kept = read::automation_run_values_of(tx.conn(), a2.id).expect("values");
             let kept = kept.iter().find(|v| v.id == from_before.id).expect("the value handed across stays");
@@ -1920,7 +1919,6 @@ mod tests {
             let run = a_run(tx, &p.automation);
             let saved = read::automation_version_latest(tx.conn(), p.automation.id).expect("read").expect("saved");
             assert_eq!(run.automation_version, Some(saved.version));
-            assert!(read::automation_run_def_ids(tx.conn(), run.id).expect("defs").is_empty(), "nothing is copied");
 
             let (a, _) = a_round(tx, &p, &run);
             assert_eq!(

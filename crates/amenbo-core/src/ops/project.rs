@@ -251,9 +251,6 @@ mod tests {
             ],
         )
         .unwrap();
-        let def = read::next_id(tx.conn(), "automation_run_def").unwrap();
-        tx.put_record("automation_run_def", def, &[("run_id", int(run)), ("name", text("実装する"))])
-            .unwrap();
         let run_task = read::next_id(tx.conn(), "automation_run_task").unwrap();
         tx.put_record("automation_run_task", run_task, &[("run_id", int(run)), ("seq", int(1))])
             .unwrap();

@@ -1704,8 +1704,8 @@ pub const STEPS: &[Step] = &[
         name: "point each run at the saved version it reads, and each step execution at the step of that version it ran, in place of the run's copies",
         // `AMB-D-1219`: a run copies nothing of the definition any more, and reads the saved version it
         // names as it stands. The copies already written stay where they are (`automation_run_def`) —
-        // what is read off them here is which version each run and each step execution was on — and go
-        // a few at a time as runs end (`ops::automation::let_copies_go`), not here (`AMB-D-1166`). No task
+        // what is read off them here is which version each run and each step execution was on — and went
+        // a few at a time as runs ended, not here (`AMB-D-1166`), before v166 dropped the table. No task
         // is touched.
         apply: Apply::Custom(point_each_run_at_its_version),
     },
@@ -1795,6 +1795,14 @@ pub const STEPS: &[Step] = &[
         // `AMB-D-1245`. Every row written before rewrites nothing, so a saved version and a run's old
         // copies lose nothing either. No task is touched.
         apply: Apply::Custom(say_which_file_an_output_rewrites),
+    },
+    Step {
+        to: 166,
+        name: "drop automation_run_def, the copies of a run's steps nothing writes or reads any more",
+        // `AMB-D-1219`. A run reads the saved version it points at, and the copies were let go as each run
+        // ended, so the table is empty by now; any row still there goes with it. The feed's rows naming it
+        // go too. No task is touched.
+        apply: Apply::Custom(drop_the_copies_of_a_runs_steps),
     },
 ];
 
@@ -1902,6 +1910,24 @@ fn say_which_file_an_output_rewrites(ctx: &Ctx<'_>) -> Result<()> {
     if !columns.iter().any(|c| c == "rewrites_id") {
         tx.execute_batch("ALTER TABLE automation_port ADD COLUMN rewrites_id BIGINT;")?;
     }
+    Ok(())
+}
+
+/// v166: **`automation_run_def` gone**, with its index `automation_run_def_by_run` (`AMB-D-1219`). A run
+/// reads its steps off the saved version it points at (`automation_run.automation_version`), so nothing
+/// has written a row since v154, and each run let some of the old ones go as it ended. What is left is
+/// read by nobody, and goes with the table.
+///
+/// **Dropped only where there**, v68's guard and for v53's reason.
+///
+/// **The feed's rows naming it go too**, for v63's reason: `sync records` answers only to the datasets
+/// the registry declares, and the table has left it. The Viewer was never sent its rows (`AMB-D-1166`), so
+/// no row of the feed is written for what goes.
+fn drop_the_copies_of_a_runs_steps(ctx: &Ctx<'_>) -> Result<()> {
+    if table_is_here(ctx.tx, "automation_run_def")? {
+        ctx.tx.execute_batch("DROP TABLE automation_run_def;")?;
+    }
+    ctx.tx.execute_batch("DELETE FROM change_feed WHERE dataset = 'automation_run_def';")?;
     Ok(())
 }
 
@@ -2528,9 +2554,9 @@ fn let_a_step_run_in_a_clean_room(ctx: &Ctx<'_>) -> Result<()> {
 ///   execution** are given the version of the last copy they took, and the default agent that copy was
 ///   read with ([`default_agent_copied`]). Those are the runs whose steps are still read from the store.
 ///   A run that is over and keeps none is given neither: what it ran is in the run log.
-/// - **The copies stay.** Nothing reads them from here on. They go a few at a time as runs end
-///   (`ops::automation::let_copies_go`): deleted here, every one would go to the change feed at once
-///   (`AMB-D-1166`).
+/// - **The copies stay.** Nothing reads them from here on. They went a few at a time as runs ended, and
+///   v166 dropped the table once they had gone: deleted here, every one would go to the change feed at
+///   once (`AMB-D-1166`).
 /// - **`run_def_id` loses its `REFERENCES` before it is dropped**, v91's procedure: SQLite drops no
 ///   column a foreign key is declared on, and the table cannot be rebuilt — `automation_run_value`,
 ///   `task` and `task_comment` reference it.
@@ -9102,6 +9128,44 @@ const AUTOMATION_ENTRY_STEP: &str = "entry_step_id BIGINT REFERENCES automation_
 const AUTOMATION_ENTRY_PLACEMENT: &str = "entry_placement_id BIGINT REFERENCES \
      automation_placement(id) ON DELETE RESTRICT ON UPDATE CASCADE DEFERRABLE INITIALLY DEFERRED";
 
+/// `automation_run_def` as the registry last declared it, before v166 dropped it — frozen text, like
+/// every step's. Genesis handed a store born below v50 this shape, and v53 lays it down now that genesis
+/// no longer does.
+const RUN_DEF_AS_GENESIS_LAID_IT: &str = r"
+CREATE TABLE automation_run_def (
+    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+    run_id BIGINT NOT NULL DEFAULT 0 REFERENCES automation_run(id) ON DELETE RESTRICT ON UPDATE CASCADE DEFERRABLE INITIALLY DEFERRED,
+    placement_id BIGINT,
+    action_id BIGINT,
+    one_at_a_time BOOLEAN NOT NULL DEFAULT 0 CHECK(one_at_a_time IN (0, 1)),
+    step_id BIGINT,
+    name TEXT NOT NULL DEFAULT '',
+    prompt TEXT,
+    builtin TEXT,
+    builtin_version BIGINT,
+    automation_version BIGINT,
+    script_program TEXT,
+    script_args TEXT NOT NULL DEFAULT '',
+    script_timeout_minutes BIGINT,
+    agent TEXT NOT NULL DEFAULT '',
+    model TEXT,
+    interactive BOOLEAN NOT NULL DEFAULT 0 CHECK(interactive IN (0, 1)),
+    work_dir_ref TEXT,
+    report_to_task BOOLEAN NOT NULL DEFAULT 0 CHECK(report_to_task IN (0, 1)),
+    show_history BOOLEAN NOT NULL DEFAULT 0 CHECK(show_history IN (0, 1)),
+    show_notes BOOLEAN NOT NULL DEFAULT 0 CHECK(show_notes IN (0, 1)),
+    show_decisions BOOLEAN NOT NULL DEFAULT 0 CHECK(show_decisions IN (0, 1)),
+    show_comments BOOLEAN NOT NULL DEFAULT 0 CHECK(show_comments IN (0, 1)),
+    expected_minutes BIGINT,
+    exits TEXT NOT NULL DEFAULT '',
+    ins TEXT NOT NULL DEFAULT '',
+    cfg TEXT NOT NULL DEFAULT '',
+    roles TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT '' CHECK(created_at = '' OR created_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z'),
+    updated_at TEXT NOT NULL DEFAULT '' CHECK(updated_at = '' OR updated_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z')
+);
+";
+
 /// One step as v52 held it: either it pointed at a library action or it carried its own prompt.
 struct StepAtV52 {
     id: i64,
@@ -9271,6 +9335,15 @@ fn fold_the_automation_into_three_layers(ctx: &Ctx<'_>) -> Result<()> {
         // declares it, and v132 takes it away again.
         if !column_names(tx, "automation")?.iter().any(|c| c == "entry_placement_id") {
             tx.execute_batch(&format!("ALTER TABLE automation ADD COLUMN {AUTOMATION_ENTRY_PLACEMENT};"))?;
+        }
+        // Nor does it declare the run's copies, so such a store has them from v50's frozen text — still
+        // two-layer, with no placement and a step that names `automation_step`, which v54 drops here
+        // rather than renames. Builds before v166 handed it the table from their registry instead, and
+        // v62 to v165 are written against that shape. v50 laid the table down in this same chain and
+        // nothing has written to it since, so it is taken away and laid down again as those builds laid
+        // it; v166 takes it away for good.
+        if !column_names(tx, "automation_run_def")?.iter().any(|c| c == "placement_id") {
+            tx.execute_batch(&format!("DROP TABLE automation_run_def;\n{RUN_DEF_AS_GENESIS_LAID_IT}"))?;
         }
         return Ok(());
     }
@@ -9477,7 +9550,7 @@ fn fold_the_automation_into_three_layers(ctx: &Ctx<'_>) -> Result<()> {
     tx.execute_batch(THREE_LAYER_TABLES)?;
     // `automation_run_def` is the one table here that is neither rebuilt nor dropped — the run half
     // stands where it is — so the column is appended, and only where the store does not already carry
-    // it (a store whose run table genesis created from today's registry does).
+    // it (a store whose run table a build before v166 created from its registry does).
     let carries_placement: i64 = tx.query_row(
         "SELECT COUNT(*) FROM pragma_table_info('automation_run_def') WHERE name = 'placement_id'",
         [],
@@ -13418,9 +13491,9 @@ mod tests {
             )
             .unwrap();
 
-        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+        run(&engine, &dir, steps_through(165), &mut crate::progress::ignore).unwrap();
 
-        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        assert_eq!(engine.format_version().unwrap(), 165);
         let conn = engine.conn();
         let rows = |sql: &str| -> Vec<(i64, Option<i64>, Option<i64>)> {
             let mut stmt = conn.prepare(sql).unwrap();
@@ -13617,9 +13690,9 @@ mod tests {
             )
             .unwrap();
 
-        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+        run(&engine, &dir, steps_through(165), &mut crate::progress::ignore).unwrap();
 
-        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        assert_eq!(engine.format_version().unwrap(), 165);
         let conn = engine.conn();
         let wires: Vec<(i64, i64, i64)> = {
             let mut stmt =
@@ -14138,9 +14211,9 @@ mod tests {
             )
             .unwrap();
 
-        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+        run(&engine, &dir, steps_through(165), &mut crate::progress::ignore).unwrap();
 
-        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        assert_eq!(engine.format_version().unwrap(), 165);
         assert_eq!(keyed_columns(&engine, "automation_run_def"), ["run_id"]);
         assert_eq!(keyed_columns(&engine, "automation_placement_step"), ["placement_id"]);
         engine
@@ -14168,9 +14241,9 @@ mod tests {
         let dir = scratch("run-def-plain-ids-renamed");
         let engine = store_at(&dir, 52);
 
-        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+        run(&engine, &dir, steps_through(165), &mut crate::progress::ignore).unwrap();
 
-        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        assert_eq!(engine.format_version().unwrap(), 165);
         assert_eq!(keyed_columns(&engine, "automation_run_def"), ["run_id"]);
         assert_eq!(keyed_columns(&engine, "automation_placement_step"), ["placement_id"]);
         std::fs::remove_dir_all(&dir).ok();
@@ -14275,9 +14348,9 @@ mod tests {
             )
             .unwrap();
 
-        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+        run(&engine, &dir, steps_through(165), &mut crate::progress::ignore).unwrap();
 
-        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        assert_eq!(engine.format_version().unwrap(), 165);
         for table in ["automation_action_step", "automation_run_def"] {
             let (program, args, timeout): (Option<String>, String, Option<i64>) = engine
                 .conn()
@@ -14534,9 +14607,9 @@ mod tests {
             )
             .unwrap();
 
-        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+        run(&engine, &dir, steps_through(165), &mut crate::progress::ignore).unwrap();
 
-        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        assert_eq!(engine.format_version().unwrap(), 165);
         let (action, one): (Option<i64>, bool) = engine
             .conn()
             .query_row("SELECT action_id, one_at_a_time FROM automation_run_def WHERE id = 1", [], |r| {
@@ -14829,9 +14902,9 @@ mod tests {
             )
             .unwrap();
 
-        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+        run(&engine, &dir, steps_through(165), &mut crate::progress::ignore).unwrap();
 
-        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        assert_eq!(engine.format_version().unwrap(), 165);
         for table in ["automation_action_step", "automation_run_def"] {
             let expected: Option<i64> = engine
                 .conn()
@@ -14940,9 +15013,9 @@ mod tests {
             )
             .unwrap();
 
-        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+        run(&engine, &dir, steps_through(165), &mut crate::progress::ignore).unwrap();
 
-        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        assert_eq!(engine.format_version().unwrap(), 165);
         let roles: String =
             engine.conn().query_row("SELECT roles FROM automation_run_def WHERE id = 1", [], |r| r.get(0)).unwrap();
         assert_eq!(roles, "[]", "no copy starts a role's round");
@@ -15740,9 +15813,9 @@ mod tests {
         };
         let task_before = columns("task");
 
-        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+        run(&engine, &dir, steps_through(165), &mut crate::progress::ignore).unwrap();
 
-        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        assert_eq!(engine.format_version().unwrap(), 165);
         assert!(!columns("automation").iter().any(|c| c == "entry_placement_id"));
         assert!(!columns("automation_version").iter().any(|c| c == "entry_placement_id"));
         assert!(!columns("automation_run_def").iter().any(|c| c == "entry"));
@@ -15804,9 +15877,9 @@ mod tests {
             ))
             .unwrap();
 
-        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+        run(&engine, &dir, steps_through(165), &mut crate::progress::ignore).unwrap();
 
-        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        assert_eq!(engine.format_version().unwrap(), 165);
         let conn = engine.conn();
         let starts: Vec<(i64, Option<i64>, String)> = {
             let mut stmt =
@@ -16868,9 +16941,9 @@ mod tests {
                 .unwrap()
         };
 
-        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+        run(&engine, &dir, steps_through(165), &mut crate::progress::ignore).unwrap();
 
-        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        assert_eq!(engine.format_version().unwrap(), 165);
         assert_eq!(indexed("automation_run_step_by_run"), 1);
         assert_eq!(indexed("automation_run_def_by_run"), 1);
         let plan = |sql: &str| -> String {
@@ -17119,9 +17192,9 @@ mod tests {
             )
             .unwrap();
 
-        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+        run(&engine, &dir, steps_through(165), &mut crate::progress::ignore).unwrap();
 
-        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        assert_eq!(engine.format_version().unwrap(), 165);
         let versions = |table: &str| -> Vec<Option<i64>> {
             let mut stmt =
                 engine.conn().prepare(&format!("SELECT builtin_version FROM {table} ORDER BY id")).unwrap();
@@ -17545,7 +17618,7 @@ mod tests {
             )
             .unwrap();
 
-        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+        run(&engine, &dir, steps_through(165), &mut crate::progress::ignore).unwrap();
 
         let name = |id: i64| -> Option<String> {
             engine
@@ -18136,9 +18209,9 @@ mod tests {
             )
             .unwrap();
 
-        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+        run(&engine, &dir, steps_through(165), &mut crate::progress::ignore).unwrap();
 
-        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        assert_eq!(engine.format_version().unwrap(), 165);
         let clean_room = || -> bool {
             engine
                 .conn()
@@ -18183,9 +18256,9 @@ mod tests {
             )
             .unwrap();
 
-        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+        run(&engine, &dir, steps_through(165), &mut crate::progress::ignore).unwrap();
 
-        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        assert_eq!(engine.format_version().unwrap(), 165);
         let count = |sql: &str| -> i64 { engine.conn().query_row(sql, [], |r| r.get(0)).unwrap() };
         assert_eq!(count("SELECT COUNT(*) FROM automation_step_file"), 0, "no step was handed a file");
         let files: String =
@@ -18287,9 +18360,9 @@ mod tests {
             )
             .unwrap();
 
-        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+        run(&engine, &dir, steps_through(165), &mut crate::progress::ignore).unwrap();
 
-        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        assert_eq!(engine.format_version().unwrap(), 165);
         let count = |sql: &str| -> i64 { engine.conn().query_row(sql, [], |r| r.get(0)).unwrap() };
         assert_eq!(count("SELECT COUNT(*) FROM automation_step_mcp"), 0, "no step was handed a server");
         let mcp: String =
@@ -18433,9 +18506,9 @@ mod tests {
             ))
             .unwrap();
 
-        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+        run(&engine, &dir, steps_through(165), &mut crate::progress::ignore).unwrap();
 
-        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        assert_eq!(engine.format_version().unwrap(), 165);
         let conn = engine.conn();
         let names = |sql: &str| -> Vec<String> {
             let mut stmt = conn.prepare(sql).unwrap();
@@ -18737,6 +18810,48 @@ mod tests {
         assert_eq!(rewrites(), (Some("file".into()), Some(3), None));
         let refused = engine.conn().execute("UPDATE automation_port SET rewrites_kind = 'value' WHERE id = 1", []);
         assert!(refused.is_err(), "a value is never rewritten: {refused:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// v166: the copies of a run's steps go, the table and its index with them, and so do the feed's rows
+    /// naming them. The run and the feed's other rows stay.
+    #[test]
+    fn the_copies_of_a_runs_steps_are_dropped_at_v166() {
+        let dir = scratch("run-def-dropped");
+        let engine = store_at(&dir, 165);
+        engine
+            .conn()
+            .execute_batch(
+                "INSERT INTO project (id, name) VALUES (1, 'A');
+                 INSERT INTO automation (id, project_id, name) VALUES (1, 1, 'A');
+                 INSERT INTO automation_run (id, automation_id, project_id, status) VALUES (1, 1, 1, 'completed');
+                 INSERT INTO automation_run_def (id, run_id, name, agent) VALUES (10, 1, '書く', 'claude');
+                 INSERT INTO change_feed (id, dataset, row_id, op) VALUES
+                     (1, 'automation_run_def', 9, 'delete'), (2, 'automation_run', 1, 'update');",
+            )
+            .unwrap();
+
+        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+
+        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        let held = |kind: &str, name: &str| -> i64 {
+            engine
+                .conn()
+                .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = ?1 AND name = ?2", [kind, name], |r| {
+                    r.get(0)
+                })
+                .unwrap()
+        };
+        assert_eq!(held("table", "automation_run_def"), 0, "the table is gone");
+        assert_eq!(held("index", "automation_run_def_by_run"), 0, "and its index with it");
+        let datasets: Vec<String> = {
+            let conn = engine.conn();
+            let mut stmt = conn.prepare("SELECT dataset FROM change_feed ORDER BY id").unwrap();
+            stmt.query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect()
+        };
+        assert_eq!(datasets, ["automation_run"], "the feed keeps what still has a table");
+        let runs: i64 = engine.conn().query_row("SELECT COUNT(*) FROM automation_run", [], |r| r.get(0)).unwrap();
+        assert_eq!(runs, 1, "the run stays");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

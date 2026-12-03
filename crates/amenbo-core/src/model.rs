@@ -3256,10 +3256,9 @@ pub struct RunDefKey {
 /// run of one version reads the same. The three JSON fields hold what has no field of its own — the ways
 /// out and each one's outputs, the step's inputs, and the settings' answers — and are read back whole.
 ///
-/// A build before v154 wrote one of these down per step for every run (`automation_run_def`). Those rows
-/// carry their own `id` and `run_id`, and a run log written then keeps them under their id
-/// ([`crate::run_log`]); one assembled now belongs to no row, and its `id` is 0. Nothing reads the rows
-/// any more, and they go a few at a time as runs end (`ops::automation`'s `let_copies_go`).
+/// A build before v154 wrote one of these down per step for every run, in a table v166 dropped. Those
+/// copies carry their own `id` and `run_id`, and a run log written then keeps them under their id
+/// ([`crate::run_log`]); one assembled now belongs to no row, and its `id` is 0.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct AutomationRunDef {
     pub id: i64,

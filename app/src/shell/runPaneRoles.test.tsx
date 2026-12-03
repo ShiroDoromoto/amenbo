@@ -8,9 +8,10 @@
 // so the program in it is not ended by looking away. An ordinary pane has no roles and no control for
 // them.
 //
-// **A role with a task is a desk, and the rest are on the bar** — the desks in as many columns as the
-// room's width holds, the role defined `i`th, counting those with no task, in the column `i` modulo
-// their number, each column in the order the roles are defined in, whatever their seats are doing. A
+// **A role with a task is a desk, and the rest are on the bar** — the desks in rows, as many to a row
+// as the room's width holds, all of a row as tall as its tallest, in the order they came: a pane opened
+// stands them in the order the roles are defined in, a desk that comes is put at the end and one that
+// goes is taken out, those after it moving up, whatever their seats are doing. A
 // desk's head says the role, how many seats are at work
 // out of its headcount and a square per seat; under it a row per seat at work — its task, its time, the
 // run's number and its step — the tasks waiting for it, its tasks stopped and how many wait for a
@@ -42,7 +43,7 @@ import { TerminalPane } from "./TerminalPane";
 import { t, tf } from "../core/i18n";
 import { RefNavProvider, type RefNav } from "../core/refNav";
 import {
-  attnOf, columnsFor, columnsOf, desksOf, minutesOf, noticeOf, runDesks, seatOf, seatStateOf, silenceOf, unseenOf,
+  attnOf, columnsOf, deskOrder, desksOf, minutesOf, noticeOf, runDesks, seatOf, seatStateOf, silenceOf, unseenOf,
 } from "./RunPicture";
 import { showTerminalOf } from "./runFaces";
 
@@ -357,7 +358,7 @@ describe("the desks of a launch", () => {
     expect(container.querySelector(".slot__views"), "the room offers cards or a list").toBeNull();
   });
 
-  describe("in columns", () => {
+  describe("in rows", () => {
     /** How wide the room is inside, and what would tell the pane it changed size. */
     let width = 0;
     let resized: (() => void)[] = [];
@@ -377,40 +378,103 @@ describe("the desks of a launch", () => {
       vi.restoreAllMocks();
       vi.unstubAllGlobals();
     });
-    const columns = () => [...container.querySelectorAll<HTMLElement>(".runroles__column")]
-      .map((column) => [...column.querySelectorAll<HTMLElement>(".runroles__desk")].map((one) => one.dataset.role));
+    const list = () => container.querySelector<HTMLElement>(".runroles__desks")!;
+    const order = () => desks().map((one) => one.dataset.role);
+    const perRow = () => list().style.getPropertyValue("--runroles-columns");
+    /** The launch `busy` with the role `role` changed by `change`. */
+    const changed = (role: number, change: (one: AutomationLaunchRoleStateDto) => AutomationLaunchRoleStateDto) =>
+      ({ ...busy(), roles: busy().roles.map((one) => (one.role === role ? change(one) : one)) });
+    const noTask = (one: AutomationLaunchRoleStateDto) => ({ ...one, runs: [], underWay: 0, waiting: 0, firstWaiting: [] });
+    // The desks are drawn again as the run in front moves; each draw here is one, on the same pane.
+    let step = 0;
+    const draw = () => pane({ ...FRONT, step: `step ${++step}` }, { launch: 5 });
 
-    it("puts each desk in the column of where its role is defined, counting the roles with no task, packed to the top", async () => {
+    it("stands the desks in one list, in rows as many to a row as the width holds, each row as tall as its tallest", async () => {
       width = 640;
       launched = busy();
       await pane(FRONT, { launch: 5 });
-      // Bob is defined first, Carol second, the third role has no task, and the held one is fourth.
-      expect(columns()).toEqual([["12"], ["13", "15"]]);
-      expect(container.querySelector<HTMLElement>(".runroles__desks")!.style.getPropertyValue("--runroles-columns")).toBe("2");
+      expect(list().tagName, "one list, not a list per column").toBe("UL");
+      expect(container.querySelectorAll(".runroles__desks"), "one grid for all the desks").toHaveLength(1);
+      expect([...list().children].map((one) => one.classList.contains("runroles__desk")), "every desk straight in it").toEqual([true, true, true]);
+      expect(order(), "in the order the roles are defined in").toEqual(["12", "13", "15"]);
+      expect(perRow()).toBe("2");
     });
 
-    it("keeps every other desk in its column when a role runs out of tasks and its desk goes", async () => {
+    it("puts a desk that comes at the end, moving no other", async () => {
       width = 640;
-      launched = busy();
+      launched = changed(12, noTask);
       await pane(FRONT, { launch: 5 });
-      launched = { ...busy(), roles: busy().roles.map((one) => (one.role === 13 ? { ...one, waiting: 0, firstWaiting: [] } : one)) };
-      // The desks are drawn again only when the run moves, so the pane is drawn afresh on the launch as it now is.
+      expect(order()).toEqual(["13", "15"]);
+      launched = busy();
+      await draw();
+      expect(order(), "Bob, defined first, comes last").toEqual(["13", "15", "12"]);
+      launched = changed(14, (one) => ({ ...one, waiting: 1, firstWaiting: [{ task: 3, taskRef: "AMB-T-3", title: "Plan" }] }));
+      await draw();
+      expect(order()).toEqual(["13", "15", "12", "14"]);
+    });
+
+    it("puts the desks that come at once at the end in the order their roles are defined in", async () => {
+      width = 640;
+      launched = { ...busy(), roles: busy().roles.map((one) => (one.role === 15 ? one : noTask(one))) };
+      await pane(FRONT, { launch: 5 });
+      expect(order()).toEqual(["15"]);
+      launched = busy();
+      await draw();
+      expect(order()).toEqual(["15", "12", "13"]);
+    });
+
+    it("takes out a desk that goes, the desks after it each moving up one place", async () => {
+      width = 640;
+      launched = changed(12, noTask);
+      await pane(FRONT, { launch: 5 });
+      launched = busy();
+      await draw();
+      expect(order()).toEqual(["13", "15", "12"]);
+      launched = changed(13, noTask);
+      await draw();
+      expect(order()).toEqual(["15", "12"]);
+      launched = busy();
+      await draw();
+      expect(order(), "a desk come back is put at the end, not where it stood").toEqual(["15", "12", "13"]);
+    });
+
+    it("moves no desk for what its seats are doing", async () => {
+      width = 640;
+      launched = changed(12, noTask);
+      await pane(FRONT, { launch: 5 });
+      launched = busy();
+      await draw();
+      launched = changed(15, (one) => ({ ...one, held: false, runs: [liveRun(33, { role: 15, interactive: true })] }));
+      await draw();
+      expect(order()).toEqual(["13", "15", "12"]);
+    });
+
+    it("stands the desks in the order the roles are defined in on a pane opened again", async () => {
+      width = 640;
+      launched = changed(12, noTask);
+      await pane(FRONT, { launch: 5 });
+      launched = busy();
+      await draw();
+      expect(order()).toEqual(["13", "15", "12"]);
       act(() => root.unmount());
       root = createRoot(container);
       await pane(FRONT, { launch: 5 });
-      expect(columns()).toEqual([["12"], ["15"]]);
+      expect(order()).toEqual(["12", "13", "15"]);
     });
 
-    it("stands the desks in one column, in the order defined, once the pane is narrowed to it, and in more once widened", async () => {
+    it("changes how many stand in a row as the pane's width changes, never their order", async () => {
       width = 640;
-      launched = busy();
+      launched = changed(12, noTask);
       await pane(FRONT, { launch: 5 });
+      launched = busy();
+      await draw();
       width = 400;
       await act(async () => resized.forEach((on) => on()));
-      expect(columns()).toEqual([["12", "13", "15"]]);
+      expect([perRow(), ...order()]).toEqual(["1", "13", "15", "12"]);
       width = 1300;
       await act(async () => resized.forEach((on) => on()));
-      expect(columns(), "no more columns than there are roles").toEqual([["12"], ["13"], [], ["15"]]);
+      expect(perRow(), "no more to a row than there are roles").toBe("4");
+      expect(order()).toEqual(["13", "15", "12"]);
     });
   });
 
@@ -980,23 +1044,29 @@ describe("runDesks", () => {
   });
 });
 
-describe("columnsOf and columnsFor", () => {
+describe("columnsOf and deskOrder", () => {
   const desk = (order: number) => runDesks(
     { ...FAILED, round: { role: order + 1, startedAt: null } },
     Array.from({ length: order + 1 }, (_, at) => role(at + 1, `R${at}`)),
   ).desks[0]!;
 
-  it("holds as many columns as fit 300px each with 12px between them, and never fewer than one", () => {
+  it("holds as many desks to a row as fit 300px each with 12px between them, and never fewer than one", () => {
     expect([0, 299, 300, 611, 612, 923, 924].map(columnsOf)).toEqual([1, 1, 1, 1, 2, 2, 3]);
     expect(columnsOf(-24), "a room not laid out yet").toBe(1);
   });
 
-  it("puts the role defined i-th in the column i modulo their number, each column in the order defined, keeping an empty column", () => {
-    const ones = [desk(4), desk(1), desk(2)];
-    const at = (columns: number) => columnsFor(ones, columns).map((column) => column.map((one) => one.order));
-    expect(at(2)).toEqual([[2, 4], [1]]);
-    expect(at(3)).toEqual([[], [1, 4], [2]]);
-    expect(at(1)).toEqual([[1, 2, 4]]);
+  it("stands the desks of a pane that has stood none in the order their roles are defined in", () => {
+    expect(deskOrder(null, [desk(4), desk(1), desk(2)]).map((one) => one.order)).toEqual([1, 2, 4]);
+  });
+
+  it("keeps the order the desks stood in, takes out those gone and puts those come at the end in the order defined", () => {
+    // The desk defined `order`th is of the role `order` + 1; the desks stood before are of the roles
+    // 5, 2 and 3, defined 4th, 1st and 2nd.
+    const order = (ones: number[], before: (number | null)[] = [5, 2, 3]) => deskOrder(before, ones.map(desk)).map((one) => one.order);
+    expect(order([1, 2, 4])).toEqual([4, 1, 2]);
+    expect(order([2, 4]), "the one gone taken out, the one after it moved up").toEqual([4, 2]);
+    expect(order([4, 3, 0, 2, 1]), "those come at once at the end in the order defined").toEqual([4, 1, 2, 0, 3]);
+    expect(order([3, 1], [])).toEqual([1, 3]);
   });
 });
 
@@ -1100,7 +1170,7 @@ describe("a round out of sight", () => {
     expect(scrollBy).toHaveBeenCalledWith({ top: -128, behavior: "smooth" });
   });
 
-  it("scrolls to the nearest mark below, though it is written after one further down in the column before", async () => {
+  it("scrolls to the nearest mark below, though it is written after one further down in the desk before it in the row", async () => {
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
       return this.classList.contains("runroles__room") ? 640 : 0;
     });
@@ -1114,11 +1184,36 @@ describe("a round out of sight", () => {
     const failing = (run: number, role: number) => liveRun(run, { role, status: "failed" });
     launched = launchOf([launchRole(12, "Bob", [failing(81, 12)], 1), launchRole(13, "Carol", [failing(82, 13)], 1)]);
     await pane({ ...FAILING, run: 81 }, { launch: 5 });
-    expect(marks().map((one) => one.closest<HTMLElement>(".runroles__desk")!.dataset.role), "the left column is written first").toEqual(["12", "13"]);
+    expect(marks().map((one) => one.closest<HTMLElement>(".runroles__desk")!.dataset.role), "the desk on the left is written first").toEqual(["12", "13"]);
     expect(notices().map((one) => [one.dataset.edge, one.textContent])).toEqual([["bottom", `↓ ${tf("auto.run.roles.attn.failed", { n: 2 })}`]]);
 
     await act(async () => notices()[0]!.click());
     expect(scrollBy).toHaveBeenCalledWith({ top: 76, behavior: "smooth" });
+  });
+
+  it("counts the marks above and below the room by where they stand, row by row", async () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("runroles__room") ? 640 : 0;
+    });
+    // Two to a row: Bob and Carol in the first, scrolled up out of sight but Carol's mark low in its
+    // desk, in sight; the third role alone in the second, out of sight below.
+    const where: Record<string, DOMRect> = { "12": box(-80, -62), "13": box(40, 58), "14": box(150, 168) };
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.classList.contains("runroles__room")) return box(0, 100);
+      if (this.dataset.attn !== undefined) return where[this.closest<HTMLElement>(".runroles__desk")!.dataset.role!]!;
+      return box(0, 0);
+    });
+    const failing = (run: number, role: number) => liveRun(run, { role, status: "failed" });
+    launched = launchOf([
+      launchRole(12, "Bob", [failing(81, 12)], 1), launchRole(13, "Carol", [failing(82, 13)], 1), launchRole(14, "山田", [failing(83, 14)], 1),
+    ]);
+    await pane({ ...FAILING, run: 81 }, { launch: 5 });
+    expect(container.querySelector<HTMLElement>(".runroles__desks")!.style.getPropertyValue("--runroles-columns")).toBe("2");
+    const what = tf("auto.run.roles.attn.failed", { n: 1 });
+    expect(notices().map((one) => [one.dataset.edge, one.getAttribute("aria-label")])).toEqual([
+      ["top", tf("auto.run.roles.unseenUp", { what })],
+      ["bottom", tf("auto.run.roles.unseenDown", { what })],
+    ]);
   });
 
   it("names nothing for a round that needs no person", async () => {

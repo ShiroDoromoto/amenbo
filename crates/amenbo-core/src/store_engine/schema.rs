@@ -70,9 +70,8 @@
 //! `ON UPDATE CASCADE` is uniform and harmless (an `INTEGER` key does not change in place).
 //! `attachment.target_id` is polymorphic — no `REFERENCES` can branch on a sibling `target_type`
 //! column — so no constraint holds it and the delete ops sweep it by hand. Nor does one hold
-//! `automation_run_def.placement_id`, `action_id` and `step_id`, which keep naming what a run's copy was
-//! taken from after it is gone, `automation_run_step.placement_id` and `step_id`, which keep naming
-//! the step a run opened, or `automation_placement_step.step_id`, which deleting a step sweeps by hand.
+//! `automation_run_step.placement_id` and `step_id`, which keep naming the step a run opened after it is
+//! gone, or `automation_placement_step.step_id`, which deleting a step sweeps by hand.
 //!
 //! Enforcement is per-connection (`PRAGMA foreign_keys = ON`, set by `super::engine::init`) and
 //! per-table: `CREATE TABLE IF NOT EXISTS` leaves an existing table exactly as it was, so an existing
@@ -177,9 +176,8 @@ const ROLE_START: &str = "TEXT NOT NULL DEFAULT 'task'";
 /// on purpose — `automation_placement_step.step_id`, which deleting a step sweeps by hand.
 const KEY_REF: &str = "BIGINT NOT NULL DEFAULT 0";
 /// The nullable half of [`KEY_REF`]: a polymorphic reference that may be unset — `automation_edge.to_id`,
-/// where a line that closes or stops the picture goes nowhere. Also `automation_run_def.placement_id`,
-/// `action_id` and `step_id`, which keep naming the placement, its action and the step after any is gone,
-/// and `automation_run_step.placement_id` and `step_id`, for the same reason. Also
+/// where a line that closes or stops the picture goes nowhere. Also `automation_run_step.placement_id` and
+/// `step_id`, which keep naming the placement and the step after either is gone. Also
 /// `automation_port.rewrites_id`, which keys a port or a file the step is handed as `rewrites_kind` says,
 /// and is unset on a port that rewrites nothing.
 const KEY_REF_OPT: &str = "BIGINT";
@@ -1657,7 +1655,7 @@ datasets! {
     // next one copies the definition again. A role the launch holds no row for (one saved after it
     // opened) sits in as many seats as its definition says.
     //
-    // `role_id` is a plain id with no constraint behind it, as `automation_run_def.step_id` is: a saved
+    // `role_id` is a plain id with no constraint behind it, as `automation_run_step.step_id` is: a saved
     // version names its roles by id, and the launch keeps the row whether or not the role is still in the
     // draft. The rows go with their launch.
     //
@@ -1734,75 +1732,6 @@ datasets! {
         default_agent: col(OPT),
     }
 
-    // **The step as it was at launch, copied** — one row per step of the automation, written by a build
-    // that copied the definition onto each run. Nothing writes one now: a run points at a saved version
-    // (`automation_run.automation_version`) and reads it as it stands, a saved version never being
-    // written on (`AMB-D-1219`). The rows already here are kept until they are let go (v154 read the
-    // version and the steps of each run off them).
-    //
-    // The three JSON columns hold what has no columns of its own — the ways out and each one's ports,
-    // the step's inputs, and the settings' answers. They are read back as a whole, never queried
-    // into, which is what a snapshot is for.
-    //
-    // `placement_id` and `step_id` name which spot of the picture this copy was opened from, and which
-    // step of that spot's action it is a copy of. Both are plain ids with no constraint behind them:
-    // the definition can be rewritten while a run goes (`AMB-D-1015`), and a run under way matches a
-    // copy to the values its wires carry by these two ids — so a placement taken off, or a step
-    // deleted, must neither clear them nor be held undeletable by the run that used it. NULL only on a
-    // row an earlier build cleared before this held.
-    //
-    // `entry` marks the one copy the run starts at, and `exits` carries what follows each way out, both
-    // resolved at launch: a run under way reads the picture from its copies alone and never from the
-    // live definition (`AMB-D-961`).
-    automation_run_def {
-        run_id: fk("automation_run", "RESTRICT"),
-        placement_id: col(KEY_REF_OPT),
-        // The action that placement stood on (`automation_placement.action_id`), a plain id for the
-        // reason `placement_id` is: a run still says which action it is inside once the placement is
-        // taken off. NULL on a row written before this was copied.
-        action_id: col(KEY_REF_OPT),
-        // `automation_action_version.one_at_a_time` of the version the placement stood on at launch:
-        // whether one run at a time may be inside that action. Off on a row written before this was
-        // copied.
-        one_at_a_time: bool_col,
-        step_id: col(KEY_REF_OPT),
-        name: col(REQ),
-        prompt: col(OPT),
-        // The built-in the step was, copied with it — what tells `automation_step::open` to carry it out
-        // rather than open a terminal. `agent` is `''` on such a copy: nobody is chosen for it.
-        builtin: col(OPT),
-        // That built-in's version, copied with it (`AMB-D-1000`) — what its code reads to behave as the
-        // definition the copy's ways out were written from.
-        builtin_version: col(INT_OPT),
-        // The saved version of the automation the copy was taken from (`automation_version.version`), or
-        // NULL where the automation had none saved then. Every row of one copy carries the same one.
-        automation_version: col(INT_OPT),
-        // The script the step was, copied with it: its program, its arguments and its timeout.
-        script_program: col(OPT),
-        script_args: col(REQ),
-        script_timeout_minutes: col(INT_OPT),
-        agent: col(REQ),
-        model: col(OPT),
-        interactive: bool_col,
-        work_dir_ref: col(OPT),
-        report_to_task: bool_col,
-        show_history: bool_col,
-        show_notes: bool_col,
-        show_decisions: bool_col,
-        show_comments: bool_col,
-        // How long the step was expected to take, in minutes, with the default already put in where the
-        // step said nothing. NULL on a row written before this was copied, which reads as the default.
-        expected_minutes: col(INT_OPT),
-        exits: col(REQ),
-        ins: col(REQ),
-        cfg: col(REQ),
-        // The roles whose round starts at this step — a JSON array of `automation_role` ids, plain ids
-        // for the reason `placement_id` is. Copied from the roles the automation held at launch onto the
-        // copy of the first step of the placement each one starts at (`automation_role.entry_placement_id`),
-        // and `[]` on every other copy and on a row written before this was copied (v110).
-        roles: col(REQ),
-    }
-
     // **One task a run worked on**, in the order it took them — one round of the run, from where its
     // round starts, which takes the task, to the end of the picture: `seq` is 1 for a run that never
     // goes round, and
@@ -1864,7 +1793,7 @@ datasets! {
     //
     // `automation_version`, `placement_id` and `step_id` say which step this was: the step `step_id` of
     // the placement `placement_id`, as version `automation_version` of the automation holds it
-    // (`AMB-D-1219`). Plain ids, for the reason `automation_run_def.placement_id` is: the record still
+    // (`AMB-D-1219`). Plain ids with no constraint behind them: the record still
     // says what ran once the placement is taken off. A step of an earlier round may name an earlier
     // version than the run does now. NULL only where the copy it was opened from named none (v154).
     //
@@ -2476,14 +2405,12 @@ CREATE INDEX IF NOT EXISTS attachment_by_target ON attachment(target_type, targe
 -- question a task's screen puts is the other way round — "what has been run on this one" — and
 -- without this index that lookup scans every row of the table once per task asked about.
 CREATE INDEX IF NOT EXISTS automation_run_task_by_task ON automation_run_task(task_id);
--- A run's own steps and its own copy of the automation, sought by `run_id`. Every read of a run —
--- the list of runs under way, a run's card, the step a run is on — asks for these rows, and without
--- the indexes each ask scans the whole table, which grows by a row for every step every run has
--- taken. `seq` follows `run_id` so a run's steps come back in order off the index rather than through
--- a sort. Both columns are there from the tables' first shape, so this belongs here rather than in a
--- step.
+-- A run's own steps, sought by `run_id`. Every read of a run — the list of runs under way, a run's
+-- card, the step a run is on — asks for these rows, and without the index each ask scans the whole
+-- table, which grows by a row for every step every run has taken. `seq` follows `run_id` so a run's
+-- steps come back in order off the index rather than through a sort. Both columns are there from the
+-- table's first shape, so this belongs here rather than in a step.
 CREATE INDEX IF NOT EXISTS automation_run_step_by_run ON automation_run_step(run_id, seq);
-CREATE INDEX IF NOT EXISTS automation_run_def_by_run ON automation_run_def(run_id);
 -- The trigram index over that copy, and the three triggers that keep it in step. External-content
 -- (`content='search_doc'`), so the text is stored once: the index holds only the trigrams, and the row
 -- it points at is the copy itself. The triggers are the seam — a doc row cannot be written without its

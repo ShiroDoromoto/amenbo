@@ -8481,7 +8481,6 @@ mod tests {
             automation::placement_step_set(tx, placement.id, step.id, "codex", None).expect("choose another");
             let saved = super::launch(tx, automation.id, &here(&startable)).expect("launch");
             assert_eq!(read_by(tx, &saved), ("claude".to_string(), Some(1), Some(1)), "the saved version");
-            assert!(read::automation_run_def_ids(tx.conn(), saved.id).expect("defs").is_empty(), "nothing is copied");
 
             start_at(tx, automation.id, placement.id);
             super::launch(tx, automation.id, &here(&startable)).expect("the saved version still starts by taking a task");

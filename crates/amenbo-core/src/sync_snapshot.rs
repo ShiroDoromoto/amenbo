@@ -282,7 +282,6 @@ fn project_predicate(dataset: &Dataset) -> Option<&'static str> {
             "placement_id IN (SELECT id FROM automation_placement",
             " WHERE automation_id IN (SELECT id FROM automation WHERE project_id = ?1))",
         ),
-        "automation_run_def" => "run_id IN (SELECT id FROM automation_run WHERE project_id = ?1)",
         "automation_run_task" => "run_id IN (SELECT id FROM automation_run WHERE project_id = ?1)",
         "automation_run_pass" => "run_id IN (SELECT id FROM automation_run WHERE project_id = ?1)",
         "automation_run_step" => "run_id IN (SELECT id FROM automation_run WHERE project_id = ?1)",
@@ -1239,16 +1238,6 @@ mod tests {
                  (target_type, target_id, kind, url, created_by_kind, order_key, created_at, updated_at) \
              VALUES ('automation_run', ?1, 'url', 'https://example.com/issue', 'human', 'a0', ?2, ?2)",
             rusqlite::params![run, at],
-        );
-        // A copy of a step a build before v154 took, which a project still carries until it is let go.
-        put(
-            "INSERT INTO automation_run_def \
-                 (run_id, placement_id, step_id, name, prompt, automation_version, agent, model, \
-                  interactive, work_dir_ref, report_to_task, show_history, exits, ins, cfg, created_at, \
-                  updated_at) \
-             VALUES (?1, ?2, ?3, 'worktree を切る', 'あなたは…', 1, 'claude-code', 'opus', 0, \
-                     'リポジトリの場所', 0, 1, '[]', '[]', '{}', ?4, ?4)",
-            rusqlite::params![run, placement, step, at],
         );
         let run_task = put(
             "INSERT INTO automation_run_task \

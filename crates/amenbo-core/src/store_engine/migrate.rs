@@ -1789,6 +1789,13 @@ pub const STEPS: &[Step] = &[
         // not rewritten. No task is touched.
         apply: Apply::Custom(drop_whether_a_file_to_read_is_optional),
     },
+    Step {
+        to: 165,
+        name: "add automation_port.rewrites_kind and rewrites_id, the file of the clean room a file output rewrites in place",
+        // `AMB-D-1245`. Every row written before rewrites nothing, so a saved version and a run's old
+        // copies lose nothing either. No task is touched.
+        apply: Apply::Custom(say_which_file_an_output_rewrites),
+    },
 ];
 
 /// The name the built-in that splits by an axis was written under before v161.
@@ -1874,6 +1881,26 @@ fn drop_whether_a_file_to_read_is_optional(ctx: &Ctx<'_>) -> Result<()> {
     let tx = ctx.tx;
     if column_names(tx, "automation_step_file")?.iter().any(|c| c == "optional") {
         tx.execute_batch("ALTER TABLE automation_step_file DROP COLUMN optional;")?;
+    }
+    Ok(())
+}
+
+/// v165: `automation_port.rewrites_kind` and `automation_port.rewrites_id`, **the file of the clean room
+/// a file output rewrites in place** (`AMB-D-1245`): an input of the same step carrying a file, or a file
+/// the step is handed. Every row written before is left `NULL`, rewriting nothing.
+///
+/// **Appended only where missing**, v68's guard and for v53's reason. `automation_run_def` is not given
+/// them, as v162 gave it nothing: nothing writes or reads that table's rows any more (`AMB-D-1219`).
+fn say_which_file_an_output_rewrites(ctx: &Ctx<'_>) -> Result<()> {
+    let tx = ctx.tx;
+    let columns = column_names(tx, "automation_port")?;
+    if !columns.iter().any(|c| c == "rewrites_kind") {
+        tx.execute_batch(
+            "ALTER TABLE automation_port ADD COLUMN rewrites_kind TEXT CHECK(rewrites_kind IN ('input', 'file'));",
+        )?;
+    }
+    if !columns.iter().any(|c| c == "rewrites_id") {
+        tx.execute_batch("ALTER TABLE automation_port ADD COLUMN rewrites_id BIGINT;")?;
     }
     Ok(())
 }
@@ -18668,6 +18695,48 @@ mod tests {
         assert_eq!(files, saved, "a saved version is not rewritten");
         let read: Vec<crate::model::AutomationStepFile> = serde_json::from_str(&files).expect("still reads");
         assert_eq!((read[0].name.as_str(), read[0].path.as_str()), ("仕様", "spec.md"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// v165: a port written before rewrites nothing, and one written after can name an input or a file
+    /// of its step — and nothing else.
+    #[test]
+    fn a_port_written_before_v165_rewrites_nothing() {
+        let dir = scratch("port-rewrites");
+        let engine = store_at(&dir, 164);
+        engine
+            .conn()
+            .execute_batch(
+                "INSERT INTO project (id, name) VALUES (1, 'A');
+                 INSERT INTO automation_action (id, project_id, name) VALUES (1, 1, 'work');
+                 INSERT INTO automation_action_step (id, action_id, name, clean_room) VALUES (1, 1, 'write', 1);
+                 INSERT INTO automation_exit (id, owner_kind, owner_id, name) VALUES (1, 'step', 1, '完了');
+                 INSERT INTO automation_port (id, owner_kind, owner_id, direction, name, kind, room_path)
+                     VALUES (1, 'exit', 1, 'out', '清書', 'file', 'out/clean.abc');",
+            )
+            .unwrap();
+
+        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+
+        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        let rewrites = || -> (Option<String>, Option<i64>, Option<String>) {
+            engine
+                .conn()
+                .query_row("SELECT rewrites_kind, rewrites_id, room_path FROM automation_port WHERE id = 1", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })
+                .unwrap()
+        };
+        assert_eq!(rewrites(), (None, None, Some("out/clean.abc".into())), "the row rewrites nothing");
+        engine
+            .conn()
+            .execute_batch(
+                "UPDATE automation_port SET rewrites_kind = 'file', rewrites_id = 3, room_path = NULL WHERE id = 1;",
+            )
+            .unwrap();
+        assert_eq!(rewrites(), (Some("file".into()), Some(3), None));
+        let refused = engine.conn().execute("UPDATE automation_port SET rewrites_kind = 'value' WHERE id = 1", []);
+        assert!(refused.is_err(), "a value is never rewritten: {refused:?}");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

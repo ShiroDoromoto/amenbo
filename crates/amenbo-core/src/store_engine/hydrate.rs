@@ -39,7 +39,7 @@ use crate::model::{
     AutomationLaunch, AutomationLaunchRole, AutomationLaunchStatus, AutomationPauseKind, AutomationPlacementStep,
     AutomationRole,
     AutomationPort, AutomationPortDirection, AutomationPortFill, AutomationPortKind,
-    AutomationPortOwner, AutomationRun, AutomationRunStatus,
+    AutomationPortOwner, AutomationRewrite, AutomationRun, AutomationRunStatus,
     AutomationRunPass, AutomationRunStep, AutomationRunStepStatus, AutomationRunTask, AutomationRunValue,
     AutomationFailureValue, AutomationStep, AutomationStepFile, AutomationStepMcp, AutomationStoppedReason, AutomationTrigger, AutomationTriggerValue,
     AutomationVersion, AutomationWire, Database, RoleStart, TakeOrder, TriggerCondition, TriggerRefusal, TriggerTask,
@@ -800,6 +800,9 @@ pub(super) fn automation_exit_row(r: &Row) -> rusqlite::Result<AutomationExit> {
 pub(super) fn automation_port_row(r: &Row) -> rusqlite::Result<AutomationPort> {
     const C: col::automation_port::Cols = col::automation_port::ALL;
     let (created_at, updated_at) = audit(r, C.created_at, C.updated_at)?;
+    // The two columns of what a file output rewrites, both or neither: a word with no id is unknown.
+    let rewrites_id: Option<i64> = get(r, C.rewrites_id)?;
+    let rewrites = enum_opt(r, C.rewrites_kind, |k| rewrites_id.and_then(|id| AutomationRewrite::parse(k, id)))?;
     Ok(AutomationPort {
         id: get(r, C.id)?,
         owner_kind: enum_req(r, C.owner_kind, AutomationPortOwner::parse)?,
@@ -813,6 +816,7 @@ pub(super) fn automation_port_row(r: &Row) -> rusqlite::Result<AutomationPort> {
         ext: get(r, C.ext)?,
         fills: enum_opt(r, C.fills, AutomationPortFill::parse)?,
         room_path: get(r, C.room_path)?,
+        rewrites,
         created_at,
         updated_at,
     })

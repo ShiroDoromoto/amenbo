@@ -179,7 +179,9 @@ const KEY_REF: &str = "BIGINT NOT NULL DEFAULT 0";
 /// The nullable half of [`KEY_REF`]: a polymorphic reference that may be unset — `automation_edge.to_id`,
 /// where a line that closes or stops the picture goes nowhere. Also `automation_run_def.placement_id`,
 /// `action_id` and `step_id`, which keep naming the placement, its action and the step after any is gone,
-/// and `automation_run_step.placement_id` and `step_id`, for the same reason.
+/// and `automation_run_step.placement_id` and `step_id`, for the same reason. Also
+/// `automation_port.rewrites_id`, which keys a port or a file the step is handed as `rewrites_kind` says,
+/// and is unset on a port that rewrites nothing.
 const KEY_REF_OPT: &str = "BIGINT";
 /// Fractional index: ordered by string comparison, never parsed as a number.
 const ORDER_KEY: &str = "TEXT NOT NULL DEFAULT ''";
@@ -1447,6 +1449,12 @@ datasets! {
         // (`AMB-D-1240`). An input of a clean-room step, or a file output of one of its ways out, alone;
         // NULL on every other port, and on a row written before v162.
         room_path: col(OPT),
+        // The file of the clean room a file output rewrites in place (`AMB-D-1245`): an input of the same
+        // step carrying a file (`input`, keying `automation_port`) or a file the step is handed (`file`,
+        // keying `automation_step_file`). Both or neither: NULL on every other port, and on a row written
+        // before v165. Such an output says no `room_path` of its own.
+        rewrites_kind: enum_opt("input", "file"),
+        rewrites_id: col(KEY_REF_OPT),
     }
 
     // **A file a step is handed to read**, one file to a row: its name, and where it is, relative to

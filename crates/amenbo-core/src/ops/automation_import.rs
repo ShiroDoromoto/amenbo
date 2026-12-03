@@ -279,7 +279,7 @@ fn inputs(tx: &WriteTx<'_>, owner: AutomationPortOwner, owner_id: i64, ports: &[
         let into = AutomationPortDirection::In;
         let added = automation::port_add(tx, owner, owner_id, into, &port.name, port.kind, port.required)?;
         if let Some(room_path) = port.room_path.as_deref() {
-            automation::port_update(tx, added.id, None, None, None, None, None, Some(Some(room_path)))?;
+            automation::port_update(tx, added.id, None, None, None, None, None, Some(Some(room_path)), None)?;
         }
     }
     Ok(())
@@ -311,7 +311,7 @@ fn exits(tx: &WriteTx<'_>, owner: AutomationOwner, owner_id: i64, exits: &[ExitF
             if port.place_at.is_some() || port.ext.is_some() || port.room_path.is_some() {
                 let (place_at, ext, room_path) =
                     (port.place_at.as_deref(), port.ext.as_deref(), port.room_path.as_deref());
-                automation::port_update(tx, added.id, None, None, None, Some(place_at), Some(ext), Some(room_path))?;
+                automation::port_update(tx, added.id, None, None, None, Some(place_at), Some(ext), Some(room_path), None)?;
             }
         }
     }
@@ -425,7 +425,7 @@ mod tests {
         automation::port_add(tx, AutomationPortOwner::Exit, done, out_of, "結果", value, false).expect("output");
         let summary = automation::port_add(tx, AutomationPortOwner::Exit, done, out_of, "まとめ", AutomationPortKind::File, false)
             .expect("a file output");
-        automation::port_update(tx, summary.id, None, None, None, Some(Some("docs/summary.md")), Some(Some(".md")), None)
+        automation::port_update(tx, summary.id, None, None, None, Some(Some("docs/summary.md")), Some(Some(".md")), None, None)
             .expect("put back, with an extension");
         automation::port_add(tx, AutomationPortOwner::Action, action.id, into, "前から", value, false).expect("input");
         automation::cfg_add(tx, action.id, "深さ", AutomationCfgKind::Number, false, None).expect("setting");
@@ -439,14 +439,14 @@ mod tests {
             .expect("its path in the room");
         let point = automation::port_add(tx, AutomationPortOwner::Step, reads, into, "指摘", value, false)
             .expect("an input of the clean-room step");
-        automation::port_update(tx, point.id, None, None, None, None, None, Some(Some("in/point.md")))
+        automation::port_update(tx, point.id, None, None, None, None, None, Some(Some("in/point.md")), None)
             .expect("its path in the room");
         let finished = exit_id(tx, AutomationOwner::Step, reads, None);
         let as_file = AutomationPortKind::File;
         let patch = automation::port_add(tx, AutomationPortOwner::Exit, finished, out_of, "差分", as_file, false)
             .expect("a file output of the clean-room step");
         let (ext, room_path) = (Some(Some(".diff")), Some(Some("out/change.diff")));
-        automation::port_update(tx, patch.id, None, None, None, None, ext, room_path).expect("its path in the room");
+        automation::port_update(tx, patch.id, None, None, None, None, ext, room_path, None).expect("its path in the room");
         automation::step_mcp_add(tx, reads, "lint", "lint-mcp", &["--stdio".to_string()], &["check".to_string()])
             .expect("an MCP server");
         automation::action_version_add(tx, action.id).expect("save the action");

@@ -2583,7 +2583,7 @@ impl Store {
             let port = crate::ops::automation::port_add(tx, owner_kind, owner_id, direction, name, kind, required)?;
             match room_path {
                 Some(path) => {
-                    crate::ops::automation::port_update(tx, port.id, None, None, None, None, None, Some(Some(path)))
+                    crate::ops::automation::port_update(tx, port.id, None, None, None, None, None, Some(Some(path)), None)
                 }
                 None => Ok(port),
             }
@@ -2591,8 +2591,8 @@ impl Store {
     }
 
     /// Change a port's name, what it carries, whether it is required, where a file output's file is put
-    /// back and what it is named with, or where its file goes in a clean room (one operation = one
-    /// transaction).
+    /// back and what it is named with, where its file goes in a clean room, or which file of the room a
+    /// file output rewrites in place (one operation = one transaction).
     #[allow(clippy::too_many_arguments)]
     pub fn automation_port_update(
         &mut self,
@@ -2603,9 +2603,10 @@ impl Store {
         place_at: Option<Option<&str>>,
         ext: Option<Option<&str>>,
         room_path: Option<Option<&str>>,
+        rewrites: Option<Option<crate::model::AutomationRewrite>>,
     ) -> Result<crate::model::AutomationPort> {
         self.write_one(&[WriteTarget::AutomationPart(AutomationPart::Port, id)], |tx| {
-            crate::ops::automation::port_update(tx, id, name, kind, required, place_at, ext, room_path)
+            crate::ops::automation::port_update(tx, id, name, kind, required, place_at, ext, room_path, rewrites)
         })
     }
 

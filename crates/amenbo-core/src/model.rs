@@ -2598,8 +2598,54 @@ pub struct AutomationPort {
     /// (`AMB-D-1240`). Left out of the JSON when unwritten, as `place_at` is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room_path: Option<String>,
+    /// **The file of the clean room this file output rewrites in place** (`AMB-D-1245`): an input of the
+    /// same step carrying a file, or a file the step is handed. The output then says no
+    /// [`AutomationPort::room_path`] of its own: it is read from where the file it names is put. A file
+    /// output of a clean-room step's way out other than the error one alone. Left out of the JSON when
+    /// unwritten, as `place_at` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewrites: Option<AutomationRewrite>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+}
+
+/// **Which file of the clean room a file output rewrites** ([`AutomationPort::rewrites`],
+/// `AMB-D-1245`): an input of the step carrying a file, or a file the step is handed. The two are told
+/// apart because their ids are counted apart. A value is never rewritten: it is read with the blanks at
+/// either end cut off, so it would change though the agent changed nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutomationRewrite {
+    /// An [`AutomationPort`] of the step: an input carrying a file.
+    Input(i64),
+    /// An [`AutomationStepFile`] of the step.
+    File(i64),
+}
+
+impl AutomationRewrite {
+    /// The word stored for which of the two it is (`automation_port.rewrites_kind`).
+    pub fn kind_str(&self) -> &'static str {
+        match self {
+            AutomationRewrite::Input(_) => "input",
+            AutomationRewrite::File(_) => "file",
+        }
+    }
+
+    /// The id of the row it names (`automation_port.rewrites_id`).
+    pub fn id(&self) -> i64 {
+        match self {
+            AutomationRewrite::Input(id) | AutomationRewrite::File(id) => *id,
+        }
+    }
+
+    /// Read back off the two columns it is stored in.
+    pub fn parse(kind: &str, id: i64) -> Option<AutomationRewrite> {
+        match kind {
+            "input" => Some(AutomationRewrite::Input(id)),
+            "file" => Some(AutomationRewrite::File(id)),
+            _ => None,
+        }
+    }
 }
 
 /// **One of the three outputs Amenbo fills on an error way out** (`AMB-D-1234`): the kind of failure,
@@ -3421,6 +3467,10 @@ pub struct RunDefPort {
     /// given one by v163, as the rows are.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room_path: Option<String>,
+    /// The file of the clean room a file output rewrites in place ([`AutomationPort::rewrites`]): its
+    /// file is read from where that file is put, as it is when the step ends. `None` on every other port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewrites: Option<AutomationRewrite>,
 }
 
 /// One file the step is handed to read, as [`AutomationRunDef::files`] holds it

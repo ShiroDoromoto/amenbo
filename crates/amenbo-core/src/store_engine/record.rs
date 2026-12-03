@@ -828,6 +828,8 @@ pub fn automation_port(p: &AutomationPort) -> Record {
                 ("ext", ov(&p.ext)),
                 ("fills", p.fills.map(|f| tv(f.as_str())).unwrap_or(Value::Null)),
                 ("room_path", ov(&p.room_path)),
+                ("rewrites_kind", p.rewrites.map(|w| tv(w.kind_str())).unwrap_or(Value::Null)),
+                ("rewrites_id", kv_opt(&p.rewrites.map(|w| w.id()))),
             ],
             &p.created_at,
             &p.updated_at,

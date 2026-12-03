@@ -5299,6 +5299,7 @@ fn run_def_port(p: AutomationPort) -> RunDefPort {
         ext: p.ext,
         fills: p.fills,
         room_path: p.room_path,
+        rewrites: p.rewrites,
     }
 }
 
@@ -8343,7 +8344,7 @@ mod tests {
 
             let spec = automation::step_file_add(tx, step.id, "仕様", "docs/spec.md").expect("hand it a file");
             let memo = automation::step_file_add(tx, step.id, "メモ", "memo.md").expect("and another");
-            automation::port_update(tx, plan.id, None, None, None, Some(Some("docs/plan.md")), Some(Some(".txt")), None)
+            automation::port_update(tx, plan.id, None, None, None, Some(Some("docs/plan.md")), Some(Some(".txt")), None, None)
                 .expect("say where the file goes");
             stand_on_it(tx);
             let second = launch(tx, automation.id, &here(&claude())).expect("launch");
@@ -8358,7 +8359,7 @@ mod tests {
 
             automation::step_file_update(tx, spec.id, None, Some("docs/other.md"), None).expect("rewrite the file");
             automation::step_file_delete(tx, memo.id).expect("take one off");
-            automation::port_update(tx, plan.id, None, None, None, Some(None), Some(None), None).expect("take the place off");
+            automation::port_update(tx, plan.id, None, None, None, Some(None), Some(None), None, None).expect("take the place off");
             let def = def_of(tx, second.id);
             assert_eq!(def.read_files(), handed, "the version is what the run reads from");
             assert_eq!(plan_of(&def).place_at.as_deref(), Some("docs/plan.md"));
@@ -9501,7 +9502,7 @@ mod tests {
             .into_iter()
             .find(|p| p.name == "下書き")
             .expect("the step's input");
-            automation::port_update(tx, port.id, None, None, Some(true), None, None, None).expect("required inside");
+            automation::port_update(tx, port.id, None, None, Some(true), None, None, None, None).expect("required inside");
             assert_eq!(
                 check(tx.conn(), automation.id, Some(&claude()), nothing_asked(), None).expect("check"),
                 vec![Unmet::UnwiredInput {

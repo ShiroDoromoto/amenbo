@@ -1606,10 +1606,9 @@ mcp: Array<AutomationStepMcpDto>, };
 
 /**
  * **One file a clean room step is handed to read**: the name it is defined by, where it is, relative
- * to the step's working folder, whether the step runs without it when it is not there, and where it
- * is put inside the room's temporary folder.
+ * to the step's working folder, and where it is put inside the room's temporary folder.
  */
-export type AutomationStepFileDto = { id: number, name: string, path: string, optional: boolean, 
+export type AutomationStepFileDto = { id: number, name: string, path: string, 
 /**
  * Where the file is put inside a clean room's temporary folder, relative to it. Absent where it
  * is not written.

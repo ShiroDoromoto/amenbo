@@ -5229,7 +5229,7 @@ fn step_def(
     let files: Vec<RunDefFile> = def
         .files_of(step.id)
         .into_iter()
-        .map(|f| RunDefFile { id: f.id, name: f.name, path: f.path, optional: f.optional, room_path: f.room_path })
+        .map(|f| RunDefFile { id: f.id, name: f.name, path: f.path, room_path: f.room_path })
         .collect();
     let mcp: Vec<RunDefMcp> = def
         .mcp_of(step.id)
@@ -8341,22 +8341,22 @@ mod tests {
             assert_eq!((plan_of(&def).place_at, plan_of(&def).ext), (None, None), "an output that says nothing");
             stop(tx, first.id);
 
-            let spec = automation::step_file_add(tx, step.id, "仕様", "docs/spec.md", false).expect("hand it a file");
-            let memo = automation::step_file_add(tx, step.id, "メモ", "memo.md", true).expect("and one it may go without");
+            let spec = automation::step_file_add(tx, step.id, "仕様", "docs/spec.md").expect("hand it a file");
+            let memo = automation::step_file_add(tx, step.id, "メモ", "memo.md").expect("and another");
             automation::port_update(tx, plan.id, None, None, None, Some(Some("docs/plan.md")), Some(Some(".txt")), None)
                 .expect("say where the file goes");
             stand_on_it(tx);
             let second = launch(tx, automation.id, &here(&claude())).expect("launch");
             let def = def_of(tx, second.id);
             let handed = vec![
-                RunDefFile { id: spec.id, name: "仕様".into(), path: "docs/spec.md".into(), optional: false, room_path: None },
-                RunDefFile { id: memo.id, name: "メモ".into(), path: "memo.md".into(), optional: true, room_path: None },
+                RunDefFile { id: spec.id, name: "仕様".into(), path: "docs/spec.md".into(), room_path: None },
+                RunDefFile { id: memo.id, name: "メモ".into(), path: "memo.md".into(), room_path: None },
             ];
             assert_eq!(def.read_files(), handed);
             assert_eq!(plan_of(&def).place_at.as_deref(), Some("docs/plan.md"));
             assert_eq!(plan_of(&def).ext.as_deref(), Some(".txt"));
 
-            automation::step_file_update(tx, spec.id, None, Some("docs/other.md"), Some(true), None).expect("rewrite the file");
+            automation::step_file_update(tx, spec.id, None, Some("docs/other.md"), None).expect("rewrite the file");
             automation::step_file_delete(tx, memo.id).expect("take one off");
             automation::port_update(tx, plan.id, None, None, None, Some(None), Some(None), None).expect("take the place off");
             let def = def_of(tx, second.id);

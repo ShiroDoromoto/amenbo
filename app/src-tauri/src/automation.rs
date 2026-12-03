@@ -799,35 +799,29 @@ pub fn automation_step_edit(
 /// The path is relative to the step's working folder; core refuses an empty one, an absolute one and
 /// one that climbs out with `..`, and a name another file of the step already has.
 #[tauri::command]
-pub fn automation_step_file_add(
-    step_id: i64,
-    name: String,
-    path: String,
-    optional: bool,
-) -> Result<WriteAck, CmdError> {
+pub fn automation_step_file_add(step_id: i64, name: String, path: String) -> Result<WriteAck, CmdError> {
     with_store_mut(|store| {
-        store.automation_step_file_add(step_id, &name, &path, optional, None)?;
+        store.automation_step_file_add(step_id, &name, &path, None)?;
         Ok(())
     })?;
     Ok(WriteAck::new(&["automations", "automationActions"]))
 }
 
-/// **Change a file a step reads**: its name, its path, whether it is optional, or where it goes inside
-/// a clean room's temporary folder. Only what is `Some` is written, and `clear_room_path` is how that
-/// last one is taken away. Core refuses a room path that is empty, absolute, climbs out with `..` or
-/// runs into another of the step's.
+/// **Change a file a step reads**: its name, its path, or where it goes inside a clean room's temporary
+/// folder. Only what is `Some` is written, and `clear_room_path` is how that last one is taken away.
+/// Core refuses a room path that is empty, absolute, climbs out with `..` or runs into another of the
+/// step's.
 #[tauri::command]
 pub fn automation_step_file_edit(
     id: i64,
     name: Option<String>,
     path: Option<String>,
-    optional: Option<bool>,
     room_path: Option<String>,
     clear_room_path: Option<bool>,
 ) -> Result<WriteAck, CmdError> {
     let room_path = written_or_cleared(room_path.as_deref(), clear_room_path);
     with_store_mut(|store| {
-        store.automation_step_file_update(id, name.as_deref(), path.as_deref(), optional, room_path)?;
+        store.automation_step_file_update(id, name.as_deref(), path.as_deref(), room_path)?;
         Ok(())
     })?;
     Ok(WriteAck::new(&["automations", "automationActions"]))
@@ -4360,7 +4354,6 @@ fn step_dto(view: automation_view::StepView) -> AutomationStepDto {
                 id: file.id,
                 name: file.name,
                 path: file.path,
-                optional: file.optional,
                 room_path: file.room_path,
             })
             .collect(),
@@ -5898,16 +5891,16 @@ mod tests {
         automation_input_edit("step".into(), step_id, "brief".into(), None, None, None, None, Some(true)).unwrap();
         assert_eq!(input_room(), None, "a clear takes it away");
 
-        automation_step_file_add(step_id, "guide".into(), "docs/guide.md".into(), false).unwrap();
+        automation_step_file_add(step_id, "guide".into(), "docs/guide.md".into()).unwrap();
         let file = || step().files.into_iter().next().expect("the file");
-        automation_step_file_edit(file().id, None, None, None, Some("ref/guide.md".into()), None).unwrap();
+        automation_step_file_edit(file().id, None, None, Some("ref/guide.md".into()), None).unwrap();
         assert_eq!(file().room_path, Some("ref/guide.md".into()));
         assert_eq!(file().path, "docs/guide.md", "what is not named is kept");
         assert!(
-            automation_step_file_edit(file().id, None, None, None, Some("/ref/guide.md".into()), None).is_err(),
+            automation_step_file_edit(file().id, None, None, Some("/ref/guide.md".into()), None).is_err(),
             "an absolute room path is refused"
         );
-        automation_step_file_edit(file().id, None, None, None, None, Some(true)).unwrap();
+        automation_step_file_edit(file().id, None, None, None, Some(true)).unwrap();
         assert_eq!(file().room_path, None);
 
         let servers = || step().mcp;

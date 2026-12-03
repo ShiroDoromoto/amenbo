@@ -1100,8 +1100,8 @@ mod tests {
         );
         put(
             "INSERT INTO automation_step_file \
-                 (step_id, name, path, optional, order_key, created_at, updated_at) \
-             VALUES (?1, '計画', 'docs/plan.md', 0, 'a0', ?2, ?2)",
+                 (step_id, name, path, order_key, created_at, updated_at) \
+             VALUES (?1, '計画', 'docs/plan.md', 'a0', ?2, ?2)",
             rusqlite::params![step, at],
         );
         put(

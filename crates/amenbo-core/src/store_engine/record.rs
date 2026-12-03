@@ -844,7 +844,6 @@ pub fn automation_step_file(f: &AutomationStepFile) -> Record {
                 ("step_id", kv(f.step_id)),
                 ("name", tv(&f.name)),
                 ("path", tv(&f.path)),
-                ("optional", bv(f.optional)),
                 ("room_path", ov(&f.room_path)),
                 ("order_key", tv(&f.order_key)),
             ],

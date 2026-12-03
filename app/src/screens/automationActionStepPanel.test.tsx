@@ -458,7 +458,7 @@ describe("how the step is carried out", () => {
     });
 
     describe("the files it reads", () => {
-      const file = { id: 31, name: "spec", path: "docs/spec.md", optional: false };
+      const file = { id: 31, name: "spec", path: "docs/spec.md" };
       const withFile = () => action({ steps: [step({ cleanRoom: true, files: [file] })] });
       const rowOf = () => container.querySelector<HTMLDivElement>(".autostep__file")!;
       const boxOf = (row: Element, label: string) =>

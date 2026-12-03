@@ -1062,7 +1062,7 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
         }
         AutomationCmd::StepFileAdd { step, name, path, room_path } => {
             let f = store
-                .automation_step_file_add(step, &name, &path, false, room_path.as_deref())
+                .automation_step_file_add(step, &name, &path, room_path.as_deref())
                 .map_err(CliError::from)?;
             write_draft(flags, "automation.step-file-add", "automation_step_file", serde_json::to_value(&f).unwrap(), None, format!("✓ Added file to read: {} ({})", f.name, f.id), Draft::of_step(store, f.step_id));
         }
@@ -1072,7 +1072,7 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
                 false => room_path.as_deref().map(Some),
             };
             let f = store
-                .automation_step_file_update(id, name.as_deref(), path.as_deref(), None, room_path)
+                .automation_step_file_update(id, name.as_deref(), path.as_deref(), room_path)
                 .map_err(CliError::from)?;
             write_draft(flags, "automation.step-file-update", "automation_step_file", serde_json::to_value(&f).unwrap(), None, format!("✓ Updated file to read: {} ({})", f.name, f.id), Draft::of_step(store, f.step_id));
         }

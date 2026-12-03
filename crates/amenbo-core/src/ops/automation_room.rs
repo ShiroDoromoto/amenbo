@@ -363,8 +363,8 @@ fn open_from(folder: Option<&Path>, path: &str) -> std::result::Result<File, Str
 mod tests {
     use super::*;
 
-    fn read(id: i64, name: &str, path: &str, optional: bool, room_path: &str) -> RunDefFile {
-        RunDefFile { id, name: name.into(), path: path.into(), optional, room_path: Some(room_path.into()) }
+    fn read(id: i64, name: &str, path: &str, room_path: &str) -> RunDefFile {
+        RunDefFile { id, name: name.into(), path: path.into(), room_path: Some(room_path.into()) }
     }
 
     fn input(port_id: i64, name: &str, room_path: &str, held: RoomIn) -> RoomInput {
@@ -384,7 +384,7 @@ mod tests {
                 input(1, "計画", "plan.md", RoomIn::Text("書く".into())),
                 input(2, "図", "img/figure.png", RoomIn::Blob { blob_hash: "h".into() }),
             ],
-            &[read(7, "仕様", "docs/spec.json", false, "src/score.abc"), read(8, "メモ", "NOTES", true, "notes")],
+            &[read(7, "仕様", "docs/spec.json", "src/score.abc"), read(8, "メモ", "NOTES", "notes")],
             "直す",
         )
         .unwrap();
@@ -399,7 +399,7 @@ mod tests {
         let refused = Room::new(vec![unplaced], &[], "直す").unwrap_err().to_string();
         assert!(refused.contains("'直す'") && refused.contains("the input '計画'"), "{refused}");
 
-        let mut file = read(7, "仕様", "docs/spec.json", false, "spec.json");
+        let mut file = read(7, "仕様", "docs/spec.json", "spec.json");
         file.room_path = None;
         let refused = Room::new(Vec::new(), &[file], "直す").unwrap_err().to_string();
         assert!(refused.contains("the file '仕様'"), "{refused}");
@@ -432,7 +432,7 @@ mod tests {
                 input(1, "計画", "plan.md", RoomIn::Text("書く".into())),
                 input(2, "図", "img/a.png", RoomIn::Blob { blob_hash: blob.hash.clone() }),
             ],
-            &[read(7, "仕様", "docs/spec.md", false, "src/deep/spec.md")],
+            &[read(7, "仕様", "docs/spec.md", "src/deep/spec.md")],
             "直す",
         )
         .unwrap();
@@ -477,8 +477,8 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// **A file to read that is not there puts nothing down**, and says which it was — one still marked
-    /// optional as much as any other: none is put down empty.
+    /// **A file to read that is not there puts nothing down**, and says which it was: none is put down
+    /// empty.
     #[test]
     fn a_file_not_there_puts_nothing_down() {
         let dir = scratch("missing");
@@ -488,7 +488,7 @@ mod tests {
         let blobs = BlobStore::at(dir.join("blobs"));
         let room = Room::new(
             vec![input(1, "計画", "plan.md", RoomIn::Text("書く".into()))],
-            &[read(7, "仕様", "docs/spec.md", false, "spec.md"), read(8, "メモ", "notes.md", true, "notes.md")],
+            &[read(7, "仕様", "docs/spec.md", "spec.md"), read(8, "メモ", "notes.md", "notes.md")],
             "直す",
         )
         .unwrap();
@@ -497,7 +497,7 @@ mod tests {
 
         assert!(placing.placed.is_empty());
         let missing: Vec<(&str, &str)> = placing.missing.iter().map(|m| (m.name.as_str(), m.path.as_str())).collect();
-        assert_eq!(missing, [("仕様", "docs/spec.md"), ("メモ", "notes.md")], "the one marked optional is missed too");
+        assert_eq!(missing, [("仕様", "docs/spec.md"), ("メモ", "notes.md")], "each one missed");
         assert_eq!(std::fs::read_dir(&room_dir).unwrap().count(), 0, "the room is left as it was");
 
         let nowhere = room.place(&room_dir, None, &blobs).unwrap();

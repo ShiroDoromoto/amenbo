@@ -827,7 +827,6 @@ pub(super) fn automation_step_file_row(r: &Row) -> rusqlite::Result<AutomationSt
         step_id: get(r, C.step_id)?,
         name: get(r, C.name)?,
         path: get(r, C.path)?,
-        optional: get(r, C.optional)?,
         room_path: get(r, C.room_path)?,
         order_key: get(r, C.order_key)?,
         created_at,

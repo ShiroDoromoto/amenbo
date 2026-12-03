@@ -2634,30 +2634,28 @@ impl Store {
         step_id: i64,
         name: &str,
         path: &str,
-        optional: bool,
         room_path: Option<&str>,
     ) -> Result<crate::model::AutomationStepFile> {
         self.write_one(&[WriteTarget::AutomationPart(AutomationPart::Step, step_id)], |tx| {
-            let file = crate::ops::automation::step_file_add(tx, step_id, name, path, optional)?;
+            let file = crate::ops::automation::step_file_add(tx, step_id, name, path)?;
             match room_path {
-                Some(room) => crate::ops::automation::step_file_update(tx, file.id, None, None, None, Some(Some(room))),
+                Some(room) => crate::ops::automation::step_file_update(tx, file.id, None, None, Some(Some(room))),
                 None => Ok(file),
             }
         })
     }
 
-    /// Change a file a step reads: its name, where it is, whether it is optional, or where it goes in a
-    /// clean room (one operation = one transaction).
+    /// Change a file a step reads: its name, where it is, or where it goes in a clean room (one operation =
+    /// one transaction).
     pub fn automation_step_file_update(
         &mut self,
         id: i64,
         name: Option<&str>,
         path: Option<&str>,
-        optional: Option<bool>,
         room_path: Option<Option<&str>>,
     ) -> Result<crate::model::AutomationStepFile> {
         self.write_one(&[WriteTarget::AutomationPart(AutomationPart::StepFile, id)], |tx| {
-            crate::ops::automation::step_file_update(tx, id, name, path, optional, room_path)
+            crate::ops::automation::step_file_update(tx, id, name, path, room_path)
         })
     }
 

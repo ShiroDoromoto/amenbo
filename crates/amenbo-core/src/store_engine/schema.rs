@@ -1451,8 +1451,8 @@ datasets! {
 
     // **A file a step is handed to read**, one file to a row: its name, and where it is, relative to
     // the step's working folder. No glob and no folder: each file is named one by one. A step is
-    // stopped where a file it reads is not there, unless the file is marked `optional`. The name is what
-    // the step's prompt reads it by, unique within the step.
+    // stopped where a file it reads is not there. The name is what the step's prompt reads it by, unique
+    // within the step.
     //
     // `step_id` is a plain key, as `automation_placement_step.step_id` is: deleting a step sweeps these
     // by hand, and a saved version keeps each row under its own id (`automation_action_version.files`).
@@ -1460,7 +1460,6 @@ datasets! {
         step_id: col(KEY_REF),
         name: col(REQ),
         path: col(REQ),
-        optional: bool_col,
         // Where the file is put inside a clean room's temporary folder, as `automation_port.room_path`
         // is. A clean-room step's file alone; NULL on every other, and on a row written before v162.
         room_path: col(OPT),

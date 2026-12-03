@@ -699,9 +699,8 @@ fn named(exit: &str) -> String {
 ///
 /// **Where a file the step reads was not there, the step leaves by the error way out**, and no agent is
 /// started on it: the report names each file that was not, by its name and where it was looked for, and
-/// the answer is what the run does next, as [`done`]'s is. A file marked optional is missed as any
-/// other is (`AMB-D-1246`). It is handed on as [`FailureKind::NotStarted`] on the outputs Amenbo fills
-/// ([`failed`], `AMB-D-1234`).
+/// the answer is what the run does next, as [`done`]'s is (`AMB-D-1246`). It is handed on as
+/// [`FailureKind::NotStarted`] on the outputs Amenbo fills ([`failed`], `AMB-D-1234`).
 ///
 /// **Otherwise each file put down is kept on the execution** ([`AutomationRunStep::placed`]): the name
 /// the step declared it under and the path inside the room it was put down at, and for a file to read, where it

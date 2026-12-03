@@ -12,7 +12,11 @@ import { EDGE_BAND, EDGE_STEP, edgePush, flowEdges, nudge, scrollNearEdge } from
 /** Every axis open, which is what the arithmetic on its own is being asked about. */
 const anyAxis = () => true;
 
-/** A box that answers for its own rectangle and its own room, because jsdom will not. */
+/**
+ * A box that answers for its own rectangle and its own room, because jsdom will not. It goes into the
+ * document as it is made: a computed style is only worked out for an element the document holds, so
+ * a box left outside it reads back no overflow at all. Appending one box to another moves it inside.
+ */
 function box(
   rect: { left: number; right: number; top: number; bottom: number },
   room: { x?: number; y?: number } = {},
@@ -32,6 +36,7 @@ function box(
     scrollHeight: { value: 100 + (room.y ?? 0) },
   });
   el.getBoundingClientRect = () => ({ ...rect, width: rect.right - rect.left, height: rect.bottom - rect.top, x: rect.left, y: rect.top, toJSON: () => ({}) });
+  document.body.append(el);
   return el;
 }
 
@@ -152,7 +157,6 @@ describe("scrolling whatever the pointer is over", () => {
 describe("the loop that keeps a held box flowing", () => {
   it("scrolls with the hand holding still, and stops when it is called off", async () => {
     const el = box({ left: 0, right: 200, top: 0, bottom: 400 }, { y: 356 });
-    document.body.append(el);
     underPointer(el);
     const moved = vi.fn();
     // The point never changes: a pointer resting against an edge fires no move at all, and this is
@@ -170,7 +174,6 @@ describe("the loop that keeps a held box flowing", () => {
 
   it("scrolls nothing while the gesture says there is nothing in hand", async () => {
     const el = box({ left: 0, right: 200, top: 0, bottom: 400 }, { y: 356 });
-    document.body.append(el);
     underPointer(el);
     const moved = vi.fn();
     const stop = flowEdges(() => null, moved);

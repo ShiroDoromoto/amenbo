@@ -2886,8 +2886,10 @@ button.feed__target:hover { color: var(--c-accent); }
 .autopic__line--leaves { stroke: var(--c-accent); }
 /* **A launch's pane, shown by its roles** (`../shell/RunPicture`). It is drawn over the pane's body,
    whole: the desks of the roles with a task in a room that scrolls up and down inside it, then the bar
-   of the roles with none. The desks stand in as many columns as the width holds, none narrower than
-   300px (`columnsOf`), each column packed up to its top so a short desk leaves no gap under it. */
+   of the roles with none — at the room's foot while the desks leave it room to spare, straight under
+   them, scrolling with them, once they fill it. The desks stand in as many columns as the width holds,
+   none narrower than 300px (`columnsOf`), each column packed up to its top so a short desk leaves no gap
+   under it. */
 .runroles {
   position: absolute; inset: 0; z-index: 1;
   display: flex; flex-direction: column;
@@ -2895,7 +2897,13 @@ button.feed__target:hover { color: var(--c-accent); }
 }
 /* The room and, laid over its top and bottom edges, the notices of a round needing a person out of sight. */
 .runroles__view { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.runroles__room { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; padding: 12px; background: var(--c-sunken-pic) var(--c-sunken); }
+/* A column, its children never shrunk: what overflows it scrolls, and a bar under them can be pushed
+   to its foot. */
+.runroles__room {
+  flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; padding: 12px; background: var(--c-sunken-pic) var(--c-sunken);
+  display: flex; flex-direction: column; gap: 12px;
+}
+.runroles__room > * { flex: none; }
 .runroles__unseen {
   position: absolute; left: 50%; transform: translateX(-50%); z-index: 3;
   max-width: calc(100% - 16px); padding: 1px 10px; border: 1px solid var(--c-human); border-radius: 999px;
@@ -3043,10 +3051,12 @@ button.runseat:focus-visible { outline: 2px solid var(--c-accent); outline-offse
 .runroles__none { margin: 0; font-size: var(--fs-xs); color: var(--c-text-muted); }
 /* The roles with no task, under the desks in the room they scroll in: each on one line — its icon, its
    name, its headcount and its tasks waiting for a person — wrapping onto more lines. It runs the room's
-   whole width, ruled off from the desks above. */
+   whole width, ruled off from the desks above. While the desks leave the room height to spare it stands
+   at the room's foot (`margin-top: auto`); once they fill it, it follows them by the room's gap and
+   scrolls with them. */
 .runroles__idle {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
-  margin: 12px -12px -12px;
+  margin: auto -12px -12px;
   padding: 8px 12px;
   border-top: var(--border-w) var(--border-style) var(--c-rule);
   background: var(--c-surface-pic) var(--c-surface);

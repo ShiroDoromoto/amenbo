@@ -1083,8 +1083,9 @@ export const RunRoles = memo(
                 ))}
               </div>
             )}
-            {/* In the room, under the desks: however many it holds, it scrolls with them and never
-                takes their height. */}
+            {/* In the room, under the desks: at the room's foot while they leave it height to spare,
+                straight under them once they fill it. However many it holds, it scrolls with them and
+                never takes their height. */}
             {idle.length > 0 && (
               <div className="runroles__idle">
                 <span className="runroles__idlecount">{tf("auto.run.roles.idle", { n: idle.length })}</span>

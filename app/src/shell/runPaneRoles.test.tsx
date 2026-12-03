@@ -557,6 +557,7 @@ describe("the desks of a launch", () => {
     const bar = container.querySelector(".runroles__idle")!;
     expect(bar.parentElement, "the bar is in the room the desks scroll in, and takes none of their height").toBe(room);
     expect(room.firstElementChild?.classList.contains("runroles__desks"), "the desks stand over the bar").toBe(true);
+    expect(room.lastElementChild, "the bar is the room's last, what its foot is kept for").toBe(bar);
     expect(idle()).toHaveLength(9);
     // One line each, its count of tasks waiting for a person on it.
     expect(idle().slice(0, 3).map((one) => one.querySelectorAll(".runroles__awaits").length)).toEqual([1, 1, 1]);

@@ -3984,8 +3984,7 @@ pub struct AutomationStepDto {
 }
 
 /// **One file a clean room step is handed to read**: the name it is defined by, where it is, relative
-/// to the step's working folder, whether the step runs without it when it is not there, and where it
-/// is put inside the room's temporary folder.
+/// to the step's working folder, and where it is put inside the room's temporary folder.
 #[derive(Serialize, TS)]
 #[ts(export, export_to = "../../src/bindings/bindings.ts")]
 #[serde(rename_all = "camelCase")]
@@ -3994,7 +3993,6 @@ pub struct AutomationStepFileDto {
     pub(crate) id: i64,
     pub(crate) name: String,
     pub(crate) path: String,
-    pub(crate) optional: bool,
     /// Where the file is put inside a clean room's temporary folder, relative to it. Absent where it
     /// is not written.
     #[serde(skip_serializing_if = "Option::is_none")]

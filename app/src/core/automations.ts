@@ -824,8 +824,7 @@ export async function addAutomationStepFile(
   file: { name: string; path: string },
 ): Promise<void> {
   if (!inTauri()) return;
-  // Core still takes `optional` until it drops the column; a file handed on is always owed.
-  return ack("automation_step_file_add", { stepId, ...file, optional: false });
+  return ack("automation_step_file_add", { stepId, ...file });
 }
 
 /**
@@ -841,8 +840,6 @@ export async function editAutomationStepFile(
     id,
     name: patch.name ?? null,
     path: patch.path ?? null,
-    // Core still takes `optional` until it drops the column; it is never written from here.
-    optional: null,
     roomPath: patch.roomPath ?? null,
     clearRoomPath: patch.roomPath === null ? true : null,
   });

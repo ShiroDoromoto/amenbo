@@ -3373,8 +3373,7 @@ mod tests {
     // ───────────────────────── a clean room ─────────────────────────
 
     /// **The picture with its second spot run in a clean room** (`AMB-D-1226`), handed the note on a
-    /// wire and two files to read — one of them still marked optional, which no longer lets it go without
-    /// it (`AMB-D-1246`) — and the run brought up to that spot.
+    /// wire and two files to read, and the run brought up to that spot.
     fn a_clean_room_step(tx: &WriteTx<'_>) -> (Picture, AutomationRun) {
         a_clean_room_step_with(tx, |_, _| {})
     }
@@ -3398,8 +3397,8 @@ mod tests {
         // Claude Code is the one provider a clean room is started on (`AMB-D-1226`).
         automation::placement_step_set(tx, p.second.id, step.id, "claude-code", None).expect("its agent");
         more(tx, &p);
-        let spec = automation::step_file_add(tx, step.id, "仕様", "docs/spec.md", false).expect("a file to read");
-        let memo = automation::step_file_add(tx, step.id, "メモ", "memo.md", true).expect("one marked optional");
+        let spec = automation::step_file_add(tx, step.id, "仕様", "docs/spec.md").expect("a file to read");
+        let memo = automation::step_file_add(tx, step.id, "メモ", "memo.md").expect("another file to read");
         // Whoever builds a clean-room step decides where each of its files goes inside the room
         // (`AMB-D-1240`), folders and all.
         let note = read::automation_port_by_name(
@@ -3412,8 +3411,8 @@ mod tests {
         .expect("read")
         .expect("the step's input");
         automation::port_update(tx, note.id, None, None, None, None, None, Some(Some("in/note.md"))).expect("its path");
-        automation::step_file_update(tx, spec.id, None, None, None, Some(Some("docs/spec.md"))).expect("its path");
-        automation::step_file_update(tx, memo.id, None, None, None, Some(Some("memo.md"))).expect("its path");
+        automation::step_file_update(tx, spec.id, None, None, Some(Some("docs/spec.md"))).expect("its path");
+        automation::step_file_update(tx, memo.id, None, None, Some(Some("memo.md"))).expect("its path");
         let context = a_task_with_its_context(tx, &p);
         let run = a_run(tx, &p.automation);
         let first = ready(open(tx, run.id, def_of(tx, &run, &p.first).key(), None).expect("open"));
@@ -3674,8 +3673,7 @@ mod tests {
     }
 
     /// **A file the step reads that is not there sends the step out by the error way out**, no agent
-    /// started on it, and the report names each file and where it was looked for — the one marked
-    /// optional as much as the other.
+    /// started on it, and the report names each file and where it was looked for.
     #[test]
     fn a_clean_room_step_without_a_file_it_reads_leaves_by_the_error_way_out() {
         with_tx(|tx| {
@@ -3689,7 +3687,7 @@ mod tests {
             let ended = read::automation_run_step(tx.conn(), opening.run_step.id).expect("read").expect("row");
             assert_eq!(ended.exit_id, crate::ops::test_support::way_out(tx, ended.id, ERROR_EXIT));
             assert!(ended.report.contains("\"仕様\" (docs/spec.md"), "{}", ended.report);
-            assert!(ended.report.contains("\"メモ\" (memo.md"), "the one marked optional is missed too: {}", ended.report);
+            assert!(ended.report.contains("\"メモ\" (memo.md"), "{}", ended.report);
             assert_eq!(failure_said(tx, &ended), said("起動できない", &ended.report));
             assert!(ended.placed_files().is_empty(), "nothing was put down");
             let room = std::path::PathBuf::from(&ended.room);

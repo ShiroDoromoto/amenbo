@@ -233,9 +233,9 @@ fn action_in(tx: &WriteTx<'_>, project_id: i64, file: &ActionFile) -> Result<Wri
             },
         )?;
         for read in &step.files {
-            let added = automation::step_file_add(tx, written.id, &read.name, &read.path, false)?;
+            let added = automation::step_file_add(tx, written.id, &read.name, &read.path)?;
             if let Some(room_path) = read.room_path.as_deref() {
-                automation::step_file_update(tx, added.id, None, None, None, Some(Some(room_path)))?;
+                automation::step_file_update(tx, added.id, None, None, Some(Some(room_path)))?;
             }
         }
         for server in &step.mcp {
@@ -431,11 +431,11 @@ mod tests {
         automation::cfg_add(tx, action.id, "深さ", AutomationCfgKind::Number, false, None).expect("setting");
         automation::action_set_one_at_a_time(tx, action.id, true).expect("one run at a time");
         let reads = action.entry_step_id.expect("an entry step");
-        let spec = automation::step_file_add(tx, reads, "仕様", "docs/spec.md", false).expect("a file to read");
-        automation::step_file_add(tx, reads, "メモ", "notes.txt", false).expect("another file to read");
+        let spec = automation::step_file_add(tx, reads, "仕様", "docs/spec.md").expect("a file to read");
+        automation::step_file_add(tx, reads, "メモ", "notes.txt").expect("another file to read");
         automation::step_update(tx, reads, None, None, None, None, None, None, None, None, None, None, None, Some(true))
             .expect("into a clean room");
-        automation::step_file_update(tx, spec.id, None, None, None, Some(Some("ref/spec.md")))
+        automation::step_file_update(tx, spec.id, None, None, Some(Some("ref/spec.md")))
             .expect("its path in the room");
         let point = automation::port_add(tx, AutomationPortOwner::Step, reads, into, "指摘", value, false)
             .expect("an input of the clean-room step");
@@ -677,10 +677,10 @@ mod tests {
         });
     }
 
-    /// **A file written while a step's files could be optional still comes in**, the word read past and
-    /// every file to read required, and writes back out without it.
+    /// **A file written while a step's files could be optional still comes in**, the word read past, and
+    /// writes back out without it.
     #[test]
-    fn a_file_that_says_a_file_to_read_is_optional_comes_in_with_it_required() {
+    fn a_file_that_says_a_file_to_read_is_optional_still_comes_in() {
         with_tx(|tx| {
             let from = mk_project(tx, "amenbo");
             let file = written_out(tx, from);
@@ -698,7 +698,6 @@ mod tests {
             let step = action.entry_step_id.expect("an entry step");
             let files = read::automation_step_files_of(tx.conn(), step).expect("files");
             assert_eq!(files.len(), 2, "both files to read come in");
-            assert!(files.iter().all(|f| !f.optional), "every file to read comes in required");
             automation::version_add(tx, imported.id).expect("save it");
             let back = export(tx.conn(), imported.id).expect("export again");
             assert!(!serde_json::to_string(&back).expect("json").contains("\"optional\""), "written back out without it");

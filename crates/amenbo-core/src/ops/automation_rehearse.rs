@@ -492,8 +492,8 @@ mod tests {
                 let step = only_step(tx, &look_action);
                 automation::step_update(tx, step.id, None, None, None, None, None, None, None, None, None, None, None, Some(true))
                     .expect("run it in a clean room");
-                let spec = automation::step_file_add(tx, step.id, "仕様", "docs/spec.md", false).expect("a file to read");
-                automation::step_file_update(tx, spec.id, None, None, None, Some(Some("src/spec.md"))).expect("its path");
+                let spec = automation::step_file_add(tx, step.id, "仕様", "docs/spec.md").expect("a file to read");
+                automation::step_file_update(tx, spec.id, None, None, Some(Some("src/spec.md"))).expect("its path");
                 automation::edge_add(tx, on, take.id, Some(TAKEN), EdgeTarget::Go(look.id), None).expect("take → look");
                 mk_closed_after(tx, &automation, look.id, None);
                 start_at(tx, automation.id, take.id);

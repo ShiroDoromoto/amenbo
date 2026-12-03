@@ -1781,6 +1781,14 @@ pub const STEPS: &[Step] = &[
         // A path already said is kept. No task is touched.
         apply: Apply::Custom(say_where_each_file_already_there_goes_in_the_room),
     },
+    Step {
+        to: 164,
+        name: "drop automation_step_file.optional, as every file a step is handed to read is required",
+        // `AMB-D-1246`. A file to read not there stops the step whatever the column says, so the rows lose
+        // nothing. The word left in a saved version's files and a run's old copies is read past, and is
+        // not rewritten. No task is touched.
+        apply: Apply::Custom(drop_whether_a_file_to_read_is_optional),
+    },
 ];
 
 /// The name the built-in that splits by an axis was written under before v161.
@@ -1852,6 +1860,20 @@ fn rename_the_split_by_an_axis(ctx: &Ctx<'_>) -> Result<()> {
                 rusqlite::params![serde_json::Value::Array(steps).to_string(), version_id],
             )?;
         }
+    }
+    Ok(())
+}
+
+/// v164: **`automation_step_file.optional` gone** (`AMB-D-1246`): a step is stopped where any file it
+/// reads is not there, so the column says nothing any more. A saved version's `files` and a run's old
+/// copies (`automation_run_def.files`) still say `"optional"` on a file where it was on, and are left
+/// so: the word is read past.
+///
+/// **Dropped only where there**, v68's guard and for v53's reason.
+fn drop_whether_a_file_to_read_is_optional(ctx: &Ctx<'_>) -> Result<()> {
+    let tx = ctx.tx;
+    if column_names(tx, "automation_step_file")?.iter().any(|c| c == "optional") {
+        tx.execute_batch("ALTER TABLE automation_step_file DROP COLUMN optional;")?;
     }
     Ok(())
 }
@@ -18150,11 +18172,9 @@ mod tests {
         engine
             .conn()
             .execute_batch(
-                "INSERT INTO automation_step_file (id, step_id, name, path, optional) VALUES (1, 1, '仕様', 'spec.md', 1);",
+                "INSERT INTO automation_step_file (id, step_id, name, path) VALUES (1, 1, '仕様', 'spec.md');",
             )
             .unwrap();
-        let refused = engine.conn().execute("UPDATE automation_step_file SET optional = 2 WHERE id = 1", []);
-        assert!(refused.is_err(), "a file is required or not: {refused:?}");
         let on_copies = count(
             "SELECT COUNT(*) FROM pragma_table_info('automation_run_def') WHERE name IN ('files', 'place_at', 'ext')",
         );
@@ -18601,5 +18621,53 @@ mod tests {
         let given = v163_paths(&refs);
         let want = [None, Some("src-2/score.abc"), Some("readme-2.md"), Some("README.md"), Some(".env-2"), Some(".env"), Some("_")];
         assert_eq!(given, want.map(|p| p.map(str::to_string)));
+    }
+
+    /// v164: a file to read loses whether it was optional and keeps the rest, and a saved version that
+    /// still says `"optional"` on a file is left as it was and still reads.
+    #[test]
+    fn v164_drops_whether_a_file_to_read_is_optional() {
+        let dir = scratch("step-file-optional");
+        let engine = store_at(&dir, 163);
+        let saved = r#"[{"id":1,"step_id":1,"name":"仕様","path":"spec.md","optional":true,"room_path":"spec.md","order_key":"a0","created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T00:00:00Z"}]"#;
+        engine
+            .conn()
+            .execute_batch(&format!(
+                "INSERT INTO project (id, name) VALUES (1, 'A');
+                 INSERT INTO automation_action (id, project_id, name) VALUES (1, 1, 'work');
+                 INSERT INTO automation_action_step (id, action_id, name, clean_room) VALUES (1, 1, 'write', 1);
+                 INSERT INTO automation_step_file (id, step_id, name, path, optional, room_path, order_key)
+                     VALUES (1, 1, '仕様', 'spec.md', 1, 'spec.md', 'a0');
+                 INSERT INTO automation_action_version
+                     (id, action_id, version, steps, exits, ports, cfgs, edges, wires, files, mcp)
+                     VALUES (1, 1, 1, '[]', '[]', '[]', '[]', '[]', '[]', '{saved}', '[]');"
+            ))
+            .unwrap();
+
+        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+
+        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        let left: i64 = engine
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('automation_step_file') WHERE name = 'optional'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0, "the column is gone");
+        let kept: (String, String, Option<String>) = engine
+            .conn()
+            .query_row("SELECT name, path, room_path FROM automation_step_file WHERE id = 1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(kept, ("仕様".into(), "spec.md".into(), Some("spec.md".into())), "the row stays");
+        let files: String =
+            engine.conn().query_row("SELECT files FROM automation_action_version WHERE id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(files, saved, "a saved version is not rewritten");
+        let read: Vec<crate::model::AutomationStepFile> = serde_json::from_str(&files).expect("still reads");
+        assert_eq!((read[0].name.as_str(), read[0].path.as_str()), ("仕様", "spec.md"));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

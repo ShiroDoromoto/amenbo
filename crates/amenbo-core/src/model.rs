@@ -2653,17 +2653,13 @@ impl AutomationPortFill {
 
 /// **A file a step is handed to read** — one file, named one by one: no glob and no folder. `path` is
 /// relative to the step's working folder, and `name` is what the step's prompt reads it by, unique within
-/// the step. A file not there stops the step, unless it is `optional`.
+/// the step. A file not there stops the step.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AutomationStepFile {
     pub id: i64,
     pub step_id: i64,
     pub name: String,
     pub path: String,
-    /// Whether the step goes on without the file where it is not there. Left out of the JSON when off,
-    /// as [`AutomationStep::clean_room`] is.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub optional: bool,
     /// **Where the file is put inside the clean room's temporary folder**, relative to it, as
     /// [`AutomationPort::room_path`] is — a clean-room step's file alone. Left out of the JSON when
     /// unwritten.
@@ -2690,7 +2686,7 @@ pub struct AutomationStepMcp {
     /// The program the server is started as, by its path or by a name the machine's `PATH` reaches.
     pub command: String,
     /// One argument per entry, handed to the program as it is. Left out of the JSON when none, as
-    /// [`AutomationStepFile::optional`] is when off.
+    /// [`AutomationStepFile::room_path`] is when unwritten.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
     /// The tools the agent is let use. Left out of the JSON when none, which lets it use them all.
@@ -3436,8 +3432,6 @@ pub struct RunDefFile {
     pub name: String,
     /// Relative to the step's working folder.
     pub path: String,
-    #[serde(default)]
-    pub optional: bool,
     /// Where the file is put inside the clean room's temporary folder
     /// ([`AutomationStepFile::room_path`]). `None` outside a clean room: a version saved before the path existed is
     /// given one by v163, as the rows are.

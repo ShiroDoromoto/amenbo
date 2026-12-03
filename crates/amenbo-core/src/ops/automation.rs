@@ -4114,14 +4114,8 @@ fn delete_step_row(tx: &WriteTx<'_>, id: i64) -> Result<()> {
 
 /// **Hand a step a file to read**: its name, which the step's prompt reads it by, and where it is,
 /// relative to the step's working folder ([`checked_relative_path`]). It goes to the bottom of the
-/// step's list. A name the step already reads a file by is refused. Required unless `optional`.
-pub fn step_file_add(
-    tx: &WriteTx<'_>,
-    step_id: i64,
-    name: &str,
-    path: &str,
-    optional: bool,
-) -> Result<AutomationStepFile> {
+/// step's list. A name the step already reads a file by is refused.
+pub fn step_file_add(tx: &WriteTx<'_>, step_id: i64, name: &str, path: &str) -> Result<AutomationStepFile> {
     live_step(tx, step_id)?;
     rewritable(tx, Def::Step(step_id))?;
     let name = checked_name("file", name)?;
@@ -4135,7 +4129,6 @@ pub fn step_file_add(
         step_id,
         name,
         path,
-        optional,
         room_path: None,
         order_key,
         created_at: now,
@@ -4145,15 +4138,14 @@ pub fn step_file_add(
     Ok(file)
 }
 
-/// Change a file a step reads: its name, where it is, whether the step goes on without it, or where it
-/// is put inside the clean room ([`room_path_written`]). Only the `Some` fields are written, and
-/// `room_path` with `Some(None)` takes it off.
+/// Change a file a step reads: its name, where it is, or where it is put inside the clean room
+/// ([`room_path_written`]). Only the `Some` fields are written, and `room_path` with `Some(None)` takes
+/// it off.
 pub fn step_file_update(
     tx: &WriteTx<'_>,
     id: i64,
     name: Option<&str>,
     path: Option<&str>,
-    optional: Option<bool>,
     room_path: Option<Option<&str>>,
 ) -> Result<AutomationStepFile> {
     let before = live_step_file(tx, id)?;
@@ -4166,9 +4158,6 @@ pub fn step_file_update(
     }
     if let Some(path) = path {
         after.path = checked_relative_path("the file to read", path)?;
-    }
-    if let Some(optional) = optional {
-        after.optional = optional;
     }
     if let Some(room_path) = room_path {
         let step = live_step(tx, before.step_id)?;
@@ -9507,29 +9496,27 @@ mod tests {
         with_tx(|tx| {
             let action = action_add(tx, None, "確かめる", "").expect("add action");
             let step = step_add(tx, action.id, NewStep::new("読む", "read")).expect("add step");
-            let plan = step_file_add(tx, step.id, "計画", "docs/plan.md", false).expect("hand it the plan");
-            assert!(!plan.optional, "a file is required unless marked");
-            let notes = step_file_add(tx, step.id, " メモ ", "./notes.md", true).expect("hand it the notes");
+            let plan = step_file_add(tx, step.id, "計画", "docs/plan.md").expect("hand it the plan");
+            let notes = step_file_add(tx, step.id, " メモ ", "./notes.md").expect("hand it the notes");
             assert_eq!(notes.name, "メモ");
-            assert!(notes.optional);
             let listed: Vec<String> =
                 read::automation_step_files_of(tx.conn(), step.id).unwrap().into_iter().map(|f| f.name).collect();
             assert_eq!(listed, ["計画", "メモ"], "in the order they were handed");
 
             for refused in ["", "/etc/hosts", "../plan.md", "docs/../../plan.md", "docs/", "."] {
                 assert!(
-                    matches!(step_file_add(tx, step.id, "別", refused, false), Err(Error::Invalid(_))),
+                    matches!(step_file_add(tx, step.id, "別", refused), Err(Error::Invalid(_))),
                     "{refused:?}"
                 );
             }
-            assert!(matches!(step_file_add(tx, step.id, "計画", "other.md", false), Err(Error::Invalid(_))), "a name taken");
-            assert!(matches!(step_file_update(tx, notes.id, Some("計画"), None, None, None), Err(Error::Invalid(_))));
-            assert!(matches!(step_file_update(tx, notes.id, None, Some("../x"), None, None), Err(Error::Invalid(_))));
+            assert!(matches!(step_file_add(tx, step.id, "計画", "other.md"), Err(Error::Invalid(_))), "a name taken");
+            assert!(matches!(step_file_update(tx, notes.id, Some("計画"), None, None), Err(Error::Invalid(_))));
+            assert!(matches!(step_file_update(tx, notes.id, None, Some("../x"), None), Err(Error::Invalid(_))));
             assert_eq!(read::automation_step_file(tx.conn(), notes.id).unwrap().unwrap(), notes, "a refusal writes nothing");
 
-            let rewritten = step_file_update(tx, notes.id, Some("覚え書き"), Some("memo.md"), Some(false), None).expect("rewrite");
-            assert_eq!((rewritten.name.as_str(), rewritten.path.as_str(), rewritten.optional), ("覚え書き", "memo.md", false));
-            step_file_update(tx, plan.id, Some("計画"), None, None, None).expect("keep its own name");
+            let rewritten = step_file_update(tx, notes.id, Some("覚え書き"), Some("memo.md"), None).expect("rewrite");
+            assert_eq!((rewritten.name.as_str(), rewritten.path.as_str()), ("覚え書き", "memo.md"));
+            step_file_update(tx, plan.id, Some("計画"), None, None).expect("keep its own name");
             step_file_delete(tx, plan.id).expect("take it off");
             assert_eq!(read::automation_step_files_of(tx.conn(), step.id).unwrap(), vec![rewritten]);
 
@@ -9600,7 +9587,7 @@ mod tests {
             assert!(!saved.ports.contains("place_at") && !saved.ports.contains("\"ext\""), "{}", saved.ports);
             assert!(!action_unsaved(tx.conn(), action.id).expect("unsaved"));
 
-            let read_one = step_file_add(tx, step.id, "仕様", "spec.md", false).expect("hand it a file");
+            let read_one = step_file_add(tx, step.id, "仕様", "spec.md").expect("hand it a file");
             assert!(action_unsaved(tx.conn(), action.id).expect("unsaved"), "a file handed is part of the version");
             action_discard(tx, action.id).expect("throw it away");
             assert!(read::automation_step_file(tx.conn(), read_one.id).unwrap().is_none());
@@ -9608,7 +9595,7 @@ mod tests {
 
             port_update(tx, file.id, None, None, None, Some(Some("docs/plan.md")), None, None).expect("say where it goes");
             assert!(action_unsaved(tx.conn(), action.id).expect("unsaved"), "where it goes is part of the version");
-            let read_one = step_file_add(tx, step.id, "仕様", "spec.md", true).expect("hand it a file");
+            let read_one = step_file_add(tx, step.id, "仕様", "spec.md").expect("hand it a file");
             let saved = action_save(tx, action.id).expect("save again");
             let files: Vec<AutomationStepFile> = serde_json::from_str(&saved.files).expect("read the files back");
             assert_eq!(files, vec![read_one.clone()]);
@@ -9647,14 +9634,14 @@ mod tests {
                 .expect("the done way out");
             let clean = port_add(tx, AutomationPortOwner::Exit, done.id, out, "清書", file, true).expect("output");
             let points = port_add(tx, AutomationPortOwner::Exit, done.id, out, "点数", value, true).expect("output");
-            let spec = step_file_add(tx, step.id, "仕様", "docs/spec.md", false).expect("a file to read");
+            let spec = step_file_add(tx, step.id, "仕様", "docs/spec.md").expect("a file to read");
             assert_eq!(score.room_path, None, "a port says nothing at first");
             assert_eq!(spec.room_path, None, "and so does a file");
 
             let set = port_update(tx, score.id, None, None, None, None, None, Some(Some("src/score.abc"))).expect("set");
             assert_eq!(set.room_path.as_deref(), Some("src/score.abc"));
             assert_eq!(live_port(tx, score.id).unwrap().room_path.as_deref(), Some("src/score.abc"), "read back");
-            let set = step_file_update(tx, spec.id, None, None, None, Some(Some("docs/spec.md"))).expect("set");
+            let set = step_file_update(tx, spec.id, None, None, Some(Some("docs/spec.md"))).expect("set");
             assert_eq!(set.room_path.as_deref(), Some("docs/spec.md"));
             port_update(tx, clean.id, None, None, None, None, None, Some(Some("out/clean.abc"))).expect("an output");
 
@@ -9673,7 +9660,7 @@ mod tests {
                 .expect("the error way out");
             let why = port_add(tx, AutomationPortOwner::Exit, error.id, out, "経緯", file, false).expect("output");
             assert!(refused(why.id, "why.md"), "a step that fell over writes nothing in the room");
-            let taken = step_file_update(tx, spec.id, None, None, None, Some(Some("OUT/clean.abc")));
+            let taken = step_file_update(tx, spec.id, None, None, Some(Some("OUT/clean.abc")));
             assert!(matches!(taken, Err(Error::Invalid(_))), "a file overlaps an output too");
 
             let twin = port_add(tx, AutomationPortOwner::Exit, done.id, out, "控え", file, false).expect("output");
@@ -9707,8 +9694,8 @@ mod tests {
             let outside = step_add(tx, action.id, NewStep::new("書く", "write")).expect("a step outside");
             let input = port_add(tx, AutomationPortOwner::Step, outside.id, into, "下書き", value, true).expect("input");
             assert!(refused(input.id, "draft.md"), "no room is made for a step outside one");
-            let read_one = step_file_add(tx, outside.id, "メモ", "memo.md", false).expect("a file to read");
-            let refused_file = step_file_update(tx, read_one.id, None, None, None, Some(Some("memo.md")));
+            let read_one = step_file_add(tx, outside.id, "メモ", "memo.md").expect("a file to read");
+            let refused_file = step_file_update(tx, read_one.id, None, None, Some(Some("memo.md")));
             assert!(matches!(refused_file, Err(Error::Invalid(_))));
             let of_action = port_add(tx, AutomationPortOwner::Action, action.id, into, "前から", value, false)
                 .expect("an action's input");
@@ -9752,7 +9739,7 @@ mod tests {
             let into = AutomationPortDirection::In;
             let score = port_add(tx, AutomationPortOwner::Step, step.id, into, "楽譜", AutomationPortKind::File, false)
                 .expect("an input");
-            let spec = step_file_add(tx, step.id, "仕様", "docs/spec.md", false).expect("a file to read");
+            let spec = step_file_add(tx, step.id, "仕様", "docs/spec.md").expect("a file to read");
             let error = read::automation_exit_by_name(tx.conn(), AutomationOwner::Step, step.id, Some(ERROR_EXIT))
                 .unwrap()
                 .expect("the error way out");
@@ -9764,7 +9751,7 @@ mod tests {
             assert!(matches!(&refused, Err(Error::Invalid(m)) if m.to_string().contains("楽譜")), "{refused:?}");
             port_update(tx, score.id, None, None, None, None, None, Some(Some("score.abc"))).expect("say where");
             assert!(matches!(action_save(tx, action.id), Err(Error::Invalid(_))), "the file says nothing yet");
-            step_file_update(tx, spec.id, None, None, None, Some(Some("spec.md"))).expect("say where");
+            step_file_update(tx, spec.id, None, None, Some(Some("spec.md"))).expect("say where");
             let saved = action_save(tx, action.id).expect("save");
             let ports: Vec<AutomationPort> = serde_json::from_str(&saved.ports).expect("read the ports back");
             let held = ports.iter().find(|p| p.id == score.id).expect("the input");

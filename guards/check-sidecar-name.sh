@@ -71,11 +71,11 @@ PY
 fi
 
 if [ -n "$declared" ] && [ -n "$bundled" ]; then
-    if ! printf '%s\n' "$bundled" | grep -qx "$declared"; then
+    if ! grep -qx "$declared" <<<"$bundled"; then
         fail "Rust looks for '$declared' beside the app, but the bundle ships [$(echo "$bundled" | tr '\n' ' ')].
     The manifest the GUI writes would name a file no host can find."
     fi
-    if ! printf '%s\n' "$bundled" | grep -qx "$declared-askpass"; then
+    if ! grep -qx "$declared-askpass" <<<"$bundled"; then
         fail "the bundle ships no '$declared-askpass' [$(echo "$bundled" | tr '\n' ' ')].
     git would be pointed at a helper that is not there, and a call needing a password would fail
     with no dialog — the failure this build is meant to have stopped happening."
@@ -99,11 +99,11 @@ for entry in conf.get("bundle", {}).get("externalBin") or []:
         fail "GUI_DEV_CONFIG in the Makefile no longer overrides bundle.externalBin.
     A dev or theme build would ship the CLI as '$declared', putting every channel on the Windows PATH under one name."
     else
-        if ! printf '%s\n' "$dev_stem" | grep -qx "$dev_data"; then
+        if ! grep -qx "$dev_data" <<<"$dev_stem"; then
             fail "the dev channel bundles [$(echo "$dev_stem" | tr '\n' ' ')] but compiles in '$dev_data' as its own name.
     Its guidance would tell a reader to type a command the bundle does not carry."
         fi
-        if ! printf '%s\n' "$dev_stem" | grep -qx "$dev_data-askpass"; then
+        if ! grep -qx "$dev_data-askpass" <<<"$dev_stem"; then
             fail "the dev channel bundles [$(echo "$dev_stem" | tr '\n' ' ')] and no '$dev_data-askpass'.
     Either it ships no helper at all, or it ships production's — which is the one name on PATH that
     two installed channels would both answer to."

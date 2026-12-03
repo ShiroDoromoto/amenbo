@@ -35,14 +35,14 @@ use rusqlite::Connection;
 use crate::error::{Error, Result};
 use crate::model::{
     Automation, AutomationAction, AutomationEnds, AutomationOwner, AutomationPictureOwner,
-    AutomationPortDirection, AutomationPortOwner, ACTION_BOUNDARY, DONE_EXIT,
+    AutomationPortDirection, AutomationPortOwner, AutomationRewrite, ACTION_BOUNDARY, DONE_EXIT,
 };
 use crate::ops::automation::{self, ActionDef, EdgeTarget, NewAutomation, NewRole, NewScript, NewStep};
 use crate::ops::automation_builtin;
 use crate::ops::automation_builtin_split::{SPLIT_BY_DIM, SPLIT_BY_VALUE};
 use crate::ops::automation_builtin_take::TAKE_TASK;
 use crate::ops::automation_export::{
-    ActionFile, AutomationFile, BuiltinFile, EdgeFile, ExitFile, PortFile, StandsOn, FORMAT,
+    ActionFile, AutomationFile, BuiltinFile, EdgeFile, ExitFile, PortFile, RewriteFile, StandsOn, FORMAT,
 };
 use crate::store_engine::{read, WriteTx};
 
@@ -306,16 +306,57 @@ fn exits(tx: &WriteTx<'_>, owner: AutomationOwner, owner_id: i64, exits: &[ExitF
             if born.is_some_and(|p| p.fills.is_some()) {
                 continue;
             }
+            // The file it rewrites is there already: a step's files and inputs are written before its ways out.
+            let rewrites =
+                port.rewrites.as_ref().map(|source| rewrite_in(tx, owner, owner_id, &port.name, source)).transpose()?;
             let added =
                 automation::port_add(tx, AutomationPortOwner::Exit, row.id, out, &port.name, port.kind, port.required)?;
-            if port.place_at.is_some() || port.ext.is_some() || port.room_path.is_some() {
+            if port.place_at.is_some() || port.ext.is_some() || port.room_path.is_some() || rewrites.is_some() {
                 let (place_at, ext, room_path) =
                     (port.place_at.as_deref(), port.ext.as_deref(), port.room_path.as_deref());
-                automation::port_update(tx, added.id, None, None, None, Some(place_at), Some(ext), Some(room_path), None)?;
+                let rewrites = Some(rewrites);
+                automation::port_update(tx, added.id, None, None, None, Some(place_at), Some(ext), Some(room_path), rewrites)?;
             }
         }
     }
     Ok(())
+}
+
+/// **The file of the room the output `output` of `owner_id`'s way out rewrites**, given its id among
+/// the inputs and files the step was written with just before. The action's own ways out rewrite none.
+fn rewrite_in(
+    tx: &WriteTx<'_>,
+    owner: AutomationOwner,
+    owner_id: i64,
+    output: &str,
+    source: &RewriteFile,
+) -> Result<AutomationRewrite> {
+    if owner == AutomationOwner::Action {
+        return Err(Error::invalid(format!(
+            "the file says output '{output}' of the action's own way out rewrites a file — only an output of a \
+             step's way out does"
+        )));
+    }
+    let found = match source {
+        RewriteFile::Input(name) => {
+            let into = AutomationPortDirection::In;
+            read::automation_port_by_name(tx.conn(), AutomationPortOwner::Step, owner_id, into, name)?
+                .map(|p| AutomationRewrite::Input(p.id))
+        }
+        RewriteFile::File(name) => read::automation_step_files_of(tx.conn(), owner_id)?
+            .into_iter()
+            .find(|f| &f.name == name)
+            .map(|f| AutomationRewrite::File(f.id)),
+    };
+    found.ok_or_else(|| {
+        let (what, name) = match source {
+            RewriteFile::Input(name) => ("input", name),
+            RewriteFile::File(name) => ("file", name),
+        };
+        Error::invalid(format!(
+            "the file says output '{output}' rewrites the {what} '{name}', and the step has no {what} of that name"
+        ))
+    })
 }
 
 /// What an edge does once its way out is taken, its `to` given an id by `box_at`.
@@ -447,6 +488,21 @@ mod tests {
             .expect("a file output of the clean-room step");
         let (ext, room_path) = (Some(Some(".diff")), Some(Some("out/change.diff")));
         automation::port_update(tx, patch.id, None, None, None, None, ext, room_path, None).expect("its path in the room");
+        let draft = automation::port_add(tx, AutomationPortOwner::Step, reads, into, "下書き", as_file, false)
+            .expect("an input of the clean-room step carrying a file");
+        automation::port_update(tx, draft.id, None, None, None, None, None, Some(Some("in/draft.md")), None)
+            .expect("its path in the room");
+        let returned = automation::exit_add(tx, AutomationOwner::Step, reads, Some("差し戻す")).expect("another way out");
+        for (exit, name, source) in [
+            (finished, "直した下書き", AutomationRewrite::Input(draft.id)),
+            (finished, "直した仕様", AutomationRewrite::File(spec.id)),
+            (returned.id, "戻す下書き", AutomationRewrite::Input(draft.id)),
+        ] {
+            let output = automation::port_add(tx, AutomationPortOwner::Exit, exit, out_of, name, as_file, false)
+                .expect("a file output rewriting a file of the room");
+            automation::port_update(tx, output.id, None, None, None, None, None, None, Some(Some(source)))
+                .expect("the file it rewrites");
+        }
         automation::step_mcp_add(tx, reads, "lint", "lint-mcp", &["--stdio".to_string()], &["check".to_string()])
             .expect("an MCP server");
         automation::action_version_add(tx, action.id).expect("save the action");
@@ -567,7 +623,11 @@ mod tests {
                     ("仕様", Some("ref/spec.md")),
                     ("メモ", None),
                     ("指摘", Some("in/point.md")),
+                    ("下書き", Some("in/draft.md")),
                     ("差分", Some("out/change.diff")),
+                    ("直した下書き", None),
+                    ("直した仕様", None),
+                    ("戻す下書き", None),
                 ],
                 "the paths inside the clean room go out"
             );
@@ -651,7 +711,7 @@ mod tests {
             let from = mk_project(tx, "amenbo");
             let file = written_out(tx, from);
             let mut text = serde_json::to_string(&file).expect("serialize");
-            for path in ["ref/spec.md", "in/point.md", "out/change.diff"] {
+            for path in ["ref/spec.md", "in/point.md", "in/draft.md", "out/change.diff"] {
                 text = text.replace(&format!(",\"room_path\":\"{path}\""), "");
             }
             assert!(!text.contains("room_path"), "a file from before paths in the room");
@@ -674,6 +734,84 @@ mod tests {
                 serde_json::to_value(&older).expect("json"),
                 "the same file, still without paths"
             );
+        });
+    }
+
+    /// **The file of the room an output rewrites goes out by its name, and comes in as that file again**:
+    /// an input and a file the step is handed are told apart, outputs of different ways out may name the
+    /// same one, and an output that rewrites nothing says nothing.
+    #[test]
+    fn the_file_an_output_rewrites_goes_out_by_name_and_comes_back_in() {
+        with_tx(|tx| {
+            let from = mk_project(tx, "amenbo");
+            let file = written_out(tx, from);
+            let value = serde_json::to_value(&file).expect("json");
+            let rewrites: Vec<(String, serde_json::Value)> = value["actions"][0]["steps"][0]["exits"]
+                .as_array()
+                .expect("ways out")
+                .iter()
+                .flat_map(|x| x["outputs"].as_array().expect("outputs").iter())
+                .map(|p| (p["name"].as_str().expect("a name").to_string(), p.get("rewrites").cloned().unwrap_or_default()))
+                .collect();
+            assert_eq!(
+                rewrites,
+                [
+                    ("差分".to_string(), serde_json::Value::Null),
+                    ("直した下書き".to_string(), serde_json::json!({ "input": "下書き" })),
+                    ("直した仕様".to_string(), serde_json::json!({ "file": "仕様" })),
+                    ("戻す下書き".to_string(), serde_json::json!({ "input": "下書き" })),
+                ],
+                "each by its kind and name, and none on an output that rewrites nothing"
+            );
+
+            let into = mk_project(tx, "別のPJ");
+            axis(tx, into, "職能", &["技術"]);
+            let imported = import(tx, into, &file).expect("import");
+            let placements = read::automation_placement_ids(tx.conn(), imported.id).expect("placements");
+            let written = read::automation_placement(tx.conn(), placements[1]).expect("read").expect("row");
+            let action = read::automation_action(tx.conn(), written.action_id).expect("read").expect("action");
+            let step = action.entry_step_id.expect("an entry step");
+            let (into_dir, out_of) = (AutomationPortDirection::In, AutomationPortDirection::Out);
+            let draft = read::automation_port_by_name(tx.conn(), AutomationPortOwner::Step, step, into_dir, "下書き")
+                .expect("read")
+                .expect("the input came in");
+            let spec = read::automation_step_files_of(tx.conn(), step)
+                .expect("files")
+                .into_iter()
+                .find(|f| f.name == "仕様")
+                .expect("the file came in");
+            let came: Vec<(String, Option<AutomationRewrite>)> =
+                read::automation_exits_of(tx.conn(), AutomationOwner::Step, step)
+                    .expect("ways out")
+                    .into_iter()
+                    .flat_map(|x| {
+                        read::automation_ports_of(tx.conn(), AutomationPortOwner::Exit, x.id, out_of).expect("outputs")
+                    })
+                    .filter(|p| p.fills.is_none())
+                    .map(|p| (p.name, p.rewrites))
+                    .collect();
+            assert_eq!(
+                came,
+                [
+                    ("差分".to_string(), None),
+                    ("直した下書き".to_string(), Some(AutomationRewrite::Input(draft.id))),
+                    ("直した仕様".to_string(), Some(AutomationRewrite::File(spec.id))),
+                    ("戻す下書き".to_string(), Some(AutomationRewrite::Input(draft.id))),
+                ],
+                "each names the file of the new step's room"
+            );
+
+            let mut older = value.clone();
+            for exit in older["actions"][0]["steps"][0]["exits"].as_array_mut().expect("ways out") {
+                for output in exit["outputs"].as_array_mut().expect("outputs") {
+                    output.as_object_mut().expect("an output").remove("rewrites");
+                }
+            }
+            let older = parse(&older.to_string()).expect("a file from before outputs rewrote a file");
+            let imported = import(tx, into, &older).expect("import the older file");
+            automation::version_add(tx, imported.id).expect("save it");
+            let back = serde_json::to_string(&export(tx.conn(), imported.id).expect("export again")).expect("json");
+            assert!(!back.contains("\"rewrites\""), "an older file comes in rewriting nothing");
         });
     }
 
@@ -764,6 +902,31 @@ mod tests {
                 counted.roles[0].headcount = headcount;
                 assert!(matches!(import(tx, project, &counted), Err(Error::Invalid(_))), "a headcount of {headcount}");
             }
+
+            for source in [
+                RewriteFile::Input("無い".into()),
+                RewriteFile::File("無い".into()),
+                RewriteFile::File("下書き".into()),
+                RewriteFile::Input("仕様".into()),
+                RewriteFile::Input("指摘".into()),
+            ] {
+                let mut unnamed = file.clone();
+                let output = unnamed.actions[0].steps[0]
+                    .exits
+                    .iter_mut()
+                    .flat_map(|x| x.outputs.iter_mut())
+                    .find(|p| p.name == "直した下書き")
+                    .expect("the output");
+                output.rewrites = Some(source.clone());
+                assert!(matches!(import(tx, project, &unnamed), Err(Error::Invalid(_))), "rewriting {source:?}");
+            }
+            let mut on_the_action = file.clone();
+            let done = on_the_action.actions[0].exits.iter_mut().find(|x| x.name == DONE_EXIT).expect("done");
+            done.outputs[1].rewrites = Some(RewriteFile::Input("前から".into()));
+            assert!(
+                matches!(import(tx, project, &on_the_action), Err(Error::Invalid(_))),
+                "an output of the action's own way out rewrites nothing"
+            );
 
             let other = AutomationFile { format: "amenbo-automation/v0".into(), ..file.clone() };
             assert!(matches!(import(tx, project, &other), Err(Error::Invalid(_))), "another format");

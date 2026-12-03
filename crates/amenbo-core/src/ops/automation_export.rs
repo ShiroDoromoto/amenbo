@@ -3,7 +3,8 @@
 //!
 //! **No id is written.** Ids are this store's; on another one they name nothing, or the wrong thing. A
 //! placement, an action and a step are named by where they stand in their list, and a way out, a port
-//! and a setting by their name, which is unique on the box that declares it.
+//! and a setting by their name, which is unique on the box that declares it. So is a file a step is
+//! handed, and the file of the clean room an output rewrites names its input or file by name and kind.
 //!
 //! **What is saved, not what is being written.** The automation is read off its newest saved version, and
 //! each action a person wrote off the saved version its placement stands on. An automation nobody has
@@ -20,8 +21,8 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 use crate::model::{
     AutomationCfgKind, AutomationEnds, AutomationExit, AutomationOwner, AutomationPort,
-    AutomationPortDirection, AutomationPortKind, AutomationPortOwner, StepScript, ACTION_BOUNDARY,
-    ERROR_EXIT,
+    AutomationPortDirection, AutomationPortKind, AutomationPortOwner, AutomationRewrite, AutomationStepFile,
+    StepScript, ACTION_BOUNDARY, ERROR_EXIT,
 };
 use crate::ops::automation::{ActionDef, Picture};
 use crate::ops::automation_builtin_split::{SPLIT_BY_VALUE, UNMATCHED};
@@ -213,6 +214,23 @@ pub struct PortFile {
     /// out where it says none, on a step not run in a clean room, and on a file an older build wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room_path: Option<String>,
+    /// The file of the clean room a clean-room step's file output rewrites in place, by its name: an
+    /// input of the step, or a file it is handed. Such an output says no `room_path` of its own. Left
+    /// out where it rewrites none, on a step not run in a clean room, and on a file an older build wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewrites: Option<RewriteFile>,
+}
+
+/// **The file of the clean room an output rewrites**, by its name. An input and a file a step is handed
+/// are named apart, and the two may share a name, so which of the two it is is written too:
+/// `{"input": "draft"}` or `{"file": "spec"}`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RewriteFile {
+    /// An input of the step, carrying a file.
+    Input(String),
+    /// A file the step is handed.
+    File(String),
 }
 
 /// A way out, with what it hands on.
@@ -423,49 +441,57 @@ pub fn export(conn: &Connection, automation_id: i64) -> Result<AutomationFile> {
 fn action_file(name: &str, note: &str, global: bool, def: &ActionDef) -> Result<ActionFile> {
     let at = |id: i64| def.steps.iter().position(|s| s.id == id);
     let (into, out_of) = (AutomationPortDirection::In, AutomationPortDirection::Out);
-    let exits_of = |owner_kind: AutomationOwner, owner_id: i64, in_room: bool| -> Vec<ExitFile> {
+    // The outputs of a step's ways out name the files they rewrite among the step's inputs and files; the
+    // action's own have none to name.
+    let exits_of = |owner_kind: AutomationOwner, owner_id: i64, in_room: bool| -> Result<Vec<ExitFile>> {
+        let (inputs, files) = match owner_kind {
+            AutomationOwner::Step => (def.ports_of(AutomationPortOwner::Step, owner_id, into), def.files_of(owner_id)),
+            AutomationOwner::Action => (Vec::new(), Vec::new()),
+        };
         def.exits_of(owner_kind, owner_id)
             .into_iter()
-            .map(|x| ExitFile {
-                outputs: ports(&def.ports_of(AutomationPortOwner::Exit, x.id, out_of), in_room),
-                name: x.name,
+            .map(|x| {
+                let outputs = def.ports_of(AutomationPortOwner::Exit, x.id, out_of);
+                Ok(ExitFile { outputs: ports(&outputs, in_room, &inputs, &files)?, name: x.name })
             })
             .collect()
     };
     let steps = def
         .steps
         .iter()
-        .map(|s| StepFile {
-            name: s.name.clone(),
-            prompt: s.prompt.clone(),
-            script: s.script.clone(),
-            interactive: s.interactive,
-            work_dir_ref: s.work_dir_ref.clone(),
-            report_to_task: s.report_to_task,
-            show_history: s.show_history,
-            show_notes: s.show_notes,
-            show_decisions: s.show_decisions,
-            show_comments: s.show_comments,
-            expected_minutes: s.expected_minutes,
-            clean_room: s.clean_room,
-            files: def
-                .files_of(s.id)
-                .into_iter()
-                .map(|f| ReadFile {
-                    name: f.name,
-                    path: f.path,
-                    room_path: f.room_path.filter(|_| s.clean_room),
-                })
-                .collect(),
-            mcp: def
-                .mcp_of(s.id)
-                .into_iter()
-                .map(|m| McpFile { name: m.name, command: m.command, args: m.args, tools: m.tools })
-                .collect(),
-            inputs: ports(&def.ports_of(AutomationPortOwner::Step, s.id, into), s.clean_room),
-            exits: exits_of(AutomationOwner::Step, s.id, s.clean_room),
+        .map(|s| -> Result<StepFile> {
+            Ok(StepFile {
+                name: s.name.clone(),
+                prompt: s.prompt.clone(),
+                script: s.script.clone(),
+                interactive: s.interactive,
+                work_dir_ref: s.work_dir_ref.clone(),
+                report_to_task: s.report_to_task,
+                show_history: s.show_history,
+                show_notes: s.show_notes,
+                show_decisions: s.show_decisions,
+                show_comments: s.show_comments,
+                expected_minutes: s.expected_minutes,
+                clean_room: s.clean_room,
+                files: def
+                    .files_of(s.id)
+                    .into_iter()
+                    .map(|f| ReadFile {
+                        name: f.name,
+                        path: f.path,
+                        room_path: f.room_path.filter(|_| s.clean_room),
+                    })
+                    .collect(),
+                mcp: def
+                    .mcp_of(s.id)
+                    .into_iter()
+                    .map(|m| McpFile { name: m.name, command: m.command, args: m.args, tools: m.tools })
+                    .collect(),
+                inputs: ports(&def.ports_of(AutomationPortOwner::Step, s.id, into), s.clean_room, &[], &[])?,
+                exits: exits_of(AutomationOwner::Step, s.id, s.clean_room)?,
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>>>()?;
     let settings = def
         .cfgs
         .iter()
@@ -510,8 +536,8 @@ fn action_file(name: &str, note: &str, global: bool, def: &ActionDef) -> Result<
         entry_step: def.entry_step_id.and_then(at),
         one_at_a_time: def.one_at_a_time,
         settings,
-        inputs: ports(&def.action_inputs(), false),
-        exits: exits_of(AutomationOwner::Action, def.action_id, false),
+        inputs: ports(&def.action_inputs(), false, &[], &[])?,
+        exits: exits_of(AutomationOwner::Action, def.action_id, false)?,
         steps,
         edges,
         wires,
@@ -523,20 +549,42 @@ fn action_file(name: &str, note: &str, global: bool, def: &ActionDef) -> Result<
 ///
 /// A port's path inside the clean room is written out only where its box is run in one (`in_room`): a
 /// step taken out of its room keeps the paths it had, but nothing reads them, and an import could not
-/// write them onto a step that is not run in a room.
-fn ports(ports: &[AutomationPort], in_room: bool) -> Vec<PortFile> {
+/// write them onto a step that is not run in a room. So is the file of the room an output rewrites,
+/// named among the step's `inputs` and `files`.
+fn ports(
+    ports: &[AutomationPort],
+    in_room: bool,
+    inputs: &[AutomationPort],
+    files: &[AutomationStepFile],
+) -> Result<Vec<PortFile>> {
     ports
         .iter()
         .filter(|p| p.fills.is_none())
-        .map(|p| PortFile {
-            name: p.name.clone(),
-            kind: p.kind,
-            required: p.required,
-            place_at: p.place_at.clone(),
-            ext: p.ext.clone(),
-            room_path: p.room_path.clone().filter(|_| in_room),
+        .map(|p| {
+            Ok(PortFile {
+                name: p.name.clone(),
+                kind: p.kind,
+                required: p.required,
+                place_at: p.place_at.clone(),
+                ext: p.ext.clone(),
+                room_path: p.room_path.clone().filter(|_| in_room),
+                rewrites: p.rewrites.filter(|_| in_room).map(|r| rewrite_name(r, inputs, files)).transpose()?,
+            })
         })
         .collect()
+}
+
+/// The name of the file of the room under this id, among a step's `inputs` and `files` — one the saved
+/// rows hold, so a miss is a broken version, as for [`exit_name`].
+fn rewrite_name(source: AutomationRewrite, inputs: &[AutomationPort], files: &[AutomationStepFile]) -> Result<RewriteFile> {
+    match source {
+        AutomationRewrite::Input(id) => port_name(inputs, id).map(RewriteFile::Input),
+        AutomationRewrite::File(id) => files
+            .iter()
+            .find(|f| f.id == id)
+            .map(|f| RewriteFile::File(f.name.clone()))
+            .ok_or_else(|| Error::not_found(format!("file '{id}' not found in the saved version"))),
+    }
 }
 
 /// The name of the way out under this id — one the saved rows hold, so a miss is a broken version.

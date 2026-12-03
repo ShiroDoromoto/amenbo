@@ -46,7 +46,7 @@ BIN="$APP/Contents/MacOS/$BIN_NAME"
 if [ "${2:-}" = "--commit" ]; then
   SHA="${3:?usage: verify-gui-front.sh <app-bundle.app> --commit <sha>}"
   # The whole hash, never a prefix: a short one can turn up in any binary by chance.
-  printf '%s' "$SHA" | grep -Eqx '[0-9a-f]{40}' || { echo "✗ --commit takes a full 40-character hash — got '$SHA'"; exit 1; }
+  grep -Eqx '[0-9a-f]{40}' <<<"$SHA" || { echo "✗ --commit takes a full 40-character hash — got '$SHA'"; exit 1; }
   if ! grep -aqF "$SHA" "$BIN"; then
     echo "✗ the bundle was not built from $SHA:"
     echo "  → $APP"

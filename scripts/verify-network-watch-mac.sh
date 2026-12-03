@@ -72,7 +72,7 @@ echo "== mount it back with mount_smbfs (no sudo — a user mount)"
 mounted=0
 for _ in $(seq 30); do
   if mount_smbfs "//$SMB_USER:$SMB_PASS@127.0.0.1/amenbo" "$MNT" 2>/dev/null; then mounted=1; break; fi
-  docker ps -q -f "name=$CONTAINER" | grep -q . || { docker logs "$CONTAINER"; echo "✗ samba died"; exit 1; }
+  grep -q . < <(docker ps -q -f "name=$CONTAINER") || { docker logs "$CONTAINER"; echo "✗ samba died"; exit 1; }
   sleep 3
 done
 [ "$mounted" = 1 ] || { docker logs "$CONTAINER" | tail -5; echo "✗ could not mount the SMB share"; exit 1; }

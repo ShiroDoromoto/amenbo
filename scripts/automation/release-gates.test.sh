@@ -111,7 +111,7 @@ expect() {
 }
 
 called() { grep -qF -- "$1" "$STUB/calls"; }
-reported() { jq -r .report "$STUB/output.json" | grep -qF -- "$1"; }
+reported() { grep -qF -- "$1" < <(jq -r .report "$STUB/output.json"); }
 tag_object() { git -C "$STUB/origin.git" rev-parse "refs/tags/v1.2.3"; }
 
 # A full-CI run object for runs.json.

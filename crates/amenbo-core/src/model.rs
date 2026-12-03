@@ -3710,10 +3710,13 @@ pub struct PlacedFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     /// The attachment on this execution that keeps what a file to read held
-    /// ([`AttachmentTarget::AutomationRunStep`]). `None` for an input, and for a file put down empty.
+    /// ([`AttachmentTarget::AutomationRunStep`]). `None` for an input, and for a file an older build put
+    /// down empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachment_id: Option<i64>,
-    /// Whether it was put down empty, because a file to read marked optional was not there.
+    /// Whether it was put down empty, because a file to read marked optional was not there. Only a record
+    /// an older build wrote says so: a file to read that is not there now ends the step instead
+    /// (`AMB-D-1246`), and this build writes `false`, which is left out of the JSON.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub emptied: bool,
 }

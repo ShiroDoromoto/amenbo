@@ -3373,8 +3373,8 @@ mod tests {
     // ───────────────────────── a clean room ─────────────────────────
 
     /// **The picture with its second spot run in a clean room** (`AMB-D-1226`), handed the note on a
-    /// wire and two files to read — one it requires and one it may go without — and the run brought up
-    /// to that spot.
+    /// wire and two files to read — one of them still marked optional, which no longer lets it go without
+    /// it (`AMB-D-1246`) — and the run brought up to that spot.
     fn a_clean_room_step(tx: &WriteTx<'_>) -> (Picture, AutomationRun) {
         a_clean_room_step_with(tx, |_, _| {})
     }
@@ -3399,7 +3399,7 @@ mod tests {
         automation::placement_step_set(tx, p.second.id, step.id, "claude-code", None).expect("its agent");
         more(tx, &p);
         let spec = automation::step_file_add(tx, step.id, "仕様", "docs/spec.md", false).expect("a file to read");
-        let memo = automation::step_file_add(tx, step.id, "メモ", "memo.md", true).expect("one it may go without");
+        let memo = automation::step_file_add(tx, step.id, "メモ", "memo.md", true).expect("one marked optional");
         // Whoever builds a clean-room step decides where each of its files goes inside the room
         // (`AMB-D-1240`), folders and all.
         let note = read::automation_port_by_name(
@@ -3589,12 +3589,13 @@ mod tests {
         });
     }
 
-    /// The working folder with `docs/spec.md` in it, and a blob store.
-    fn a_room_on_disk(tag: &str, spec: bool) -> (std::path::PathBuf, crate::blob::BlobStore) {
+    /// The working folder with `docs/spec.md` and `memo.md` in it where `files`, and a blob store.
+    fn a_room_on_disk(tag: &str, files: bool) -> (std::path::PathBuf, crate::blob::BlobStore) {
         let dir = amenbo_scratch::scratch(&format!("clean-room-{tag}"));
         std::fs::create_dir_all(dir.join("work").join("docs")).expect("work");
-        if spec {
+        if files {
             std::fs::write(dir.join("work").join("docs").join("spec.md"), "仕様です").expect("spec");
+            std::fs::write(dir.join("work").join("memo.md"), "メモです").expect("memo");
         }
         let blobs = crate::blob::BlobStore::at(dir.join("blobs"));
         (dir, blobs)
@@ -3622,8 +3623,8 @@ mod tests {
 
     /// **A clean-room step is handed its input and its files to read at the paths it decided, and what
     /// was put down is kept on its execution**: the name each was declared under and the path it was put
-    /// down at, the input's port, the file to read's path and what it held, and that the one it may go
-    /// without was put down empty.
+    /// down at, the input's port, and each file to read's path and what it held — none of them put down
+    /// empty.
     #[test]
     fn a_clean_room_step_keeps_what_was_put_down_in_its_room() {
         with_tx(|tx| {
@@ -3662,18 +3663,19 @@ mod tests {
             assert_eq!((spec.target_type, spec.target_id), (AttachmentTarget::AutomationRunStep, after.id));
             assert_eq!(spec.filename.as_deref(), Some("spec.md"));
             assert_eq!(blobs.read(&spec.blob_hash.expect("a blob")).expect("bytes"), "仕様です".as_bytes());
-            assert_eq!(
-                (kept[2].path.as_deref(), kept[2].attachment_id, kept[2].emptied),
-                (Some("memo.md"), None, true),
-                "the one it may go without was put down empty"
-            );
+            assert_eq!((kept[2].path.as_deref(), kept[2].emptied), (Some("memo.md"), false));
+            let memo = read::attachment(tx.conn(), kept[2].attachment_id.expect("what it held is kept"))
+                .expect("read")
+                .expect("the attachment");
+            assert_eq!(blobs.read(&memo.blob_hash.expect("a blob")).expect("bytes"), "メモです".as_bytes());
             crate::tmpdir::clear_room(std::path::Path::new(&after.room));
             std::fs::remove_dir_all(&dir).ok();
         });
     }
 
     /// **A file the step reads that is not there sends the step out by the error way out**, no agent
-    /// started on it, and the report names the file and where it was looked for.
+    /// started on it, and the report names each file and where it was looked for — the one marked
+    /// optional as much as the other.
     #[test]
     fn a_clean_room_step_without_a_file_it_reads_leaves_by_the_error_way_out() {
         with_tx(|tx| {
@@ -3687,7 +3689,7 @@ mod tests {
             let ended = read::automation_run_step(tx.conn(), opening.run_step.id).expect("read").expect("row");
             assert_eq!(ended.exit_id, crate::ops::test_support::way_out(tx, ended.id, ERROR_EXIT));
             assert!(ended.report.contains("\"仕様\" (docs/spec.md"), "{}", ended.report);
-            assert!(!ended.report.contains("メモ"), "the one it may go without is not missed: {}", ended.report);
+            assert!(ended.report.contains("\"メモ\" (memo.md"), "the one marked optional is missed too: {}", ended.report);
             assert_eq!(failure_said(tx, &ended), said("起動できない", &ended.report));
             assert!(ended.placed_files().is_empty(), "nothing was put down");
             let room = std::path::PathBuf::from(&ended.room);

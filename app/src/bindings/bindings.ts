@@ -1173,7 +1173,19 @@ fills?: "kind" | "reason" | "time",
  * carrying a value or a file, or a file output a person declared, of a clean room step. Absent
  * where it is not written.
  */
-roomPath?: string, };
+roomPath?: string, 
+/**
+ * The file of the clean room this file output rewrites in place (`AMB-D-1245`): an input of the
+ * step carrying a file, or a file the step is handed, by its name. Such an output has no
+ * `room_path` of its own: it is the one of the file it names. Absent where it rewrites nothing.
+ */
+rewrites?: AutomationRewriteDto, };
+
+/**
+ * **Which file of the clean room a file output rewrites**: an input of the step (`input`) or a file
+ * the step is handed (`file`), by its name. The two are told apart because they may share a name.
+ */
+export type AutomationRewriteDto = { kind: "input" | "file", name: string, };
 
 /**
  * **One role of an automation**: who works the placements its round reaches, and the agent their

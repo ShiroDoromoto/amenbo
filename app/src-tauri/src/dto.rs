@@ -4485,6 +4485,23 @@ pub struct AutomationPortDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub(crate) room_path: Option<String>,
+    /// The file of the clean room this file output rewrites in place (`AMB-D-1245`): an input of the
+    /// step carrying a file, or a file the step is handed, by its name. Such an output has no
+    /// `room_path` of its own: it is the one of the file it names. Absent where it rewrites nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub(crate) rewrites: Option<AutomationRewriteDto>,
+}
+
+/// **Which file of the clean room a file output rewrites**: an input of the step (`input`) or a file
+/// the step is handed (`file`), by its name. The two are told apart because they may share a name.
+#[derive(Serialize, TS)]
+#[ts(export, export_to = "../../src/bindings/bindings.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationRewriteDto {
+    #[ts(type = "\"input\" | \"file\"")]
+    pub(crate) kind: &'static str,
+    pub(crate) name: String,
 }
 
 /// **A setting, and the answer written for it while building.** An action declares and the placement

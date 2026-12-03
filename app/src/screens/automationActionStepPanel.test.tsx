@@ -25,7 +25,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AutomationActionDetailDto, AutomationStepDto } from "../bindings/bindings";
+import type { AutomationActionDetailDto, AutomationPortDto, AutomationStepDto } from "../bindings/bindings";
 
 const hoisted = vi.hoisted(() => ({
   editStep: vi.fn(),
@@ -638,6 +638,76 @@ describe("how the step is carried out", () => {
         expect(box(tf("auto.step.roomPathOf", { name: "verdict" }))).toBeNull();
         await render({ action: withReport({ cleanRoom: false }), stepId: 11, onRemoved: () => undefined });
         expect(box(tf("auto.step.roomPathOf", { name: "report" }))).toBeNull();
+      });
+
+      describe("the file it rewrites", () => {
+        const sources: Partial<AutomationStepDto> = {
+          inputs: [
+            { name: "spec", kind: "file", required: true, roomPath: "in/spec.md" },
+            { name: "score", kind: "value", required: true, roomPath: "in/score.txt" },
+          ],
+          files: [{ id: 7, name: "spec", path: "docs/spec.md", roomPath: "ref/spec.md" }],
+        };
+        const rewritesOf = (name: string) =>
+          container.querySelector<HTMLSelectElement>(`select[aria-label="${tf("auto.step.rewritesOf", { name })}"]`);
+        const rewriting = (rewrites: AutomationPortDto["rewrites"], over: Partial<AutomationStepDto> = {}) =>
+          withReport({
+            ...sources,
+            exits: [
+              { id: 10, name: "完了", outputs: [{ ...report, rewrites }] },
+              { id: 19, name: "*", outputs: [{ name: "trace", kind: "file", required: false }] },
+            ],
+            ...over,
+          });
+
+        it("offers the step's file inputs and the files it reads, and no value", async () => {
+          await render({ action: withReport(sources), stepId: 11, onRemoved: () => undefined });
+          const options = [...rewritesOf("report")!.options].map((one) => [one.value, one.textContent]);
+          expect(options).toEqual([
+            ["", t("auto.step.rewritesNone")],
+            ["input:spec", "spec"],
+            ["file:spec", "spec"],
+          ]);
+        });
+
+        it("writes the file picked, an input and a file the step reads told apart", async () => {
+          await render({ action: withReport(sources), stepId: 11, onRemoved: () => undefined });
+          await pick(rewritesOf("report")!, "input:spec");
+          expect(hoisted.editOutput).toHaveBeenCalledWith(10, "report", { rewrites: { kind: "input", name: "spec" } });
+          await pick(rewritesOf("report")!, "file:spec");
+          expect(hoisted.editOutput).toHaveBeenCalledWith(10, "report", { rewrites: { kind: "file", name: "spec" } });
+        });
+
+        it("shows the path of the file it rewrites in place of its own box", async () => {
+          await render({ action: rewriting({ kind: "file", name: "spec" }), stepId: 11, onRemoved: () => undefined });
+          expect(rewritesOf("report")!.value).toBe("file:spec");
+          expect(box(tf("auto.step.roomPathOf", { name: "report" }))).toBeNull();
+          expect(container.textContent).toContain("ref/spec.md");
+          await render({ action: rewriting({ kind: "input", name: "spec" }), stepId: 11, onRemoved: () => undefined });
+          expect(container.textContent).toContain("in/spec.md");
+        });
+
+        it("says so where the file it rewrites has no path yet", async () => {
+          await render({
+            action: rewriting({ kind: "input", name: "spec" }, { inputs: [{ name: "spec", kind: "file", required: true }] }),
+            stepId: 11,
+            onRemoved: () => undefined,
+          });
+          expect(container.textContent).toContain(t("auto.step.rewritesPathNone"));
+        });
+
+        it("takes it away when nothing is picked", async () => {
+          await render({ action: rewriting({ kind: "input", name: "spec" }), stepId: 11, onRemoved: () => undefined });
+          await pick(rewritesOf("report")!, "");
+          expect(hoisted.editOutput).toHaveBeenCalledWith(10, "report", { rewrites: null });
+        });
+
+        it("is not offered on the error way out, nor on a step that is no clean room", async () => {
+          await render({ action: withReport(sources), stepId: 11, onRemoved: () => undefined });
+          expect(rewritesOf("trace")).toBeNull();
+          await render({ action: withReport({ ...sources, cleanRoom: false }), stepId: 11, onRemoved: () => undefined });
+          expect(rewritesOf("report")).toBeNull();
+        });
       });
     });
 

@@ -46,6 +46,7 @@ import type {
   AutomationLaunchStateDto,
   AutomationLiveLaunchDto,
   AutomationPortDto,
+  AutomationRewriteDto,
   AutomationRoleDto,
   AutomationRunCardDto,
   AutomationRunHistoryDto,
@@ -1272,15 +1273,23 @@ export async function addAutomationOutput(
 }
 
 /**
- * **Change where a clean room step's file output is copied to, the extension it is named with, and
- * where it is written inside the room.** `null` takes one away; one left out stays as it is.
+ * **Change where a clean room step's file output is copied to, the extension it is named with, where
+ * it is written inside the room, and the file of the room it rewrites in place** (`AMB-D-1245`).
+ * `null` takes one away; one left out stays as it is. An output that rewrites a file says no room path
+ * of its own, so naming one takes the room path away in the same call.
  */
 export async function editAutomationOutput(
   exitId: number,
   name: string,
-  patch: { placeAt?: string | null; ext?: string | null; roomPath?: string | null },
+  patch: {
+    placeAt?: string | null;
+    ext?: string | null;
+    roomPath?: string | null;
+    rewrites?: AutomationRewriteDto | null;
+  },
 ): Promise<void> {
   if (!inTauri()) return;
+  const rewrites = patch.rewrites ?? undefined;
   return ack("automation_output_edit", {
     exitId,
     name,
@@ -1289,7 +1298,10 @@ export async function editAutomationOutput(
     ext: patch.ext ?? null,
     clearExt: patch.ext === null ? true : null,
     roomPath: patch.roomPath ?? null,
-    clearRoomPath: patch.roomPath === null ? true : null,
+    clearRoomPath: patch.roomPath === null || rewrites !== undefined ? true : null,
+    rewrites: rewrites?.kind === "input" ? rewrites.name : null,
+    rewritesFile: rewrites?.kind === "file" ? rewrites.name : null,
+    clearRewrites: patch.rewrites === null ? true : null,
   });
 }
 

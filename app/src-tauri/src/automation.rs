@@ -45,8 +45,8 @@
 use amenbo_core::model::{
     ActorKind, AutomationCfg, AutomationCfgKind, AutomationCfgOwner, AutomationEdge,
     AutomationOwner, AutomationPictureOwner, AutomationPort, AutomationPortDirection,
-    AutomationPortKind, AutomationPortOwner, AutomationRole, AutomationRunStatus,
-    AutomationStepMcp, AutomationWire, RoleStart,
+    AutomationPortKind, AutomationPortOwner, AutomationRewrite, AutomationRole, AutomationRunStatus,
+    AutomationStepFile, AutomationStepMcp, AutomationWire, RoleStart,
 };
 use amenbo_core::ops::automation::{
     ActionShelf, EdgeTarget, NewAutomation, NewRole, NewScript, NewStep, RoleChange,
@@ -72,7 +72,7 @@ use crate::dto::{
     AutomationLaunchAttentionDto, AutomationLaunchCheckDto, AutomationLaunchIncidentDto, AutomationLaunchRoleStateDto,
     AutomationLaunchStateDto, AutomationLiveLaunchDto,
     AutomationPlacedOnDto, AutomationPlacementDto,
-    AutomationPlacementStepDto, AutomationPortDto, AutomationRoleDto, AutomationRolePassDto, AutomationRunCardDto,
+    AutomationPlacementStepDto, AutomationPortDto, AutomationRewriteDto, AutomationRoleDto, AutomationRolePassDto, AutomationRunCardDto,
     AutomationRunEndingsDto,
     AutomationRunHistoryDto, AutomationRunIncidentDto, AutomationRunPassDto, AutomationRunStartedDto,
     AutomationRunTaskDto,
@@ -531,6 +531,7 @@ fn builtin_port_dto(port: &automation_builtin::BuiltinPort) -> AutomationPortDto
         ext: None,
         fills: None,
         room_path: None,
+        rewrites: None,
     }
 }
 
@@ -1823,6 +1824,11 @@ pub fn automation_output_add(
 /// with `..`, an extension without its dot, and a room path that is empty or runs into another of the
 /// step's.
 ///
+/// `rewrites` names the input of the step carrying a file, and `rewrites_file` the file the step is
+/// handed, that the output rewrites in place (`AMB-D-1245`); the input wins where both are given. An
+/// output that rewrites one says no room path of its own, so whoever names one clears the room path in
+/// the same call. Whether the output may rewrite it is core's to say.
+///
 /// Each is written, or taken away by its `clear_*`, for [`automation_step_edit`]'s reason; what
 /// neither names is left as it is.
 #[tauri::command]
@@ -1836,11 +1842,19 @@ pub fn automation_output_edit(
     clear_ext: Option<bool>,
     room_path: Option<String>,
     clear_room_path: Option<bool>,
+    rewrites: Option<String>,
+    rewrites_file: Option<String>,
+    clear_rewrites: Option<bool>,
 ) -> Result<WriteAck, CmdError> {
     let place_at = written_or_cleared(place_at.as_deref(), clear_place_at);
     let ext = written_or_cleared(ext.as_deref(), clear_ext);
     let room_path = written_or_cleared(room_path.as_deref(), clear_room_path);
     with_store_mut(|store| {
+        let rewrites = match (clear_rewrites, rewrites.as_deref(), rewrites_file.as_deref()) {
+            (Some(true), _, _) => Some(None),
+            (_, None, None) => None,
+            (_, input, file) => Some(Some(rewrite_named(store, exit_id, input, file)?)),
+        };
         let found = read::automation_port_by_name(
             store.read_model().conn(),
             AutomationPortOwner::Exit,
@@ -1851,10 +1865,47 @@ pub fn automation_output_edit(
         let id = found.map(|one| one.id).ok_or_else(|| {
             amenbo_core::Error::not_found(format!("way out {exit_id} hands on no output '{name}'"))
         })?;
-        store.automation_port_update(id, None, None, None, place_at, ext, room_path, None)?;
+        store.automation_port_update(id, None, None, None, place_at, ext, room_path, rewrites)?;
         Ok(())
     })?;
     Ok(WriteAck::new(&["automations", "automationActions"]))
+}
+
+/// **The file of the clean room an output of way out `exit_id` rewrites**, from the name of an input of
+/// the step (`input`) or of a file the step is handed (`file`) — the input where both are given.
+fn rewrite_named(
+    store: &amenbo_core::Store,
+    exit_id: i64,
+    input: Option<&str>,
+    file: Option<&str>,
+) -> Result<AutomationRewrite, CmdError> {
+    let conn = store.read_model().conn();
+    let exit = read::automation_exit(conn, exit_id)?
+        .ok_or_else(|| amenbo_core::Error::not_found(format!("way out {exit_id} not found")))?;
+    if exit.owner_kind != AutomationOwner::Step {
+        return Err(amenbo_core::Error::invalid(
+            "only a file output of a step's way out rewrites a file inside the clean room.",
+        )
+        .into());
+    }
+    let step = exit.owner_id;
+    if let Some(name) = input {
+        let port = read::automation_port_by_name(
+            conn,
+            AutomationPortOwner::Step,
+            step,
+            AutomationPortDirection::In,
+            name,
+        )?
+        .ok_or_else(|| amenbo_core::Error::not_found(format!("step {step} has no input named '{name}'")))?;
+        return Ok(AutomationRewrite::Input(port.id));
+    }
+    let name = file.unwrap_or_default();
+    let found = read::automation_step_files_of(conn, step)?
+        .into_iter()
+        .find(|f| f.name == name)
+        .ok_or_else(|| amenbo_core::Error::not_found(format!("step {step} has no file to read named '{name}'")))?;
+    Ok(AutomationRewrite::File(found.id))
 }
 
 /// A value written, or taken away by its clear — the clear beats a value beside it.
@@ -4348,7 +4399,7 @@ fn step_dto(view: automation_view::StepView) -> AutomationStepDto {
         show_decisions: step.show_decisions,
         show_comments: step.show_comments,
         clean_room: step.clean_room,
-        exits: view.exits.into_iter().map(exit_dto).collect(),
+        exits: view.exits.into_iter().map(|e| step_exit_dto(e, &view.inputs, &view.files)).collect(),
         inputs: view.inputs.into_iter().map(port_dto).collect(),
         files: view
             .files
@@ -4520,6 +4571,41 @@ fn exit_dto(view: automation_view::ExitView) -> AutomationExitDto {
     }
 }
 
+/// A way out of a step, its outputs telling which file of the clean room each rewrites by the name of
+/// the step's input or of the file the step is handed.
+fn step_exit_dto(
+    view: automation_view::ExitView,
+    inputs: &[AutomationPort],
+    files: &[AutomationStepFile],
+) -> AutomationExitDto {
+    AutomationExitDto {
+        id: view.exit.id,
+        name: view.exit.name,
+        outputs: view
+            .outputs
+            .into_iter()
+            .map(|port| {
+                let rewrites = port.rewrites.and_then(|r| rewrite_dto(r, inputs, files));
+                AutomationPortDto { rewrites, ..port_dto(port) }
+            })
+            .collect(),
+    }
+}
+
+/// The name of the input or of the file a [`AutomationRewrite`] names, `None` where the step has
+/// neither by its id.
+fn rewrite_dto(
+    rewrite: AutomationRewrite,
+    inputs: &[AutomationPort],
+    files: &[AutomationStepFile],
+) -> Option<AutomationRewriteDto> {
+    let name = match rewrite {
+        AutomationRewrite::Input(id) => inputs.iter().find(|p| p.id == id).map(|p| p.name.clone()),
+        AutomationRewrite::File(id) => files.iter().find(|f| f.id == id).map(|f| f.name.clone()),
+    }?;
+    Some(AutomationRewriteDto { kind: rewrite.kind_str(), name })
+}
+
 fn port_dto(port: AutomationPort) -> AutomationPortDto {
     AutomationPortDto {
         name: port.name,
@@ -4529,6 +4615,7 @@ fn port_dto(port: AutomationPort) -> AutomationPortDto {
         ext: port.ext,
         fills: port.fills.map(|fill| fill.as_str()),
         room_path: port.room_path,
+        rewrites: None,
     }
 }
 
@@ -5836,21 +5923,21 @@ mod tests {
             (port.place_at, port.ext)
         };
 
-        automation_output_edit(exit_id, "report".into(), Some("docs/review.md".into()), None, Some(".json".into()), None, None, None)
+        automation_output_edit(exit_id, "report".into(), Some("docs/review.md".into()), None, Some(".json".into()), None, None, None, None, None, None)
             .unwrap();
         assert_eq!(output("report"), (Some("docs/review.md".into()), Some(".json".into())));
-        automation_output_edit(exit_id, "report".into(), None, Some(true), None, None, None, None).unwrap();
+        automation_output_edit(exit_id, "report".into(), None, Some(true), None, None, None, None, None, None, None).unwrap();
         assert_eq!(output("report"), (None, Some(".json".into())), "a clear takes one away and leaves the other");
         assert!(
-            automation_output_edit(exit_id, "report".into(), Some("/etc/review.md".into()), None, None, None, None, None).is_err(),
+            automation_output_edit(exit_id, "report".into(), Some("/etc/review.md".into()), None, None, None, None, None, None, None, None).is_err(),
             "an absolute path is refused"
         );
         assert!(
-            automation_output_edit(exit_id, "verdict".into(), Some("verdict.md".into()), None, None, None, None, None).is_err(),
+            automation_output_edit(exit_id, "verdict".into(), Some("verdict.md".into()), None, None, None, None, None, None, None, None).is_err(),
             "a value output is copied nowhere"
         );
         assert!(
-            automation_output_edit(exit_id, "missing".into(), None, None, Some(".md".into()), None, None, None).is_err(),
+            automation_output_edit(exit_id, "missing".into(), None, None, Some(".md".into()), None, None, None, None, None, None).is_err(),
             "an output not declared is not found"
         );
 
@@ -5858,16 +5945,16 @@ mod tests {
             let exit = step().exits.into_iter().find(|e| e.id == exit_id).expect("the way out");
             exit.outputs.into_iter().find(|p| p.name == name).expect("the output").room_path
         };
-        automation_output_edit(exit_id, "report".into(), None, None, None, None, Some("out/report.md".into()), None)
+        automation_output_edit(exit_id, "report".into(), None, None, None, None, Some("out/report.md".into()), None, None, None, None)
             .unwrap();
         assert_eq!(room("report"), Some("out/report.md".into()), "the room path reaches the screen");
         assert!(
-            automation_output_edit(exit_id, "report".into(), None, None, None, None, Some("../report.md".into()), None)
+            automation_output_edit(exit_id, "report".into(), None, None, None, None, Some("../report.md".into()), None, None, None, None)
                 .is_err(),
             "a room path that climbs out is refused"
         );
         assert!(
-            automation_output_edit(exit_id, "verdict".into(), None, None, None, None, Some("verdict.md".into()), None)
+            automation_output_edit(exit_id, "verdict".into(), None, None, None, None, Some("verdict.md".into()), None, None, None, None)
                 .is_err(),
             "a value output has no file in the room"
         );
@@ -5905,6 +5992,36 @@ mod tests {
         );
         automation_step_file_edit(file().id, None, None, None, Some(true)).unwrap();
         assert_eq!(file().room_path, None);
+
+        let rewrites = |name: &str| {
+            let exit = step().exits.into_iter().find(|e| e.id == exit_id).expect("the way out");
+            let port = exit.outputs.into_iter().find(|p| p.name == name).expect("the output");
+            port.rewrites.map(|r| (r.kind, r.name))
+        };
+        assert!(
+            automation_output_edit(exit_id, "report".into(), None, None, None, None, None, None, Some("brief".into()), None, None)
+                .is_err(),
+            "an output that rewrites a file says no room path of its own"
+        );
+        automation_output_edit(exit_id, "report".into(), None, None, None, None, None, Some(true), Some("brief".into()), None, None)
+            .unwrap();
+        assert_eq!(rewrites("report"), Some(("input", "brief".into())), "the input it rewrites reaches the screen by name");
+        assert_eq!(room("report"), None);
+        automation_output_edit(exit_id, "report".into(), None, None, None, None, None, None, None, Some("guide".into()), None)
+            .unwrap();
+        assert_eq!(rewrites("report"), Some(("file", "guide".into())), "a file the step is handed is named apart");
+        assert!(
+            automation_output_edit(exit_id, "report".into(), None, None, None, None, None, None, Some("nothing".into()), None, None)
+                .is_err(),
+            "an input the step does not have is not found"
+        );
+        assert!(
+            automation_output_edit(exit_id, "report".into(), None, None, None, None, None, None, None, Some("nothing".into()), None)
+                .is_err(),
+            "a file the step is not handed is not found"
+        );
+        automation_output_edit(exit_id, "report".into(), None, None, None, None, None, None, None, None, Some(true)).unwrap();
+        assert_eq!(rewrites("report"), None, "a clear takes it away");
 
         let servers = || step().mcp;
         automation_step_mcp_add(step_id, "search".into(), "/usr/bin/search".into(), vec!["--stdio".into()], vec![])

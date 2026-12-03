@@ -1060,19 +1060,19 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
             store.automation_port_delete(id).map_err(CliError::from)?;
             write_draft(flags, "automation.port-rm", "automation_port", json!({ "id": id, "deleted": true }), None, format!("✓ Deleted port: {id}"), draft);
         }
-        AutomationCmd::StepFileAdd { step, name, path, optional, room_path } => {
+        AutomationCmd::StepFileAdd { step, name, path, room_path } => {
             let f = store
-                .automation_step_file_add(step, &name, &path, optional, room_path.as_deref())
+                .automation_step_file_add(step, &name, &path, false, room_path.as_deref())
                 .map_err(CliError::from)?;
             write_draft(flags, "automation.step-file-add", "automation_step_file", serde_json::to_value(&f).unwrap(), None, format!("✓ Added file to read: {} ({})", f.name, f.id), Draft::of_step(store, f.step_id));
         }
-        AutomationCmd::StepFileUpdate { id, name, path, optional, room_path, clear_room_path } => {
+        AutomationCmd::StepFileUpdate { id, name, path, room_path, clear_room_path } => {
             let room_path = match clear_room_path {
                 true => Some(None),
                 false => room_path.as_deref().map(Some),
             };
             let f = store
-                .automation_step_file_update(id, name.as_deref(), path.as_deref(), optional, room_path)
+                .automation_step_file_update(id, name.as_deref(), path.as_deref(), None, room_path)
                 .map_err(CliError::from)?;
             write_draft(flags, "automation.step-file-update", "automation_step_file", serde_json::to_value(&f).unwrap(), None, format!("✓ Updated file to read: {} ({})", f.name, f.id), Draft::of_step(store, f.step_id));
         }
@@ -2508,13 +2508,11 @@ fn one_port(port: &amenbo_core::model::AutomationPort) -> String {
     format!("{}  {}  {required}{place_at}{ext}{room}{fills}  [{}]", port.name, port.kind.as_str(), port.id)
 }
 
-/// A file a step is handed to read on one line: what the prompt reads it by, where it is, whether the
-/// step goes on without it, where it goes inside the clean room, and the id `step-file-update` and
-/// `step-file-rm` take.
+/// A file a step is handed to read on one line: what the prompt reads it by, where it is, where it goes
+/// inside the clean room, and the id `step-file-update` and `step-file-rm` take.
 fn one_step_file(file: &amenbo_core::model::AutomationStepFile) -> String {
-    let required = if file.optional { "optional" } else { "required" };
     let room = file.room_path.as_deref().map(|r| format!("  in the room: {r}")).unwrap_or_default();
-    format!("{}  {}  {required}{room}  [{}]", file.name, file.path, file.id)
+    format!("{}  {}{room}  [{}]", file.name, file.path, file.id)
 }
 
 /// An MCP server a clean room step is handed on one line: what its tools are named under, the program
@@ -2805,18 +2803,14 @@ fn one_run_value(def: Option<&AutomationRunDef>, v: &AutomationRunValue) -> Stri
 
 /// **One file a clean-room step was handed in its room**: the name it was declared under, the path it
 /// was put down at, and where it came from — an input, or a file to read with the path it was read from
-/// and the attachment that keeps what it held, or that it was put down empty.
+/// and the attachment that keeps what it held.
 fn one_placed(p: &amenbo_core::model::PlacedFile) -> String {
     let from = match (&p.path, p.port_id) {
         (Some(path), _) => format!("  from {path}"),
         (None, Some(_)) => "  from the input".to_string(),
         (None, None) => String::new(),
     };
-    let kept = match (p.attachment_id, p.emptied) {
-        (_, true) => "  (put down empty: it was not there)".to_string(),
-        (Some(id), false) => format!("  AMB-ATT-{id}"),
-        (None, false) => String::new(),
-    };
+    let kept = p.attachment_id.map(|id| format!("  AMB-ATT-{id}")).unwrap_or_default();
     format!("placed {} as {}{from}{kept}", p.name, p.placed_as)
 }
 
@@ -2837,7 +2831,7 @@ mod tests {
 
     /// A file put down in a clean room reads as the name it was declared under and the path it was put
     /// down at, then where it came from: the input, or the path it was read from with the attachment
-    /// keeping it — or that it was put down empty.
+    /// keeping it.
     #[test]
     fn a_placed_file_says_both_names_and_where_it_came_from() {
         use amenbo_core::model::PlacedFile;
@@ -2861,8 +2855,6 @@ mod tests {
             emptied: false,
         };
         assert_eq!(one_placed(&read), "placed spec as src/spec.md  from docs/spec.md  AMB-ATT-12");
-        let empty = PlacedFile { attachment_id: None, emptied: true, ..read };
-        assert_eq!(one_placed(&empty), "placed spec as src/spec.md  from docs/spec.md  (put down empty: it was not there)");
     }
 
     #[test]

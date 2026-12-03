@@ -2853,7 +2853,7 @@ fn a_clean_room_steps_files_say_where_they_go_inside_the_room() {
 
     let (shown, _) = cli.run(&["automation", "action-show", &action]);
     assert!(shown.contains(&format!("score  file  optional  in the room: src/score.abc  [{input}]")), "{shown}");
-    assert!(shown.contains(&format!("spec  docs/spec.md  required  in the room: spec.md  [{file}]")), "{shown}");
+    assert!(shown.contains(&format!("spec  docs/spec.md  in the room: spec.md  [{file}]")), "{shown}");
 
     let refused: [&[&str]; 7] = [
         &["port-update", output.as_str(), "--room-path", ""],
@@ -2979,33 +2979,32 @@ fn a_step_is_handed_files_to_read() {
     let spec = id_of(&added, "automation_step_file");
     let notes = id_of(
         &cli.json(&[
-            "automation", "step-file-add", "--step", &step, "--name", "notes", "--path", "notes.md", "--optional",
-            "--json",
+            "automation", "step-file-add", "--step", &step, "--name", "notes", "--path", "notes.md", "--json",
         ]),
         "automation_step_file",
     );
 
     let (shown, _) = cli.run(&["automation", "action-show", &action]);
-    assert!(shown.contains(&format!("reads  spec  docs/spec.md  required  [{spec}]")), "{shown}");
-    assert!(shown.contains(&format!("reads  notes  notes.md  optional  [{notes}]")), "{shown}");
+    assert!(shown.contains(&format!("reads  spec  docs/spec.md  [{spec}]")), "{shown}");
+    assert!(shown.contains(&format!("reads  notes  notes.md  [{notes}]")), "{shown}");
     let view = cli.json(&["automation", "action-show", &action, "--json"]);
     let names: Vec<&str> =
         view["steps"][0]["files"].as_array().unwrap().iter().filter_map(|f| f["name"].as_str()).collect();
     assert_eq!(names, ["spec", "notes"], "{view}");
 
     let updated = cli.json(&[
-        "automation", "step-file-update", &spec, "--name", "plan", "--path", "docs/plan.md", "--optional", "true",
-        "--json",
+        "automation", "step-file-update", &spec, "--name", "plan", "--path", "docs/plan.md", "--json",
     ]);
     assert_eq!(updated["automation_step_file"]["name"].as_str(), Some("plan"), "{updated}");
     assert_eq!(updated["automation_step_file"]["path"].as_str(), Some("docs/plan.md"), "{updated}");
-    assert_eq!(updated["automation_step_file"]["optional"].as_bool(), Some(true), "{updated}");
 
-    let refused: [&[&str]; 4] = [
+    let refused: [&[&str]; 6] = [
         &["step-file-add", "--step", step.as_str(), "--name", "notes", "--path", "other.md"],
         &["step-file-add", "--step", step.as_str(), "--name", "abs", "--path", "/etc/spec.md"],
         &["step-file-add", "--step", step.as_str(), "--name", "up", "--path", "../spec.md"],
         &["step-file-update", spec.as_str(), "--name", "notes"],
+        &["step-file-add", "--step", step.as_str(), "--name", "extra", "--path", "extra.md", "--optional"],
+        &["step-file-update", spec.as_str(), "--optional", "true"],
     ];
     for bad in refused {
         let mut args = vec!["automation"];
@@ -3027,7 +3026,7 @@ fn a_step_is_handed_files_to_read() {
     cli.json(&["automation", "edge-add", "--in-action", "--from", &format!("{step}:"), "--exit-to", "--json"]);
     cli.json(&["automation", "action-save", &action, "--json"]);
     let (saved, _) = cli.run(&["automation", "action-show", &action, "--saved"]);
-    assert!(saved.contains(&format!("reads  plan  docs/plan.md  optional  [{spec}]")), "{saved}");
+    assert!(saved.contains(&format!("reads  plan  docs/plan.md  [{spec}]")), "{saved}");
 
     let (err, code) = cli.run_err(&["automation", "step-file-rm", &notes, "--json"]);
     assert_ne!(code, 0, "it confirms first: {err}");

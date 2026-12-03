@@ -1466,6 +1466,11 @@ pub fn clean_room_prompt(
 /// out declares an output. The error way out is not offered: a step leaves by it by failing, not by
 /// naming it. An output with a closed set lists its lines under it, as [`handing_back`] does
 /// (`AMB-D-971`).
+///
+/// **A file output that rewrites a file put down in the room is told by the same path under `Read:` and
+/// under `Write`** (`AMB-D-1245`), with a word that the file there is edited in place: the agent then reads
+/// it and changes only what wants changing, rather than writing it anew. A source that was not put down
+/// (an optional input nothing came to) is not under `Read:`, and its output reads as any other.
 fn clean_room_frame(exits: &[RunDefExit], choices: &[Choices], names: &RoomNames) -> String {
     let exits: Vec<&RunDefExit> = exits.iter().filter(|e| e.name != ERROR_EXIT).collect();
     let mut lines =
@@ -1494,7 +1499,12 @@ fn clean_room_frame(exits: &[RunDefExit], choices: &[Choices], names: &RoomNames
                 true => format!("{}, required", port.kind.as_str()),
                 false => port.kind.as_str().to_string(),
             };
-            writes.push(format!("- {}: {} ({kind}) to {}", exit.name, port.name, to.room));
+            let in_place = port.rewrites.is_some() && names.read.iter().any(|f| f.room == to.room);
+            let how = match in_place {
+                true => ", by editing the file already there in place",
+                false => "",
+            };
+            writes.push(format!("- {}: {} ({kind}) to {}{how}", exit.name, port.name, to.room));
             if let Some((_, offered)) = choices.iter().find(|(key, _)| *key == (exit.id, port.id)) {
                 writes.push(
                     "  - one `axis=value` a line, one value on each axis you choose on, and only these:".to_string(),
@@ -4321,6 +4331,51 @@ mod tests {
              - 完了: score (value) to q2c7v5.txt\n\
              - 差し戻す: reason (file, required) to p2d7c5.txt"
         );
+    }
+
+    #[test]
+    fn a_clean_room_output_that_rewrites_a_file_is_told_its_path_under_read_and_write() {
+        let rewriting = |id, name: &str, from| RunDefPort { rewrites: Some(from), ..port(id, name, AutomationPortKind::File, true) };
+        let exits = vec![
+            way_out(1, "完了", vec![rewriting(11, "draft", crate::model::AutomationRewrite::Input(5))]),
+            way_out(2, "差し戻す", vec![rewriting(21, "draft", crate::model::AutomationRewrite::Input(5))]),
+        ];
+        let names = RoomNames {
+            read: vec![
+                RoomFile { name: "draft".to_string(), room: "docs/draft.md".to_string() },
+                RoomFile { name: "仕様".to_string(), room: "spec.md".to_string() },
+            ],
+            exit: "exit.txt".to_string(),
+            outs: vec![room_out(1, 11, "docs/draft.md"), room_out(2, 21, "docs/draft.md")],
+        };
+        assert_eq!(
+            clean_room_frame(&exits, &[], &names),
+            "---\n\
+             \n\
+             The files below are in the current folder.\n\
+             \n\
+             Read:\n\
+             - draft: docs/draft.md\n\
+             - 仕様: spec.md\n\
+             \n\
+             Ways out: 完了, 差し戻す. When you finish, write the name of the one you take, and nothing else, to exit.txt.\n\
+             \n\
+             Write, for the way out you take (a value is written as the value alone):\n\
+             - 完了: draft (file, required) to docs/draft.md, by editing the file already there in place\n\
+             - 差し戻す: draft (file, required) to docs/draft.md, by editing the file already there in place"
+        );
+    }
+
+    #[test]
+    fn a_clean_room_output_whose_source_was_not_put_down_is_told_only_where_to_write() {
+        let exits = vec![way_out(1, "完了", vec![RunDefPort {
+            rewrites: Some(crate::model::AutomationRewrite::Input(5)),
+            ..port(11, "draft", AutomationPortKind::File, false)
+        }])];
+        let names = RoomNames { exit: "exit.txt".to_string(), outs: vec![room_out(1, 11, "draft.md")], ..RoomNames::default() };
+        let frame = clean_room_frame(&exits, &[], &names);
+        assert!(!frame.contains("Read:"), "{frame}");
+        assert!(frame.ends_with("- 完了: draft (file) to draft.md"), "{frame}");
     }
 
     #[test]

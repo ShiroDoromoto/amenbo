@@ -74,7 +74,7 @@ pub enum RoomSource {
     /// An input that is a file, by the content address of its bytes.
     Blob { port_id: i64, blob_hash: String },
     /// A file the step is handed to read, read from its working folder when it is put down.
-    Read { file_id: i64, path: String, optional: bool },
+    Read { file_id: i64, path: String },
 }
 
 /// One input as [`Room::new`] takes it.
@@ -149,7 +149,7 @@ impl Room {
             files.push(RoomFile {
                 name: read.name.clone(),
                 placed_as,
-                from: RoomSource::Read { file_id: read.id, path: read.path.clone(), optional: read.optional },
+                from: RoomSource::Read { file_id: read.id, path: read.path.clone() },
             });
         }
         Ok(Room { files })
@@ -158,10 +158,10 @@ impl Room {
     /// **Put every file down inside `dir`**, at its path in the room. `folder` is the step's working
     /// folder, which a file to read's path is relative to.
     ///
-    /// **Every file is opened before anything is written**, so a required file to read that is not
-    /// there leaves `dir` as it was: nothing is put down, and [`Placing::missing`] names each one that
-    /// is not. A file marked optional that is not there is put down empty. A step with no working folder
-    /// has none of its files to read there.
+    /// **Every file is opened before anything is written**, so a file to read that is not there leaves
+    /// `dir` as it was: nothing is put down, and [`Placing::missing`] names each one that is not. A file
+    /// to read is never put down empty, whatever it is marked. A step with no working folder has none of
+    /// its files to read there.
     ///
     /// **A file is copied, not read whole into memory**: an input that is a file from its bytes in the
     /// blob store, and a file to read from the working folder. The folders on the way to a name are
@@ -176,9 +176,8 @@ impl Room {
             let from = match &file.from {
                 RoomSource::Text { text, .. } => Held::Text(text),
                 RoomSource::Blob { blob_hash, .. } => Held::Blob(blobs.open(blob_hash)?),
-                RoomSource::Read { path, optional, .. } => match open_from(folder, path) {
+                RoomSource::Read { path, .. } => match open_from(folder, path) {
                     Ok(opened) => Held::Read(opened),
-                    Err(_) if *optional => Held::Emptied,
                     Err(why) => {
                         missing.push(Missing { name: file.name.clone(), path: path.clone(), why });
                         continue;
@@ -210,7 +209,6 @@ impl Room {
                     std::io::copy(&mut opened, &mut out)?;
                     Some(to)
                 }
-                Held::Emptied => None,
             };
             placed.push(Placed { file: file.clone(), read });
         }
@@ -223,12 +221,10 @@ enum Held<'a> {
     Text(&'a str),
     Blob(File),
     Read(File),
-    /// A file to read marked optional that is not there.
-    Emptied,
 }
 
-/// **What [`Room::place`] came to**: the files put down, or, where a required file to read was not
-/// there, nothing put down and each file that was not.
+/// **What [`Room::place`] came to**: the files put down, or, where a file to read was not there,
+/// nothing put down and each file that was not.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Placing {
     pub placed: Vec<Placed>,
@@ -240,19 +236,11 @@ pub struct Placing {
 pub struct Placed {
     pub file: RoomFile,
     /// Where a file to read was put down in the room, to be kept on the step execution from there.
-    /// `None` for an input — its own record keeps what it held — and for a file to read that was not
-    /// there and was put down empty.
+    /// `None` for an input — its own record keeps what it held.
     pub read: Option<PathBuf>,
 }
 
-impl Placed {
-    /// Whether it is a file to read that was not there, put down empty.
-    pub fn emptied(&self) -> bool {
-        matches!(self.file.from, RoomSource::Read { .. }) && self.read.is_none()
-    }
-}
-
-/// A required file to read that was not there.
+/// A file to read that was not there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Missing {
     /// Its name, as the step declared it.
@@ -429,8 +417,7 @@ mod tests {
     }
 
     /// **Everything is put down at its path inside the room**: a value as its text, a file as its bytes, a
-    /// file to read as it stands in the working folder, and an optional one that is not there empty. The
-    /// folders on the way to a path are made.
+    /// file to read as it stands in the working folder. The folders on the way to a path are made.
     #[test]
     fn the_files_are_put_down_at_their_paths_inside_the_room() {
         let dir = scratch("placed");
@@ -445,7 +432,7 @@ mod tests {
                 input(1, "計画", "plan.md", RoomIn::Text("書く".into())),
                 input(2, "図", "img/a.png", RoomIn::Blob { blob_hash: blob.hash.clone() }),
             ],
-            &[read(7, "仕様", "docs/spec.md", false, "src/deep/spec.md"), read(8, "メモ", "notes.md", true, "notes.md")],
+            &[read(7, "仕様", "docs/spec.md", false, "src/deep/spec.md")],
             "直す",
         )
         .unwrap();
@@ -457,17 +444,16 @@ mod tests {
         assert_eq!(at("plan.md"), "書く".as_bytes());
         assert_eq!(at("img/a.png"), b"\x89PNG");
         assert_eq!(at("src/deep/spec.md"), "仕様です".as_bytes());
-        assert_eq!(at("notes.md"), b"", "an optional file that is not there is put down empty");
         let mut listed: Vec<String> = std::fs::read_dir(&room_dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         listed.sort();
-        assert_eq!(listed, ["img", "notes.md", "plan.md", "src"], "nothing else");
-        let reads: Vec<(Option<PathBuf>, bool)> = placing.placed.iter().map(|p| (p.read.clone(), p.emptied())).collect();
+        assert_eq!(listed, ["img", "plan.md", "src"], "nothing else");
+        let reads: Vec<Option<PathBuf>> = placing.placed.iter().map(|p| p.read.clone()).collect();
         assert_eq!(
             reads,
-            [(None, false), (None, false), (Some(room_dir.join("src/deep/spec.md")), false), (None, true)],
+            [None, None, Some(room_dir.join("src/deep/spec.md"))],
             "where a file to read was put down is kept, and an input's is not"
         );
         std::fs::remove_dir_all(&dir).ok();
@@ -491,9 +477,10 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// **A required file to read that is not there puts nothing down**, and says which it was.
+    /// **A file to read that is not there puts nothing down**, and says which it was — one still marked
+    /// optional as much as any other: none is put down empty.
     #[test]
-    fn a_required_file_not_there_puts_nothing_down() {
+    fn a_file_not_there_puts_nothing_down() {
         let dir = scratch("missing");
         let (room_dir, folder) = (dir.join("room"), dir.join("work"));
         std::fs::create_dir_all(&room_dir).unwrap();
@@ -510,11 +497,11 @@ mod tests {
 
         assert!(placing.placed.is_empty());
         let missing: Vec<(&str, &str)> = placing.missing.iter().map(|m| (m.name.as_str(), m.path.as_str())).collect();
-        assert_eq!(missing, [("仕様", "docs/spec.md")], "the optional one is not missed");
+        assert_eq!(missing, [("仕様", "docs/spec.md"), ("メモ", "notes.md")], "the one marked optional is missed too");
         assert_eq!(std::fs::read_dir(&room_dir).unwrap().count(), 0, "the room is left as it was");
 
         let nowhere = room.place(&room_dir, None, &blobs).unwrap();
-        assert_eq!(nowhere.missing.len(), 1, "a step with no working folder has no file to read");
+        assert_eq!(nowhere.missing.len(), 2, "a step with no working folder has no file to read");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

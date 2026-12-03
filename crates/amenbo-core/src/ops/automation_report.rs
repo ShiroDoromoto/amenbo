@@ -699,13 +699,14 @@ fn named(exit: &str) -> String {
 ///
 /// **Where a file the step reads was not there, the step leaves by the error way out**, and no agent is
 /// started on it: the report names each file that was not, by its name and where it was looked for, and
-/// the answer is what the run does next, as [`done`]'s is. A file marked optional is never missed. It is
-/// handed on as [`FailureKind::NotStarted`] on the outputs Amenbo fills ([`failed`], `AMB-D-1234`).
+/// the answer is what the run does next, as [`done`]'s is. A file marked optional is missed as any
+/// other is (`AMB-D-1246`). It is handed on as [`FailureKind::NotStarted`] on the outputs Amenbo fills
+/// ([`failed`], `AMB-D-1234`).
 ///
 /// **Otherwise each file put down is kept on the execution** ([`AutomationRunStep::placed`]): the name
 /// the step declared it under and the path inside the room it was put down at, and for a file to read, where it
-/// was read from and what it held, attached to this execution — or that it was put down empty. What an
-/// input held is its own record's already. The answer is `None`: the step goes on to start its agent.
+/// was read from and what it held, attached to this execution. What an input held is its own record's
+/// already. The answer is `None`: the step goes on to start its agent.
 ///
 /// `kept` is what each file to read held, in the order of [`Placing::placed`], already in the blob store
 /// — put there before the transaction, as an attachment's bytes always are
@@ -743,7 +744,7 @@ pub fn room_placed(
             file_id: None,
             path: None,
             attachment_id: None,
-            emptied: one.emptied(),
+            emptied: false,
         };
         match &file.from {
             RoomSource::Text { port_id, .. } | RoomSource::Blob { port_id, .. } => entry.port_id = Some(*port_id),

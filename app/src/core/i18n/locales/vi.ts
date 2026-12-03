@@ -1299,7 +1299,6 @@ export const vi: Translation = {
     "auto.step.files": "Tệp cho đọc",
     "auto.step.fileName": "Tên",
     "auto.step.filePath": "Đường dẫn tương đối",
-    "auto.step.fileOptional": "Nếu có",
     "auto.step.placeAt": "Sao chép tới",
     "auto.step.placeAtOf": "Nơi sao chép {name}",
     "auto.step.placeAtNone": "Không sao chép (đường dẫn trong thư mục làm việc)",

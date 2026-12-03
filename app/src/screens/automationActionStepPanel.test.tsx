@@ -478,10 +478,10 @@ describe("how the step is carried out", () => {
         expect(container.textContent).toContain(t("auto.step.files"));
         expect(boxOf(rowOf(), t("auto.step.fileName")).value).toBe("spec");
         expect(boxOf(rowOf(), t("auto.step.filePath")).value).toBe("docs/spec.md");
-        expect(switchOf(t("auto.step.fileOptional")).checked).toBe(false);
+        expect(rowOf().querySelector(".autoswitch")).toBeNull();
       });
 
-      it("adds one with its name, its path and whether it may be missing", async () => {
+      it("adds one with its name and its path", async () => {
         await render({ action: room(), stepId: 11, onRemoved: () => undefined });
         expect(container.querySelector(".autostep__file")).toBeNull();
         await act(async () => addOf(t("auto.step.files")).click());
@@ -490,9 +490,9 @@ describe("how the step is carried out", () => {
         await typeInto(boxOf(row, t("auto.step.fileName")), " spec ");
         expect(add.disabled).toBe(true);
         await typeInto(boxOf(row, t("auto.step.filePath")), "docs/spec.md");
-        await act(async () => switchOf(t("auto.step.fileOptional")).click());
+        expect(row.querySelector(".autoswitch")).toBeNull();
         await act(async () => add.click());
-        expect(hoisted.addFile).toHaveBeenCalledWith(11, { name: "spec", path: "docs/spec.md", optional: true });
+        expect(hoisted.addFile).toHaveBeenCalledWith(11, { name: "spec", path: "docs/spec.md" });
         expect(container.querySelector(".autostep__file")).toBeNull();
       });
 
@@ -552,10 +552,8 @@ describe("how the step is carried out", () => {
         expect(hoisted.editFile).toHaveBeenCalledWith(31, { roomPath: null });
       });
 
-      it("writes whether it may be missing, and takes it off the list", async () => {
+      it("takes it off the list", async () => {
         await render({ action: withFile(), stepId: 11, onRemoved: () => undefined });
-        await act(async () => switchOf(t("auto.step.fileOptional")).click());
-        expect(hoisted.editFile).toHaveBeenCalledWith(31, { optional: true });
         await act(async () => [...rowOf().querySelectorAll("button")].find((one) => one.textContent === t("auto.step.remove"))!.click());
         expect(hoisted.removeFile).toHaveBeenCalledWith(31);
         });

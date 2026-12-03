@@ -1299,7 +1299,6 @@ export const id: Translation = {
     "auto.step.files": "Berkas yang dibaca",
     "auto.step.fileName": "Nama",
     "auto.step.filePath": "Path relatif",
-    "auto.step.fileOptional": "Jika ada",
     "auto.step.placeAt": "Salin ke",
     "auto.step.placeAtOf": "Tempat {name} disalin",
     "auto.step.placeAtNone": "Tidak disalin (jalur di dalam folder kerja)",

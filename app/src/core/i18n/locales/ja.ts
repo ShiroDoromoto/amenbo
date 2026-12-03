@@ -1304,7 +1304,6 @@ export const ja: Translation = {
     "auto.step.files": "読ませるファイル",
     "auto.step.fileName": "名前",
     "auto.step.filePath": "相対パス",
-    "auto.step.fileOptional": "あれば",
     "auto.step.placeAt": "戻し先",
     "auto.step.placeAtOf": "{name}の戻し先",
     "auto.step.placeAtNone": "戻さない（作業フォルダからの相対パス）",

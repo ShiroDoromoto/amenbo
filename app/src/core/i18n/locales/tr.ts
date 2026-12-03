@@ -1298,7 +1298,6 @@ export const tr: Translation = {
     "auto.step.files": "Okuyacağı dosyalar",
     "auto.step.fileName": "Ad",
     "auto.step.filePath": "Göreli yol",
-    "auto.step.fileOptional": "Varsa",
     "auto.step.placeAt": "Şuraya kopyala",
     "auto.step.placeAtOf": "{name} nereye kopyalanır",
     "auto.step.placeAtNone": "Kopyalanmaz (çalışma klasörü içindeki yol)",

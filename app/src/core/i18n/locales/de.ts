@@ -1302,7 +1302,6 @@ export const de: Translation = {
     "auto.step.files": "Dateien zum Lesen",
     "auto.step.fileName": "Name",
     "auto.step.filePath": "Relativer Pfad",
-    "auto.step.fileOptional": "Falls vorhanden",
     "auto.step.placeAt": "Kopieren nach",
     "auto.step.placeAtOf": "Wohin {name} kopiert wird",
     "auto.step.placeAtNone": "Nicht kopiert (Pfad im Arbeitsordner)",

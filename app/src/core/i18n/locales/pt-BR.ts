@@ -1311,7 +1311,6 @@ export const ptBR: Translation = {
     "auto.step.files": "Arquivos que lê",
     "auto.step.fileName": "Nome",
     "auto.step.filePath": "Caminho relativo",
-    "auto.step.fileOptional": "Se existir",
     "auto.step.placeAt": "Copiar para",
     "auto.step.placeAtOf": "Para onde {name} é copiado",
     "auto.step.placeAtNone": "Não copiado (caminho dentro da pasta de trabalho)",

@@ -1300,7 +1300,6 @@ export const zhHans: Translation = {
     "auto.step.files": "读取的文件",
     "auto.step.fileName": "名称",
     "auto.step.filePath": "相对路径",
-    "auto.step.fileOptional": "如果存在",
     "auto.step.placeAt": "复制到",
     "auto.step.placeAtOf": "{name} 的复制位置",
     "auto.step.placeAtNone": "不复制（工作文件夹内的路径）",

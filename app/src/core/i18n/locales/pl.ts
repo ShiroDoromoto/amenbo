@@ -1315,7 +1315,6 @@ export const pl: Translation = {
     "auto.step.files": "Pliki do odczytu",
     "auto.step.fileName": "Nazwa",
     "auto.step.filePath": "Ścieżka względna",
-    "auto.step.fileOptional": "Jeśli istnieje",
     "auto.step.placeAt": "Kopiuj do",
     "auto.step.placeAtOf": "Dokąd kopiowany jest {name}",
     "auto.step.placeAtNone": "Nie kopiowany (ścieżka w folderze roboczym)",

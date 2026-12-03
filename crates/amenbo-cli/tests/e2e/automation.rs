@@ -2914,6 +2914,113 @@ fn a_clean_room_steps_files_say_where_they_go_inside_the_room() {
     assert_eq!(code, 2, "clap refuses both at once: {err}");
 }
 
+/// **A file output of a clean room step names the file of the room it rewrites in place**
+/// (`AMB-D-1245`): `port-add` and `port-update` take `--rewrites <input>` or `--rewrites-file <file>`, by
+/// the name the step knows it by, and `port-update --clear-rewrites` takes it off. Core does the
+/// checking: a step not run in a clean room, an input carrying a value, a second output of the same way
+/// out rewriting the same file and a path of the output's own are refused, and a refused file leaves no
+/// port behind. Outputs of different ways out may rewrite the same file.
+#[test]
+fn a_clean_room_steps_output_names_the_file_it_rewrites() {
+    let cli = Cli::new();
+    let p = cli.a_project();
+    let (action, step) = an_action(&cli, &p, "one", "do it");
+    let input = id_of(
+        &cli.json(&["automation", "port-add", "--step", &step, "--name", "score", "--kind", "file", "--json"]),
+        "automation_port",
+    );
+    cli.json(&["automation", "port-add", "--step", &step, "--name", "notes", "--kind", "value", "--json"]);
+    let exit = id_of(
+        &cli.json(&["automation", "exit-add", "--step", &step, "--name", "found", "--json"]),
+        "automation_exit",
+    );
+    let outputs_of = |name: &str| -> Vec<String> {
+        let view = cli.json(&["automation", "action-show", &action, "--json"]);
+        view["steps"][0]["exits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["exit"]["name"].as_str() == Some(name))
+            .and_then(|e| e["outputs"].as_array())
+            .map(|o| o.iter().filter_map(|p| p["name"].as_str().map(String::from)).collect())
+            .unwrap_or_default()
+    };
+
+    let (err, code) = cli.run_err(&[
+        "automation", "port-add", "--exit", &exit, "--name", "fixed", "--kind", "file", "--rewrites", "score", "--json",
+    ]);
+    assert_ne!(code, 0, "a step that is not a clean room is refused: {err}");
+    assert!(err.contains("not run in a clean room"), "{err}");
+    assert!(outputs_of("found").is_empty(), "a refused file leaves no port behind");
+
+    cli.json(&["automation", "step-update", &step, "--clean-room", "true", "--json"]);
+    cli.json(&["automation", "port-update", &input, "--room-path", "src/score.abc", "--json"]);
+    let file = id_of(
+        &cli.json(&[
+            "automation", "step-file-add", "--step", &step, "--name", "spec", "--path", "docs/spec.md", "--room-path",
+            "spec.md", "--json",
+        ]),
+        "automation_step_file",
+    );
+
+    let fixed = cli.json(&[
+        "automation", "port-add", "--exit", &exit, "--name", "fixed", "--kind", "file", "--rewrites", "score", "--json",
+    ]);
+    assert_eq!(fixed["automation_port"]["rewrites"], serde_json::json!({ "input": input.parse::<i64>().unwrap() }), "{fixed}");
+    assert!(fixed["automation_port"]["room_path"].is_null(), "it says no path of its own: {fixed}");
+    let fixed = id_of(&fixed, "automation_port");
+
+    let refused: [(&[&str], &str); 7] = [
+        (&["port-add", "--exit", exit.as_str(), "--name", "twin", "--kind", "file", "--rewrites", "score"], "already rewrites that file"),
+        (&["port-add", "--exit", exit.as_str(), "--name", "twin", "--kind", "file", "--rewrites", "notes"], "only an input carrying a file"),
+        (&["port-add", "--exit", exit.as_str(), "--name", "twin", "--kind", "file", "--rewrites", "nothing"], "no input named 'nothing'"),
+        (&["port-add", "--exit", exit.as_str(), "--name", "twin", "--kind", "file", "--rewrites-file", "nothing"], "no file to read named 'nothing'"),
+        (&["port-add", "--step", step.as_str(), "--name", "twin", "--kind", "file", "--rewrites", "score"], "only a file output of a step's way out"),
+        (&["port-update", input.as_str(), "--rewrites", "score"], "only a file output of a step's way out"),
+        (&["port-update", fixed.as_str(), "--room-path", "out/fixed.abc"], "says no path of its own"),
+    ];
+    for (bad, why) in refused {
+        let mut args = vec!["automation"];
+        args.extend_from_slice(bad);
+        args.push("--json");
+        let (err, code) = cli.run_err(&args);
+        assert_ne!(code, 0, "{bad:?} is refused: {err}");
+        assert!(err.contains(why), "{bad:?}: {err}");
+    }
+    assert_eq!(outputs_of("found"), ["fixed"], "a refused file leaves no port behind");
+
+    let moved = cli.json(&["automation", "port-update", &fixed, "--rewrites-file", "spec", "--json"]);
+    assert_eq!(moved["automation_port"]["rewrites"], serde_json::json!({ "file": file.parse::<i64>().unwrap() }), "{moved}");
+
+    let missed = id_of(
+        &cli.json(&["automation", "exit-add", "--step", &step, "--name", "missed", "--json"]),
+        "automation_exit",
+    );
+    let shared = cli.json(&[
+        "automation", "port-add", "--exit", &missed, "--name", "fixed", "--kind", "file", "--rewrites-file", "spec",
+        "--json",
+    ]);
+    assert_eq!(shared["automation_port"]["rewrites"], moved["automation_port"]["rewrites"], "another way out may: {shared}");
+
+    let cleared = cli.json(&["automation", "port-update", &fixed, "--clear-rewrites", "--json"]);
+    assert!(cleared["automation_port"]["rewrites"].is_null(), "{cleared}");
+    let placed = cli.json(&["automation", "port-update", &fixed, "--room-path", "out/fixed.abc", "--json"]);
+    assert_eq!(placed["automation_port"]["room_path"].as_str(), Some("out/fixed.abc"), "{placed}");
+
+    let clashing: [&[&str]; 3] = [
+        &["port-update", fixed.as_str(), "--rewrites", "score", "--clear-rewrites"],
+        &["port-update", fixed.as_str(), "--rewrites", "score", "--rewrites-file", "spec"],
+        &["port-add", "--exit", exit.as_str(), "--name", "twin", "--kind", "file", "--rewrites", "score", "--room-path", "a.md"],
+    ];
+    for bad in clashing {
+        let mut args = vec!["automation"];
+        args.extend_from_slice(bad);
+        args.push("--json");
+        let (err, code) = cli.run_err(&args);
+        assert_eq!(code, 2, "clap refuses {bad:?}: {err}");
+    }
+}
+
 /// **A file output says where its file is put back and what it is named with** through
 /// `port-update --place-at` / `--ext`, and `--clear-place-at` / `--clear-ext` take them off. Core does the
 /// checking: an input or a value output is refused them, as are an absolute path, a `..` and an extension

@@ -893,6 +893,7 @@ pub fn automation_step_add(
                 *kind,
                 *required,
                 None,
+                None,
             )?;
         }
         if first {
@@ -1369,6 +1370,7 @@ pub fn automation_input_declare(
             kind,
             required,
             None,
+            None,
         )?;
         Ok(())
     })?;
@@ -1807,6 +1809,7 @@ pub fn automation_output_add(
             &name,
             kind,
             required,
+            None,
             None,
         )?;
         Ok(())

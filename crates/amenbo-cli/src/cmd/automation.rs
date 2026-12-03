@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 
 use amenbo_core::model::{
     AutomationCfgKind, AutomationCfgOwner, AutomationOwner, AutomationPortDirection, AutomationPortKind,
-    AutomationPortOwner, DEFAULT_MAX_TIMES,
+    AutomationPortOwner, AutomationRewrite, DEFAULT_MAX_TIMES,
 };
 use amenbo_core::model::{
     AutomationRun, AutomationRunDef, AutomationRunStatus, AutomationRunStep, AutomationRunValue,
@@ -232,6 +232,64 @@ fn parse_cfg_kind(s: &str) -> Result<AutomationCfgKind, CliError> {
         hint: Some("Specify one of: taskfilter | folder | choice | number | text.".to_string()),
         exit: 2,
     })
+}
+
+/// **The file of the clean room a file output of way out `exit` rewrites**, from the name of the step's
+/// input (`--rewrites`) or of a file the step is handed (`--rewrites-file`), or `None` where neither is
+/// given. Whether that output may rewrite it is core's to say.
+fn rewrite_named(
+    store: &Store,
+    exit: i64,
+    input: Option<&str>,
+    file: Option<&str>,
+) -> Result<Option<AutomationRewrite>, CliError> {
+    if input.is_none() && file.is_none() {
+        return Ok(None);
+    }
+    let conn = store.read_model().conn();
+    let e = read::automation_exit(conn, exit).map_err(amenbo_core::Error::from)?.ok_or_else(|| CliError {
+        code: "not_found",
+        message: format!("way out {exit} not found"),
+        hint: None,
+        exit: 1,
+    })?;
+    if e.owner_kind != AutomationOwner::Step {
+        return Err(rewrites_off_an_exit());
+    }
+    let step = e.owner_id;
+    let unknown = |what: &str, name: &str, hint: &str| CliError {
+        code: "not_found",
+        message: format!("step {step} has no {what} named '{name}'"),
+        hint: Some(hint.to_string()),
+        exit: 1,
+    };
+    match (input, file) {
+        (Some(name), _) => {
+            let p = read::automation_port_by_name(conn, AutomationPortOwner::Step, step, AutomationPortDirection::In, name)
+                .map_err(amenbo_core::Error::from)?
+                .ok_or_else(|| unknown("input", name, "name an input of the step that carries a file — a file the step is handed is named with --rewrites-file"))?;
+            Ok(Some(AutomationRewrite::Input(p.id)))
+        }
+        (None, Some(name)) => {
+            let f = read::automation_step_files_of(conn, step)
+                .map_err(amenbo_core::Error::from)?
+                .into_iter()
+                .find(|f| f.name == name)
+                .ok_or_else(|| unknown("file to read", name, "name a file the step is handed (step-file-add) — an input of the step is named with --rewrites"))?;
+            Ok(Some(AutomationRewrite::File(f.id)))
+        }
+        (None, None) => Ok(None),
+    }
+}
+
+/// The refusal of `--rewrites` / `--rewrites-file` on a port that is not an output of a step's way out.
+fn rewrites_off_an_exit() -> CliError {
+    CliError {
+        code: "invalid_value",
+        message: "only a file output of a step's way out rewrites a file inside the clean room.".to_string(),
+        hint: Some("declare the output with --exit, on a way out of a step run in a clean room.".to_string()),
+        exit: 2,
+    }
 }
 
 /// Which of the two declared a way out or a setting, from the pair of flags that name one.
@@ -1010,7 +1068,7 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
             store.automation_exit_delete(id).map_err(CliError::from)?;
             write_draft(flags, "automation.exit-rm", "automation_exit", json!({ "id": id, "deleted": true }), None, format!("✓ Deleted way out: {id}"), draft);
         }
-        AutomationCmd::PortAdd { step, action, exit, name, kind, required, room_path } => {
+        AutomationCmd::PortAdd { step, action, exit, name, kind, required, room_path, rewrites, rewrites_file } => {
             let kind = parse_port_kind(&kind)?;
             // The direction falls out of the owner and is never asked for: an input belongs to the step
             // or the action that reads it, an output to the way out that produced it, and neither is
@@ -1028,12 +1086,31 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
                     })
                 }
             };
+            let rewrites = match (exit, rewrites.is_some() || rewrites_file.is_some()) {
+                (_, false) => None,
+                (Some(exit), true) => rewrite_named(store, exit, rewrites.as_deref(), rewrites_file.as_deref())?,
+                (None, true) => return Err(rewrites_off_an_exit()),
+            };
             let p = store
-                .automation_port_add(owner_kind, owner_id, direction, &name, kind, required, room_path.as_deref())
+                .automation_port_add(owner_kind, owner_id, direction, &name, kind, required, room_path.as_deref(), rewrites)
                 .map_err(CliError::from)?;
             write_draft(flags, "automation.port-add", "automation_port", serde_json::to_value(&p).unwrap(), None, format!("✓ Added {} port: {} ({})", direction.as_str(), p.name, p.id), Draft::of_port_owner(store, p.owner_kind, p.owner_id));
         }
-        AutomationCmd::PortUpdate { id, name, kind, required, place_at, clear_place_at, ext, clear_ext, room_path, clear_room_path } => {
+        AutomationCmd::PortUpdate {
+            id,
+            name,
+            kind,
+            required,
+            place_at,
+            clear_place_at,
+            ext,
+            clear_ext,
+            room_path,
+            clear_room_path,
+            rewrites,
+            rewrites_file,
+            clear_rewrites,
+        } => {
             let kind = kind.as_deref().map(parse_port_kind).transpose()?;
             let place_at = match clear_place_at {
                 true => Some(None),
@@ -1047,8 +1124,26 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
                 true => Some(None),
                 false => room_path.as_deref().map(Some),
             };
+            let rewrites = match (clear_rewrites, rewrites.as_deref(), rewrites_file.as_deref()) {
+                (true, _, _) => Some(None),
+                (false, None, None) => None,
+                (false, input, file) => {
+                    let port = read::automation_port(store.read_model().conn(), id)
+                        .map_err(amenbo_core::Error::from)?
+                        .ok_or_else(|| CliError {
+                            code: "not_found",
+                            message: format!("port {id} not found"),
+                            hint: None,
+                            exit: 1,
+                        })?;
+                    match port.owner_kind {
+                        AutomationPortOwner::Exit => Some(rewrite_named(store, port.owner_id, input, file)?),
+                        _ => return Err(rewrites_off_an_exit()),
+                    }
+                }
+            };
             let p = store
-                .automation_port_update(id, name.as_deref(), kind, required, place_at, ext, room_path, None)
+                .automation_port_update(id, name.as_deref(), kind, required, place_at, ext, room_path, rewrites)
                 .map_err(CliError::from)?;
             write_draft(flags, "automation.port-update", "automation_port", serde_json::to_value(&p).unwrap(), None, format!("✓ Updated port: {} ({})", p.name, p.id), Draft::of_port_owner(store, p.owner_kind, p.owner_id));
         }

@@ -2562,8 +2562,9 @@ impl Store {
     }
 
     /// Declare a port — an input on a step or an action, an output on a way out — and, with `room_path`,
-    /// where its file goes in a clean room (one operation = one transaction: a path refused leaves no
-    /// port behind).
+    /// where its file goes in a clean room, or with `rewrites`, which file of the room a file output
+    /// rewrites in place (one operation = one transaction: a path or a file refused leaves no port
+    /// behind).
     #[allow(clippy::too_many_arguments)]
     pub fn automation_port_add(
         &mut self,
@@ -2574,6 +2575,7 @@ impl Store {
         kind: crate::model::AutomationPortKind,
         required: bool,
         room_path: Option<&str>,
+        rewrites: Option<crate::model::AutomationRewrite>,
     ) -> Result<crate::model::AutomationPort> {
         let target = match owner_kind.declarer() {
             Some(declarer) => declarer_target(declarer, owner_id),
@@ -2581,12 +2583,20 @@ impl Store {
         };
         self.write_one(&[target], |tx| {
             let port = crate::ops::automation::port_add(tx, owner_kind, owner_id, direction, name, kind, required)?;
-            match room_path {
-                Some(path) => {
-                    crate::ops::automation::port_update(tx, port.id, None, None, None, None, None, Some(Some(path)), None)
-                }
-                None => Ok(port),
+            if room_path.is_none() && rewrites.is_none() {
+                return Ok(port);
             }
+            crate::ops::automation::port_update(
+                tx,
+                port.id,
+                None,
+                None,
+                None,
+                None,
+                None,
+                room_path.map(Some),
+                rewrites.map(Some),
+            )
         })
     }
 

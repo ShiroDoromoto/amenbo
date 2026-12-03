@@ -2267,12 +2267,21 @@ pub enum AutomationCmd {
         required: bool,
         /// where its file goes inside the clean room, relative to the room's folder, as `src/score.abc`
         /// (an input carrying a value or a file, or a file output, of a step run in a clean room)
-        #[arg(long, value_name = "PATH")]
+        #[arg(long, value_name = "PATH", conflicts_with_all = ["rewrites", "rewrites_file"])]
         room_path: Option<String>,
+        /// the step's input, by name, whose file this file output rewrites in place inside the clean
+        /// room — it is read from that file's path and says no path of its own (an input carrying a file)
+        #[arg(long, value_name = "INPUT", conflicts_with = "rewrites_file")]
+        rewrites: Option<String>,
+        /// the file the step is handed (`step-file-add`), by name, that this file output rewrites in
+        /// place inside the clean room — it is read from that file's path and says no path of its own
+        #[arg(long, value_name = "FILE")]
+        rewrites_file: Option<String>,
     },
     /// Change a port's name, what it carries, whether it is required, where a file output's file is
-    /// put back and the extension it is named with, or where its file goes inside the clean room (only
-    /// the given fields change). Renaming parts every wire that named the old name
+    /// put back and the extension it is named with, where its file goes inside the clean room, or which
+    /// file of the room a file output rewrites in place (only the given fields change). Renaming parts
+    /// every wire that named the old name
     PortUpdate {
         /// port id
         id: i64,
@@ -2303,6 +2312,17 @@ pub enum AutomationCmd {
         /// take off where its file goes inside the clean room
         #[arg(long)]
         clear_room_path: bool,
+        /// the step's input, by name, whose file this file output rewrites in place inside the clean
+        /// room — it is read from that file's path and says no path of its own (an input carrying a file)
+        #[arg(long, value_name = "INPUT", conflicts_with_all = ["rewrites_file", "clear_rewrites"])]
+        rewrites: Option<String>,
+        /// the file the step is handed (`step-file-add`), by name, that this file output rewrites in
+        /// place inside the clean room — it is read from that file's path and says no path of its own
+        #[arg(long, value_name = "FILE", conflicts_with = "clear_rewrites")]
+        rewrites_file: Option<String>,
+        /// stop rewriting a file of the room: the output is read from a path of its own again
+        #[arg(long)]
+        clear_rewrites: bool,
     },
     /// Delete a port and the wires inside its action keyed to it — confirms unless -y. An automation's
     /// wires on it stay

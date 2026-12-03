@@ -11,7 +11,7 @@
 //!    macOS and Windows can cover a whole tree with one, so a folder gets exactly one; Linux has no
 //!    such thing — asking for a recursive watch there walks the tree and adds one per folder anyway
 //!    — so the pruned list of folders is watched one by one, as it always was. Neither side is a
-//!    preference. FSEvents stops at 4,096 paths per stream and `notify` 8.2 answers `Ok` past it
+//!    preference. FSEvents stops at 4,096 paths per stream and `notify` 8.2 answered `Ok` past it
 //!    without ever firing again, and one repository of 3,760 folders is already inside the last few
 //!    hundred of that (`AMB-T-3752` measured where the silence starts). Recursion on Linux
 //!    instead costs 76 times as many inotify watches as the pruned list does, out of a supply
@@ -424,10 +424,10 @@ fn install(
 /// Whether anything really changed is still answered by scanning, not by the event — the kinds
 /// cannot be trusted to say (see the note at the top).
 ///
-/// **Everything dropped is dropped here**, before the channel. There is no mask to ask `notify` 8.2
-/// for, and a Linux folder walked while `git status` runs fires 37,000 events a second
-/// (`AMB-T-3753`): sending those on and dropping them downstream is the same thing as not dropping
-/// them.
+/// **Everything dropped is dropped here**, before the channel. Nothing is masked out in `notify`
+/// itself (the watcher takes its default event kinds, which include opens), and a Linux folder
+/// walked while `git status` runs fires 37,000 events a second (`AMB-T-3753`): sending those on
+/// and dropping them downstream is the same thing as not dropping them.
 fn handler(
     tx: Sender<Wake>,
     root: PathBuf,

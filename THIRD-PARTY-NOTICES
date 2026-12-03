@@ -821,6 +821,7 @@ wry — Apache-2.0 OR MIT
 x11 — MIT
 x11-dl — MIT
 xattr — MIT OR Apache-2.0
+xxhash-rust — BSL-1.0
 yoke — Unicode-3.0
 yoke-derive — Unicode-3.0
 zbus — MIT
@@ -15073,7 +15074,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 The files under third-party/chromium are licensed as described in
 third-party/chromium/LICENSE.
 
-Used by: ryu
+Used by: ryu, xxhash-rust
 ------------------------------------------------------------------------------
 Boost Software License - Version 1.0 - August 17th, 2003
 

@@ -256,13 +256,12 @@ pub struct StepFile {
 }
 
 /// One file a step is handed to read: its name, and where it is, relative to the step's working folder.
+/// A file an older build wrote may say `optional` on it: a step's files are all required now, so that
+/// is read past and never written.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ReadFile {
     pub name: String,
     pub path: String,
-    /// Whether the step goes on without it. Left out when it is required.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub optional: bool,
     /// Where a clean-room step puts it inside the room's temporary folder. Left out where it says none,
     /// on a step not run in a clean room, and on a file an older build wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -455,7 +454,6 @@ fn action_file(name: &str, note: &str, global: bool, def: &ActionDef) -> Result<
                 .map(|f| ReadFile {
                     name: f.name,
                     path: f.path,
-                    optional: f.optional,
                     room_path: f.room_path.filter(|_| s.clean_room),
                 })
                 .collect(),

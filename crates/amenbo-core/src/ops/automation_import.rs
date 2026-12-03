@@ -233,7 +233,7 @@ fn action_in(tx: &WriteTx<'_>, project_id: i64, file: &ActionFile) -> Result<Wri
             },
         )?;
         for read in &step.files {
-            let added = automation::step_file_add(tx, written.id, &read.name, &read.path, read.optional)?;
+            let added = automation::step_file_add(tx, written.id, &read.name, &read.path, false)?;
             if let Some(room_path) = read.room_path.as_deref() {
                 automation::step_file_update(tx, added.id, None, None, None, Some(Some(room_path)))?;
             }
@@ -432,7 +432,7 @@ mod tests {
         automation::action_set_one_at_a_time(tx, action.id, true).expect("one run at a time");
         let reads = action.entry_step_id.expect("an entry step");
         let spec = automation::step_file_add(tx, reads, "仕様", "docs/spec.md", false).expect("a file to read");
-        automation::step_file_add(tx, reads, "メモ", "notes.txt", true).expect("an optional file to read");
+        automation::step_file_add(tx, reads, "メモ", "notes.txt", false).expect("another file to read");
         automation::step_update(tx, reads, None, None, None, None, None, None, None, None, None, None, None, Some(true))
             .expect("into a clean room");
         automation::step_file_update(tx, spec.id, None, None, None, Some(Some("ref/spec.md")))
@@ -534,12 +534,9 @@ mod tests {
         with_tx(|tx| {
             let from = mk_project(tx, "amenbo");
             let file = written_out(tx, from);
-            let reads: Vec<(&str, &str, bool)> = file.actions[0].steps[0]
-                .files
-                .iter()
-                .map(|f| (f.name.as_str(), f.path.as_str(), f.optional))
-                .collect();
-            assert_eq!(reads, [("仕様", "docs/spec.md", false), ("メモ", "notes.txt", true)], "the files to read go out");
+            let reads: Vec<(&str, &str)> =
+                file.actions[0].steps[0].files.iter().map(|f| (f.name.as_str(), f.path.as_str())).collect();
+            assert_eq!(reads, [("仕様", "docs/spec.md"), ("メモ", "notes.txt")], "the files to read go out");
             let servers: Vec<(&str, &str, Vec<String>, Vec<String>)> = file.actions[0].steps[0]
                 .mcp
                 .iter()
@@ -563,6 +560,7 @@ mod tests {
             );
             let text = serde_json::to_string(&file).expect("serialize");
             assert!(!text.contains("\"place_at\":null"), "a port that says none leaves them out");
+            assert!(!text.contains("\"optional\""), "a file to read goes out without saying whether it is optional");
             assert_eq!(
                 room_paths_of(&file),
                 [
@@ -675,6 +673,39 @@ mod tests {
                 serde_json::to_value(&back).expect("json"),
                 serde_json::to_value(&older).expect("json"),
                 "the same file, still without paths"
+            );
+        });
+    }
+
+    /// **A file written while a step's files could be optional still comes in**, the word read past and
+    /// every file to read required, and writes back out without it.
+    #[test]
+    fn a_file_that_says_a_file_to_read_is_optional_comes_in_with_it_required() {
+        with_tx(|tx| {
+            let from = mk_project(tx, "amenbo");
+            let file = written_out(tx, from);
+            let text = serde_json::to_string(&file).expect("serialize");
+            let older = text.replace("\"path\":\"notes.txt\"", "\"path\":\"notes.txt\",\"optional\":true");
+            assert!(older.contains("\"optional\":true"), "a file from when files to read could be optional");
+            let older = parse(&older).expect("parse");
+
+            let into = mk_project(tx, "別のPJ");
+            axis(tx, into, "職能", &["技術"]);
+            let imported = import(tx, into, &older).expect("import");
+            let placements = read::automation_placement_ids(tx.conn(), imported.id).expect("placements");
+            let written = read::automation_placement(tx.conn(), placements[1]).expect("read").expect("row");
+            let action = read::automation_action(tx.conn(), written.action_id).expect("read").expect("action");
+            let step = action.entry_step_id.expect("an entry step");
+            let files = read::automation_step_files_of(tx.conn(), step).expect("files");
+            assert_eq!(files.len(), 2, "both files to read come in");
+            assert!(files.iter().all(|f| !f.optional), "every file to read comes in required");
+            automation::version_add(tx, imported.id).expect("save it");
+            let back = export(tx.conn(), imported.id).expect("export again");
+            assert!(!serde_json::to_string(&back).expect("json").contains("\"optional\""), "written back out without it");
+            assert_eq!(
+                serde_json::to_value(&back).expect("json"),
+                serde_json::to_value(&file).expect("json"),
+                "the same file as one written now"
             );
         });
     }

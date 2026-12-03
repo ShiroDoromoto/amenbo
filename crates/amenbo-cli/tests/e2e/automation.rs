@@ -2812,8 +2812,9 @@ fn a_step_is_put_in_a_clean_room_and_taken_out_of_it() {
 /// `step-file-add` take `--room-path` as they make the port or the file, and `port-update` and
 /// `step-file-update` take it and `--clear-room-path` after. Core does the checking: an empty path, an
 /// absolute one, a `..`, two paths of one step that overlap and a step not run in a clean room are
-/// refused, and a refused path leaves no port or file behind. action-show writes the path on the line,
-/// and `action-save` is refused until every file of the step has one.
+/// refused, and a refused path leaves no port or file behind. Outputs of different ways out may name
+/// the same file, but not one where the other makes a folder (`AMB-D-1245`). action-show writes the
+/// path on the line, and `action-save` is refused until every file of the step has one.
 #[test]
 fn a_clean_room_steps_files_say_where_they_go_inside_the_room() {
     let cli = Cli::new();
@@ -2886,6 +2887,22 @@ fn a_clean_room_steps_files_say_where_they_go_inside_the_room() {
     assert_eq!(placed["automation_port"]["room_path"].as_str(), Some("out/plan.md"), "{placed}");
     let moved = cli.json(&["automation", "step-file-update", &file, "--room-path", "docs/spec.md", "--json"]);
     assert_eq!(moved["automation_step_file"]["room_path"].as_str(), Some("docs/spec.md"), "{moved}");
+
+    let missed = id_of(
+        &cli.json(&["automation", "exit-add", "--step", &step, "--name", "missed", "--json"]),
+        "automation_exit",
+    );
+    let again = id_of(
+        &cli.json(&["automation", "port-add", "--exit", &missed, "--name", "plan", "--kind", "file", "--json"]),
+        "automation_port",
+    );
+    for folder in ["out", "out/plan.md/more.md"] {
+        let (err, code) = cli.run_err(&["automation", "port-update", &again, "--room-path", folder, "--json"]);
+        assert_ne!(code, 0, "{folder} overlaps an output of another way out as a folder: {err}");
+    }
+    let shared = cli.json(&["automation", "port-update", &again, "--room-path", "out/plan.md", "--json"]);
+    assert_eq!(shared["automation_port"]["room_path"].as_str(), Some("out/plan.md"), "{shared}");
+    cli.json(&["automation", "edge-add", "--in-action", "--from", &format!("{step}:missed"), "--exit-to", "--json"]);
     cli.json(&["automation", "action-save", &action, "--json"]);
 
     let cleared = cli.json(&["automation", "port-update", &output, "--clear-room-path", "--json"]);

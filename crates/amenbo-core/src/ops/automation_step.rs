@@ -30,7 +30,8 @@ use crate::idref::{self, RefKind};
 use crate::model::{
     AttachmentTarget, AutomationCfgKind, AutomationPauseKind, AutomationPortDirection, AutomationPortKind, AutomationRun,
     AutomationRunDef, AutomationRunStatus, AutomationRunStep, AutomationRunStepStatus, AutomationRunTask, AutomationRunValue,
-    AutomationStoppedReason, RunDefCfg, RunDefExit, RunDefIn, RunDefKey, RunDefPort, StepScript, ERROR_EXIT,
+    AutomationRewrite, AutomationStoppedReason, RunDefCfg, RunDefExit, RunDefFile, RunDefIn, RunDefKey, RunDefPort,
+    StepScript, ERROR_EXIT,
 };
 use crate::ops::automation_script::Given;
 use crate::ops::automation_stop::Ended;
@@ -458,7 +459,7 @@ fn open_as(
     let (text, room, room_names) = match def.clean_room {
         true => {
             let room = room_for(tx, &def, &handed)?;
-            let names = room_names_for(&def.name, &room, &exits)?;
+            let names = room_names_for(&def, &ins, &room, &exits)?;
             (clean_room_prompt(tx, &def, &exits, &names)?, Some(room), Some(names))
         }
         false => (compose(tx, &def, &exits, &handed, start.as_ref(), stretch.as_ref())?, None, None),
@@ -1404,21 +1405,30 @@ pub struct RoomOut {
 /// path the step decided ([`super::automation_room::free_name`]). Only the outputs of the ways out but
 /// the error one are named. A test run names them the same.
 ///
+/// **A file output that rewrites a file of the room is read from that file's path** ([`rewritten_path`],
+/// `AMB-D-1245`): whatever lies there when the step ends is the output, changed or not, and nothing
+/// there is an output not written. Outputs of different ways out may name the same file.
+///
 /// Everything put down is listed as something to read, the inputs first: the agent sees no other way to
-/// know what they are. `step` is the step's name, for the refusal of a file output with no path.
+/// know what they are. `ins` are the step's inputs as its definition declares them, whether or not each
+/// stands ready.
 fn room_names_for(
-    step: &str,
+    def: &AutomationRunDef,
+    ins: &[RunDefIn],
     room: &super::automation_room::Room,
     exits: &[RunDefExit],
 ) -> Result<RoomNames> {
     use super::automation_room::{decided_path, free_name};
+    let step = def.name.as_str();
+    let reads = def.read_files();
     let exits: Vec<&RunDefExit> = exits.iter().filter(|e| e.name != ERROR_EXIT).collect();
     let read = room.files.iter().map(|f| RoomFile { name: f.name.clone(), room: f.placed_as.clone() }).collect();
     let mut outs = Vec::new();
     for way in &exits {
         for port in &way.outs {
-            let room = match port.kind {
-                AutomationPortKind::File => {
+            let room = match (port.kind, port.rewrites) {
+                (AutomationPortKind::File, Some(rewrites)) => Some(rewritten_path(step, rewrites, ins, &reads)?),
+                (AutomationPortKind::File, None) => {
                     let said = format!("the output '{}' of the way out '{}'", port.name, way.name);
                     Some(decided_path(port.room_path.as_deref(), step, &said)?)
                 }
@@ -1440,6 +1450,38 @@ fn room_names_for(
         })
         .collect();
     Ok(RoomNames { read, exit, outs })
+}
+
+/// **The path inside the room of the file an output rewrites** (`AMB-D-1245`): the path the step
+/// decided for the input or the file to read it names. Read off the definition, not off what was put
+/// down, so an input that may go without and did not come still names where the agent may write it.
+fn rewritten_path(
+    step: &str,
+    rewrites: AutomationRewrite,
+    ins: &[RunDefIn],
+    reads: &[RunDefFile],
+) -> Result<String> {
+    use super::automation_room::decided_path;
+    let (decided, said) = match rewrites {
+        AutomationRewrite::Input(id) => {
+            let input = ins.iter().find(|one| one.port.id == id);
+            (input.and_then(|one| one.port.room_path.as_deref()), input.map(|one| format!("the input '{}'", one.port.name)))
+        }
+        AutomationRewrite::File(id) => {
+            let file = reads.iter().find(|one| one.id == id);
+            (file.and_then(|one| one.room_path.as_deref()), file.map(|one| format!("the file '{}'", one.name)))
+        }
+    };
+    let Some(said) = said else {
+        return Err(Error::invalid(format!(
+            "step '{step}' has an output that rewrites a {} it no longer has — save the automation again",
+            match rewrites {
+                AutomationRewrite::Input(_) => "input",
+                AutomationRewrite::File(_) => "file to read",
+            }
+        )));
+    };
+    decided_path(decided, step, &said)
 }
 
 /// **What a clean-room step is told**: the person's prompt, and after it the fixed sentences Amenbo
@@ -3956,6 +3998,136 @@ mod tests {
             }
             assert!(opening.text.contains("score (value, required) to out-2-2.txt"), "{}", opening.text);
             assert!(opening.text.contains("notes (file) to out-2.txt/notes.md"), "{}", opening.text);
+        });
+    }
+
+    /// The clean-room step of [`a_clean_room_step`], also handed a file `drafts/a.md` to read at `a.md`
+    /// and an input `draft` carrying a file it may go without, at `in/draft.md`, which nothing hands it.
+    /// Its done way out hands on `summary`, rewriting `a.md`, and `redraft`, rewriting the input; a way
+    /// out `again` hands on `again`, rewriting `a.md` too.
+    fn a_clean_room_step_that_rewrites(tx: &WriteTx<'_>) -> (Picture, AutomationRun) {
+        use crate::model::{AutomationOwner, AutomationPictureOwner, AutomationPortOwner, DONE_EXIT};
+        a_clean_room_step_with(tx, |tx, p| {
+            let step = crate::ops::test_support::only_step(tx, &p.second_action);
+            let draft_file = automation::step_file_add(tx, step.id, "原稿", "drafts/a.md").expect("a file to read");
+            automation::step_file_update(tx, draft_file.id, None, None, Some(Some("a.md"))).expect("its path");
+            mk_in(tx, &p.second_action, "draft", AutomationPortKind::File, false);
+            let draft = read::automation_port_by_name(tx.conn(), AutomationPortOwner::Step, step.id, AutomationPortDirection::In, "draft")
+                .expect("read")
+                .expect("the input");
+            automation::port_update(tx, draft.id, None, None, None, None, None, Some(Some("in/draft.md")), None).expect("its path");
+            mk_exit(tx, &p.second_action, "again");
+            automation::edge_add(tx, AutomationPictureOwner::Automation, p.second.id, Some("again"), EdgeTarget::Done, None)
+                .expect("again closes");
+            let done = Some(DONE_EXIT);
+            mk_out(tx, &p.second_action, done, "summary", AutomationPortKind::File, true);
+            mk_out(tx, &p.second_action, done, "redraft", AutomationPortKind::File, false);
+            mk_out(tx, &p.second_action, Some("again"), "again", AutomationPortKind::File, false);
+            for (exit, name, rewrites) in [
+                (done, "summary", AutomationRewrite::File(draft_file.id)),
+                (done, "redraft", AutomationRewrite::Input(draft.id)),
+                (Some("again"), "again", AutomationRewrite::File(draft_file.id)),
+            ] {
+                let way = read::automation_exit_by_name(tx.conn(), AutomationOwner::Step, step.id, exit)
+                    .expect("read")
+                    .expect("the way out");
+                let port = read::automation_port_by_name(tx.conn(), AutomationPortOwner::Exit, way.id, AutomationPortDirection::Out, name)
+                    .expect("read")
+                    .expect("the output");
+                automation::port_update(tx, port.id, None, None, None, None, None, None, Some(Some(rewrites)))
+                    .expect("it rewrites");
+            }
+        })
+    }
+
+    /// The name of the output `out` stands for, off the way outs `opening` was opened with.
+    fn out_name(opening: &Opening, out: &RoomOut) -> String {
+        let exits: Vec<RunDefExit> = serde_json::from_str(&opening.run_def.exits).expect("exits");
+        let exit = exits.iter().find(|e| e.id == out.exit_id).expect("its way out");
+        exit.outs.iter().find(|p| p.id == out.port_id).expect("its output").name.clone()
+    }
+
+    /// Each output `opening` names, by its name, and the path in the room it is read from.
+    fn rooms_by_name(opening: &Opening) -> Vec<(String, String)> {
+        let names = opening.room_names.as_ref().expect("its names");
+        let mut rooms: Vec<(String, String)> =
+            names.outs.iter().map(|out| (out_name(opening, out), out.room.clone())).collect();
+        rooms.sort();
+        rooms
+    }
+
+    /// **A file output that rewrites a file of the room is read from where that file is put**
+    /// (`AMB-D-1245`): a file to read or an input, the latter though nothing handed it, and two outputs
+    /// of different ways out naming the same file. The text the agent is told says so, and a test run
+    /// names them the same.
+    #[test]
+    fn a_clean_room_steps_rewriting_outputs_are_read_from_the_files_they_rewrite() {
+        let expected = [("again", "a.md"), ("redraft", "in/draft.md"), ("summary", "a.md")]
+            .map(|(name, room)| (name.to_string(), room.to_string()));
+        with_tx(|tx| {
+            let (p, run) = a_clean_room_step_that_rewrites(tx);
+            let opening = ready(open(tx, run.id, def_of(tx, &run, &p.second).key(), None).expect("open"));
+            let placed_as: Vec<&str> = opening.room.as_ref().expect("a room").files.iter().map(|f| f.placed_as.as_str()).collect();
+            assert!(!placed_as.contains(&"in/draft.md"), "the input that did not come is not put down: {placed_as:?}");
+
+            assert_eq!(rooms_by_name(&opening), expected);
+            assert_eq!(opening.room_names.as_ref().expect("its names").exit, "exit.txt");
+            for line in ["summary (file, required) to a.md", "redraft (file) to in/draft.md", "again (file) to a.md"] {
+                assert!(opening.text.contains(line), "{line}: {}", opening.text);
+            }
+        });
+        with_tx(|tx| {
+            let (p, run) = a_clean_room_step_that_rewrites(tx);
+            let rehearsed = ready(open_rehearsing(tx, run.id, def_of(tx, &run, &p.second).key(), None).expect("open"));
+            assert_eq!(rooms_by_name(&rehearsed), expected, "a test run names them the same");
+        });
+    }
+
+    /// **The file an output rewrites is handed on as it lies when the step ends** (`AMB-D-1245`):
+    /// unchanged, it is still the output; written where nothing was put down, it is the output; gone, or
+    /// never written, the output was not written.
+    #[test]
+    fn a_rewritten_file_is_handed_on_as_it_lies_when_the_step_ends() {
+        with_tx(|tx| {
+            let (p, run) = a_clean_room_step_that_rewrites(tx);
+            let opening = ready(open(tx, run.id, def_of(tx, &run, &p.second).key(), None).expect("open"));
+            let (dir, blobs) = a_room_on_disk("rewrites", true);
+            std::fs::create_dir_all(dir.join("work").join("drafts")).expect("drafts");
+            std::fs::write(dir.join("work").join("drafts").join("a.md"), "下書き").expect("the draft");
+            assert!(placed(tx, &opening, &dir, &blobs).is_none(), "the step goes on");
+            let room = std::path::Path::new(&opening.run_step.room);
+            let outs = &opening.room_names.as_ref().expect("its names").outs;
+            let held = || -> Vec<(String, Option<String>)> {
+                let mut all: Vec<(String, Option<String>)> = crate::ops::automation_room::outs_written(room, outs)
+                    .expect("read")
+                    .iter()
+                    .map(|w| {
+                        let bytes = w.written.as_ref().map(|written| std::fs::read_to_string(&written.path).expect("its text"));
+                        (out_name(&opening, &w.out), bytes)
+                    })
+                    .collect();
+                all.sort();
+                all
+            };
+
+            let some = |text: &str| Some(text.to_string());
+            assert_eq!(
+                held(),
+                [("again".to_string(), some("下書き")), ("redraft".to_string(), None), ("summary".to_string(), some("下書き"))],
+                "a file left as it was put down is written; a file nobody wrote is not"
+            );
+
+            std::fs::create_dir_all(room.join("in")).expect("in");
+            std::fs::write(room.join("in/draft.md"), "書いた").expect("written");
+            std::fs::remove_file(room.join("a.md")).expect("removed");
+            assert_eq!(
+                held(),
+                [("again".to_string(), None), ("redraft".to_string(), some("書いた")), ("summary".to_string(), None)],
+                "a file removed was not written; one written where nothing was put down is"
+            );
+
+            crate::tmpdir::clear_room(room);
+            std::fs::remove_dir_all(&dir).ok();
         });
     }
 

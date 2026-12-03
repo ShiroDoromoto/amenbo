@@ -3410,7 +3410,7 @@ mod tests {
         )
         .expect("read")
         .expect("the step's input");
-        automation::port_update(tx, note.id, None, None, None, None, None, Some(Some("in/note.md"))).expect("its path");
+        automation::port_update(tx, note.id, None, None, None, None, None, Some(Some("in/note.md")), None).expect("its path");
         automation::step_file_update(tx, spec.id, None, None, Some(Some("docs/spec.md"))).expect("its path");
         automation::step_file_update(tx, memo.id, None, None, Some(Some("memo.md"))).expect("its path");
         let context = a_task_with_its_context(tx, &p);
@@ -3922,7 +3922,7 @@ mod tests {
                 )
                 .expect("read")
                 .expect("the output");
-                automation::port_update(tx, port.id, None, None, None, None, None, Some(Some(path))).expect("its path");
+                automation::port_update(tx, port.id, None, None, None, None, None, Some(Some(path)), None).expect("its path");
             }
         })
     }
@@ -3997,6 +3997,7 @@ mod tests {
                 Some(Some("docs/out/summary.md")),
                 None,
                 Some(Some("out/summary.md")),
+                None,
             )
             .expect("put back");
             let notes = read::automation_port_by_name(
@@ -4008,7 +4009,7 @@ mod tests {
             )
             .expect("read")
             .expect("notes");
-            automation::port_update(tx, notes.id, None, None, None, None, None, Some(Some("notes.txt"))).expect("its path");
+            automation::port_update(tx, notes.id, None, None, None, None, None, Some(Some("notes.txt")), None).expect("its path");
         });
         let opening = ready(open(tx, run.id, def_of(tx, &run, &p.second).key(), None).expect("open"));
         let (dir, blobs) = a_room_on_disk(tag, true);
@@ -4273,7 +4274,7 @@ mod tests {
     }
 
     fn port(id: i64, name: &str, kind: AutomationPortKind, required: bool) -> RunDefPort {
-        RunDefPort { id, name: name.to_string(), kind, required, place_at: None, ext: None, fills: None, room_path: None }
+        RunDefPort { id, name: name.to_string(), kind, required, place_at: None, ext: None, fills: None, room_path: None, rewrites: None }
     }
 
     fn way_out(id: i64, name: &str, outs: Vec<RunDefPort>) -> RunDefExit {

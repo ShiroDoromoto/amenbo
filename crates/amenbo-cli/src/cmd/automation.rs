@@ -1048,7 +1048,7 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
                 false => room_path.as_deref().map(Some),
             };
             let p = store
-                .automation_port_update(id, name.as_deref(), kind, required, place_at, ext, room_path)
+                .automation_port_update(id, name.as_deref(), kind, required, place_at, ext, room_path, None)
                 .map_err(CliError::from)?;
             write_draft(flags, "automation.port-update", "automation_port", serde_json::to_value(&p).unwrap(), None, format!("✓ Updated port: {} ({})", p.name, p.id), Draft::of_port_owner(store, p.owner_kind, p.owner_id));
         }

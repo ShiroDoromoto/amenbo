@@ -1396,7 +1396,7 @@ pub fn automation_input_edit(
     let room_path = written_or_cleared(room_path.as_deref(), clear_room_path);
     with_store_mut(|store| {
         let id = input_row(store, owner, owner_id, &name)?;
-        store.automation_port_update(id, rename.as_deref(), kind, required, None, None, room_path)?;
+        store.automation_port_update(id, rename.as_deref(), kind, required, None, None, room_path, None)?;
         Ok(())
     })?;
     Ok(WriteAck::new(&["automations", "automationActions"]))
@@ -1848,7 +1848,7 @@ pub fn automation_output_edit(
         let id = found.map(|one| one.id).ok_or_else(|| {
             amenbo_core::Error::not_found(format!("way out {exit_id} hands on no output '{name}'"))
         })?;
-        store.automation_port_update(id, None, None, None, place_at, ext, room_path)?;
+        store.automation_port_update(id, None, None, None, place_at, ext, room_path, None)?;
         Ok(())
     })?;
     Ok(WriteAck::new(&["automations", "automationActions"]))
@@ -5950,6 +5950,7 @@ mod tests {
             ext: None,
             fills,
             room_path: None,
+            rewrites: None,
             created_at: amenbo_core::time::Timestamp::now(),
             updated_at: amenbo_core::time::Timestamp::now(),
         };

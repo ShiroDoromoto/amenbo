@@ -7,13 +7,18 @@
 //
 // **A role with a task is a desk**: one with a run in a seat, a task waiting for it to take, or a task
 // of it stopped until the task its round's failure was filed as closes.
-// The desks stand in as many columns as the pane's width holds, none narrower than 300px, each column
-// packed up to its top so a short desk leaves no gap under it. The role defined `i`th, counting those
-// with no task, stands in the column `i` modulo the number of columns, under the desks defined before it
-// there. A desk never moves for what it or the others are doing — not even when another role runs out of
-// tasks and its desk goes — as a desk that jumped to the top when a seat asked for a person would be a
-// desk the reader has to look for again; only a change in the pane's width moves it. Only the room the
-// desks are in scrolls; the pane's own place on the page stays.
+// The desks stand in rows from the top left, in the order they came, as many to a row as the pane's
+// width holds, none narrower than 300px; a row that is full goes on in the next. The desks of one row
+// are all as tall as its tallest, so a short desk's spare height is room inside it, not a gap beside
+// it. The pane keeps that order as one list of its own, with no time written down: a desk that comes is
+// put at its end — several at once, in the order their roles are defined in — and a desk whose role
+// runs out of tasks is taken out, the desks after it each moving up one place. So a desk that comes
+// moves no other, and a desk moves only for one before it going. What a desk or its seats are doing
+// never moves it. A pane opened, or brought back when the app starts again, begins in the order the
+// roles are defined in. A change in the pane's width changes how many stand in a row, never the order.
+// A desk moving to its new place slides there, one coming fades in and one going fades out, but none
+// for a reader who asks for less motion. Only the room the desks are in scrolls; the pane's own place on
+// the page stays.
 //
 // **A desk's head is one line, never wrapped**: the role's icon and name, "stops after the task" where
 // the role is held on its own, how many seats are at work out of its headcount, a small square per seat,
@@ -214,7 +219,7 @@ export type Desk = {
   /** The role's id, or null for a round under no role. */
   readonly role: number | null;
   /** Where the role stands among its automation's roles as they are defined, counting those with no
-   *  task, from 0: what puts it in its column. */
+   *  task, from 0: the order the desks of a pane just opened stand in, and that of desks coming at once. */
   readonly order: number;
   readonly name: string;
   /** The role's icon seed; null for none written, where it is drawn from its name. */
@@ -475,7 +480,7 @@ export function noticeOf(attns: readonly Attn[]): { what: string; stop: boolean 
 }
 
 /** The marks in the room `at`, where they stand on the page, from the top down — not in the order they
- *  are written in, which goes down one column and then the next. */
+ *  are written in, which goes along a row a desk at a time, every mark of one desk before the next's. */
 function marksIn(at: HTMLElement): Mark[] {
   return [...at.querySelectorAll<HTMLElement>("[data-attn]")].map((el) => {
     const box = el.getBoundingClientRect();
@@ -483,31 +488,34 @@ function marksIn(at: HTMLElement): Mark[] {
   }).sort((a, b) => a.top - b.top);
 }
 
-/** The narrowest a column of desks is drawn, and the room between two columns, in pixels. */
-const COLUMN = 300;
-const COLUMN_GAP = 12;
+/** The narrowest a desk is drawn, and the room between two desks side by side, in pixels. */
+const DESK = 300;
+const DESK_GAP = 12;
 
 /**
- * **How many columns of desks a room `width` pixels wide inside holds**, none narrower than `COLUMN`
- * with `COLUMN_GAP` between them, and never fewer than one: a room narrower than a column, or not laid
- * out yet, has one.
+ * **How many desks a row of a room `width` pixels wide inside holds**, none narrower than `DESK` with
+ * `DESK_GAP` between them, and never fewer than one: a room narrower than a desk, or not laid out yet,
+ * has one.
  */
 export function columnsOf(width: number): number {
-  return Math.max(1, Math.floor((width + COLUMN_GAP) / (COLUMN + COLUMN_GAP)));
+  return Math.max(1, Math.floor((width + DESK_GAP) / (DESK + DESK_GAP)));
 }
 
 /**
- * **The desks `desks` in `columns` columns**: the desk of the role defined `order`th in the column `order`
- * modulo `columns`, each column in the order the roles are defined in. A column with no desk is kept
- * empty, so no desk takes its place.
+ * **The desks `desks` in the order the pane stands them in**, given the roles of the desks it stood
+ * before, in their order — null where it has stood none yet, as on a pane just opened. The desks it
+ * stood before keep their order, those gone are taken out and the ones after them move up, and those
+ * come since are put at the end, in the order their roles are defined in. A pane that has stood none
+ * stands them all in that order.
  */
-export function columnsFor(desks: readonly Desk[], columns: number): Desk[][] {
-  const out = Array.from({ length: columns }, (): Desk[] => []);
-  for (const desk of [...desks].sort((a, b) => a.order - b.order)) out[desk.order % columns]!.push(desk);
-  return out;
+export function deskOrder(before: readonly (number | null)[] | null, desks: readonly Desk[]): Desk[] {
+  const byDefinition = (list: readonly Desk[]) => [...list].sort((a, b) => a.order - b.order);
+  if (before === null) return byDefinition(desks);
+  const kept = before.flatMap((role) => desks.filter((desk) => desk.role === role));
+  return [...kept, ...byDefinition(desks.filter((desk) => !before.includes(desk.role)))];
 }
 
-/** How many columns the room `room` holds, read again as it changes size. */
+/** How many desks a row of the room `room` holds, read again as it changes size. */
 function useColumns(room: RefObject<HTMLDivElement | null>): number {
   const [columns, setColumns] = useState(1);
   useLayoutEffect(() => {
@@ -525,6 +533,64 @@ function useColumns(room: RefObject<HTMLDivElement | null>): number {
     return () => watch.disconnect();
   }, [room]);
   return columns;
+}
+
+/** How long a desk takes to slide to its new place, and to fade in or out, in milliseconds. */
+const DESK_MOVE = 450;
+const DESK_FADE = 300;
+
+/**
+ * **The desks in the list `list` move to their places rather than jump**, measured after each draw: a
+ * desk standing somewhere new slides there from where it stood, one that came fades in and one gone
+ * fades out where it last stood. The desks of the first draw with any stand still, as do all where the
+ * reader asks for less motion or the page cannot animate.
+ */
+function useDeskMotion(list: RefObject<HTMLUListElement | null>): void {
+  const was = useRef<Map<string, { el: HTMLElement; x: number; y: number; w: number; h: number }> | null>(null);
+  useLayoutEffect(() => {
+    const at = list.current;
+    if (at === null) {
+      // No desk is drawn: those that come next are a first draw again.
+      was.current = null;
+      return;
+    }
+    const before = was.current;
+    const now = new Map<string, { el: HTMLElement; x: number; y: number; w: number; h: number }>();
+    for (const el of at.querySelectorAll<HTMLElement>(":scope > .runroles__desk:not([data-leaving])")) {
+      now.set(el.dataset.role ?? "run", { el, x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight });
+    }
+    was.current = now;
+    const still = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (before === null || still || typeof at.animate !== "function") return;
+    for (const [key, one] of now) {
+      const old = before.get(key);
+      if (old === undefined) {
+        one.el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: DESK_FADE, easing: "ease" });
+      } else if (old.el === one.el && (Math.abs(old.x - one.x) > 1 || Math.abs(old.y - one.y) > 1)) {
+        one.el.animate(
+          [{ transform: `translate(${old.x - one.x}px, ${old.y - one.y}px)` }, { transform: "none" }],
+          { duration: DESK_MOVE, easing: "ease" },
+        );
+      }
+    }
+    // A desk gone is no longer React's: it is put back where it stood, out of the flow, as a picture
+    // only — no mark of it counted, nothing in it pressed — and taken away once faded.
+    for (const [key, old] of before) {
+      if (now.has(key) || old.el.isConnected) continue;
+      const ghost = old.el;
+      ghost.setAttribute("data-leaving", "");
+      ghost.setAttribute("aria-hidden", "true");
+      ghost.inert = true;
+      for (const mark of ghost.querySelectorAll("[data-attn]")) mark.removeAttribute("data-attn");
+      Object.assign(ghost.style, {
+        position: "absolute", left: `${old.x}px`, top: `${old.y}px`, width: `${old.w}px`, height: `${old.h}px`,
+        pointerEvents: "none", margin: "0",
+      });
+      at.appendChild(ghost);
+      const fade = ghost.animate([{ opacity: 1 }, { opacity: 0 }], { duration: DESK_FADE, easing: "ease", fill: "forwards" });
+      fade.onfinish = () => ghost.remove();
+    }
+  });
 }
 
 /** What is out of sight above and below the room `room`, read again only as it scrolls or changes size. */
@@ -1040,9 +1106,16 @@ export const RunRoles = memo(
     );
     // The one role whose menu is open, and where; one at a time.
     const [menu, setMenu] = useState<{ role: number | null; at: { x: number; y: number } } | null>(null);
+    // The roles of the desks drawn last, in the order they stood in; null before any was drawn, so a
+    // pane opened or brought back begins in the order the roles are defined in.
+    const placed = useRef<(number | null)[] | null>(null);
+    const ordered = useMemo(() => deskOrder(placed.current, desks), [desks]);
+    placed.current = ordered.map((desk) => desk.role);
     const room = useRef<HTMLDivElement>(null);
+    const list = useRef<HTMLUListElement>(null);
     const unseen = useUnseen(room);
-    // No more columns than the automation has roles: a column no role can stand in is not drawn.
+    useDeskMotion(list);
+    // No more to a row than the automation has roles: a place in it no role can stand in is not drawn.
     const columns = Math.min(useColumns(room), Math.max(1, desks.length + idle.length));
     const jump = (up: boolean) => {
       if (room.current !== null) scrollToUnseen(room.current, up);
@@ -1064,24 +1137,20 @@ export const RunRoles = memo(
             {desks.length === 0 ? (
               !reading && <p className="runroles__none">{t("auto.run.roles.none")}</p>
             ) : (
-              <div className="runroles__desks" style={{ "--runroles-columns": columns } as CSSProperties}>
-                {columnsFor(desks, columns).map((column, index) => (
-                  <ul key={index} className="runroles__column">
-                    {column.map((desk) => (
-                      <DeskView
-                        key={desk.role ?? "run"}
-                        desk={desk}
-                        front={run?.run ?? null}
-                        now={now}
-                        silenceAt={silenceAt}
-                        onOpen={onOpen}
-                        menuAt={menu !== null && menu.role === desk.role ? menu.at : null}
-                        onMenu={(at) => setMenu(at === null ? null : { role: desk.role, at })}
-                      />
-                    ))}
-                  </ul>
+              <ul className="runroles__desks" ref={list} style={{ "--runroles-columns": columns } as CSSProperties}>
+                {ordered.map((desk) => (
+                  <DeskView
+                    key={desk.role ?? "run"}
+                    desk={desk}
+                    front={run?.run ?? null}
+                    now={now}
+                    silenceAt={silenceAt}
+                    onOpen={onOpen}
+                    menuAt={menu !== null && menu.role === desk.role ? menu.at : null}
+                    onMenu={(at) => setMenu(at === null ? null : { role: desk.role, at })}
+                  />
                 ))}
-              </div>
+              </ul>
             )}
             {/* In the room, under the desks: however many it holds, it scrolls with them and never
                 takes their height. */}

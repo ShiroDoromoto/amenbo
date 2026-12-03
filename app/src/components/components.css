@@ -2906,10 +2906,12 @@ button.feed__target:hover { color: var(--c-accent); }
 .runroles__unseen[data-edge="bottom"] { bottom: 6px; }
 .runroles__unseen[data-stop] { border-color: var(--c-stop); color: var(--c-stop); }
 .runroles__unseen:focus-visible { outline: 2px solid var(--c-accent); outline-offset: 2px; }
+/* The desks in rows, in the order they came; those of one row as tall as its tallest, their content at
+   the top. A desk fading out is laid over the list where it stood, which needs the list to place it. */
 .runroles__desks {
-  display: grid; grid-template-columns: repeat(var(--runroles-columns, 1), minmax(0, 1fr)); gap: 12px; align-items: start;
+  position: relative; list-style: none; margin: 0; padding: 0;
+  display: grid; grid-template-columns: repeat(var(--runroles-columns, 1), minmax(0, 1fr)); gap: 12px; align-items: stretch;
 }
-.runroles__column { list-style: none; margin: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
 /* One role with a task. A seat that may wait for a person draws its border in the person's colour,
    twice as heavy — inset, so nothing moves; a task of it stopped, in the stop colour; one whose terminal
    has gone quiet, in the heed colour. A role that takes no new task is dashed. */

@@ -4172,7 +4172,7 @@ pub fn step_file_update(
     }
     if let Some(room_path) = room_path {
         let step = live_step(tx, before.step_id)?;
-        after.room_path = room_path_written(tx, &step, RoomHolder::File(id), room_path)?;
+        after.room_path = room_path_written(tx, &step, RoomHolder::File(id), None, room_path)?;
     }
     after.updated_at = Timestamp::now();
     emit_update(tx, record::automation_step_file(&before), record::automation_step_file(&after))?;
@@ -4781,7 +4781,10 @@ pub fn port_update(
     let step = room_step_of_port(tx, &after)?;
     if let Some(room_path) = room_path {
         after.room_path = match &step {
-            Some(step) if room_port(&after) => room_path_written(tx, step, RoomHolder::Port(id), room_path)?,
+            Some(step) if room_port(&after) => {
+                let exit = (after.owner_kind == AutomationPortOwner::Exit).then_some(after.owner_id);
+                room_path_written(tx, step, RoomHolder::Port(id), exit, room_path)?
+            }
             _ if room_path.is_none() => None,
             _ => return Err(not_a_room_port(&after)),
         };
@@ -4852,10 +4855,12 @@ enum RoomHolder {
     File(i64),
 }
 
-/// One file a clean-room step has in its room: the row it belongs to, how a refusal names that row, and
-/// the path it says, or `None` where it says none yet.
+/// One file a clean-room step has in its room: the row it belongs to, the way out it is an output of
+/// (`None` for an input or a file the step is handed), how a refusal names that row, and the path it
+/// says, or `None` where it says none yet.
 struct RoomPath {
     holder: RoomHolder,
+    exit: Option<i64>,
     said: String,
     path: Option<String>,
 }
@@ -4907,9 +4912,10 @@ fn checked_room_port(port: &AutomationPort, on_a_step: bool) -> Result<()> {
 }
 
 /// **Where a file of a clean-room step goes inside the room**, as `holder` is to be written with it
-/// (`AMB-D-1240`): `None` takes it off. A path is one file, relative to the room's temporary folder
-/// ([`checked_path_inside`]), and is refused where it overlaps another path of the same step
-/// ([`room_paths_overlap`]). Refused on a step not run in a clean room: no room is made for it.
+/// (`AMB-D-1240`): `None` takes it off. `exit` is the way out `holder` is an output of, `None` for an
+/// input or a file the step is handed. A path is one file, relative to the room's temporary folder
+/// ([`checked_path_inside`]), and is refused where it clashes with another path of the same step
+/// ([`room_paths_clash`]). Refused on a step not run in a clean room: no room is made for it.
 ///
 /// **A step taken out of its clean room keeps the paths it had.** Nothing reads them outside a room, and
 /// they are there again when it is put back in.
@@ -4917,6 +4923,7 @@ fn room_path_written(
     tx: &WriteTx<'_>,
     step: &AutomationStep,
     holder: RoomHolder,
+    exit: Option<i64>,
     room_path: Option<&str>,
 ) -> Result<Option<String>> {
     let Some(path) = room_path else { return Ok(None) };
@@ -4932,7 +4939,7 @@ fn room_path_written(
     let one = paths.iter().find(|p| p.holder == holder).map_or("this file", |p| p.said.as_str());
     for other in paths.iter().filter(|p| p.holder != holder) {
         let Some(theirs) = other.path.as_deref() else { continue };
-        if room_paths_overlap(&path, theirs) {
+        if room_paths_clash(exit, &path, other.exit, theirs) {
             return Err(room_paths_collide(&step.name, one, &path, &other.said, theirs));
         }
     }
@@ -4945,20 +4952,22 @@ fn room_paths_collide(step: &str, one: &str, path: &str, other: &str, theirs: &s
     Error::invalid(format!(
         "in step '{step}', {one} goes to '{path}' inside the clean room, which overlaps '{theirs}', where \
          {other} goes — give each file a path of its own (two paths that differ only in upper and lower \
-         case are the same path, and a file cannot sit where another path makes a folder)"
+         case are the same path, and a file cannot sit where another path makes a folder; only outputs \
+         of different ways out may share one path)"
     ))
 }
 
 /// **Every file a clean-room step has in its room**, with the path each says, in the order its inputs,
-/// the outputs of its ways out but the error one, and the files it is handed are listed: what overlap
-/// is asked of, and what a save asks to say a path.
+/// the outputs of its ways out but the error one, and the files it is handed are listed: what a clash
+/// is asked of ([`room_paths_clash`]), and what a save asks to say a path. Each output carries the id of
+/// its way out.
 fn room_paths_of_step(conn: &Connection, step_id: i64) -> Result<Vec<RoomPath>> {
     let (into, out) = (AutomationPortDirection::In, AutomationPortDirection::Out);
     let mut paths = Vec::new();
     for port in read::automation_ports_of(conn, AutomationPortOwner::Step, step_id, into)? {
         if room_port(&port) {
             let said = format!("the input '{}'", port.name);
-            paths.push(RoomPath { holder: RoomHolder::Port(port.id), said, path: port.room_path });
+            paths.push(RoomPath { holder: RoomHolder::Port(port.id), exit: None, said, path: port.room_path });
         }
     }
     let ways_out = read::automation_exits_of(conn, AutomationOwner::Step, step_id)?;
@@ -4966,13 +4975,14 @@ fn room_paths_of_step(conn: &Connection, step_id: i64) -> Result<Vec<RoomPath>> 
         for port in read::automation_ports_of(conn, AutomationPortOwner::Exit, exit.id, out)? {
             if room_port(&port) {
                 let said = format!("the output '{}' of the way out '{}'", port.name, exit.name);
-                paths.push(RoomPath { holder: RoomHolder::Port(port.id), said, path: port.room_path });
+                let (holder, exit) = (RoomHolder::Port(port.id), Some(exit.id));
+                paths.push(RoomPath { holder, exit, said, path: port.room_path });
             }
         }
     }
     for file in read::automation_step_files_of(conn, step_id)? {
         let said = format!("the file '{}'", file.name);
-        paths.push(RoomPath { holder: RoomHolder::File(file.id), said, path: file.room_path });
+        paths.push(RoomPath { holder: RoomHolder::File(file.id), exit: None, said, path: file.room_path });
     }
     Ok(paths)
 }
@@ -4981,22 +4991,37 @@ fn room_paths_of_step(conn: &Connection, step_id: i64) -> Result<Vec<RoomPath>> 
 /// makes a folder (`src` and `src/score.abc`). Upper and lower case are not told apart, since the folder
 /// may be on a disk that does not tell them apart, and `.` is read past.
 pub(crate) fn room_paths_overlap(a: &str, b: &str) -> bool {
-    let parts = |path: &str| -> Vec<String> {
-        std::path::Path::new(path)
-            .components()
-            .filter_map(|part| match part {
-                std::path::Component::Normal(name) => Some(name.to_string_lossy().to_lowercase()),
-                _ => None,
-            })
-            .collect()
-    };
-    let (a, b) = (parts(a), parts(b));
+    let (a, b) = (room_path_parts(a), room_path_parts(b));
     let shorter = a.len().min(b.len());
     a[..shorter] == b[..shorter]
 }
 
-/// **Every clean-room step of an action says where each of its files goes, and no two of them overlap**
-/// (`AMB-D-1240`) — asked by [`action_save`], since a port or a file is written one row at a time.
+/// The names a path inside the clean room is made of, in lower case, with `.` read past.
+fn room_path_parts(path: &str) -> Vec<String> {
+    std::path::Path::new(path)
+        .components()
+        .filter_map(|part| match part {
+            std::path::Component::Normal(name) => Some(name.to_string_lossy().to_lowercase()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// **Whether two paths of one clean-room step may not both be said** (`AMB-D-1245`): they overlap
+/// ([`room_paths_overlap`]), unless both are outputs of different ways out (`one_exit`, `their_exit`)
+/// and name the same file. Only one way out is taken, so its outputs read the file alone. Where one path
+/// makes a folder of the other, it is refused all the same: the file cannot be read back out.
+fn room_paths_clash(one_exit: Option<i64>, path: &str, their_exit: Option<i64>, theirs: &str) -> bool {
+    if !room_paths_overlap(path, theirs) {
+        return false;
+    }
+    let apart = matches!((one_exit, their_exit), (Some(one), Some(their)) if one != their);
+    !(apart && room_path_parts(path) == room_path_parts(theirs))
+}
+
+/// **Every clean-room step of an action says where each of its files goes, and no two of them clash**
+/// (`AMB-D-1240`, [`room_paths_clash`]) — asked by [`action_save`], since a port or a file is written
+/// one row at a time.
 ///
 /// A file with no path is refused on every save: a store written before the path existed is given one on
 /// every row by v163.
@@ -5015,11 +5040,12 @@ fn room_paths_checked(conn: &Connection, action_id: i64) -> Result<()> {
                 missing.join(", ")
             )));
         }
-        let said: Vec<(&str, &str)> =
-            paths.iter().filter_map(|p| Some((p.said.as_str(), p.path.as_deref()?))).collect();
-        for (i, &(one, path)) in said.iter().enumerate() {
-            let later = said[i + 1..].iter().find(|&&(_, theirs)| room_paths_overlap(path, theirs));
-            if let Some(&(other, theirs)) = later {
+        let said: Vec<(Option<i64>, &str, &str)> =
+            paths.iter().filter_map(|p| Some((p.exit, p.said.as_str(), p.path.as_deref()?))).collect();
+        for (i, &(exit, one, path)) in said.iter().enumerate() {
+            let later =
+                said[i + 1..].iter().find(|&&(their_exit, _, theirs)| room_paths_clash(exit, path, their_exit, theirs));
+            if let Some(&(_, other, theirs)) = later {
                 return Err(room_paths_collide(&step.name, one, path, other, theirs));
             }
         }
@@ -9602,9 +9628,10 @@ mod tests {
     /// carrying a value or a file, a file output of one of its ways out, and a file it is handed, each at
     /// a path of its own, folders and all. An empty path, an absolute one, a `..` and a folder are
     /// refused, as is a path that overlaps another of the same step — the same file whatever its upper
-    /// and lower case, or one sitting where the other makes a folder. A value output, an output on the
-    /// error way out, an action's input and a step outside a clean room say none. A refusal writes
-    /// nothing.
+    /// and lower case, or one sitting where the other makes a folder. Outputs of different ways out may
+    /// name the same file (`AMB-D-1245`), but not one where the other makes a folder. A value output, an
+    /// output on the error way out, an action's input and a step outside a clean room say none. A refusal
+    /// writes nothing.
     #[test]
     fn a_clean_room_step_says_where_its_files_go_inside_the_room() {
         with_tx(|tx| {
@@ -9648,6 +9675,19 @@ mod tests {
             assert!(refused(why.id, "why.md"), "a step that fell over writes nothing in the room");
             let taken = step_file_update(tx, spec.id, None, None, None, Some(Some("OUT/clean.abc")));
             assert!(matches!(taken, Err(Error::Invalid(_))), "a file overlaps an output too");
+
+            let twin = port_add(tx, AutomationPortOwner::Exit, done.id, out, "控え", file, false).expect("output");
+            assert!(refused(twin.id, "OUT/clean.abc"), "two outputs of one way out may not share a file");
+            let found = exit_add(tx, AutomationOwner::Step, step.id, Some("見つけた")).expect("another way out");
+            let other = port_add(tx, AutomationPortOwner::Exit, found.id, out, "清書", file, true).expect("output");
+            for path in ["out", "out/clean.abc/more.abc", "src/score.abc", "docs/spec.md"] {
+                assert!(refused(other.id, path), "a folder, an input and a file stay refused: {path:?}");
+            }
+            let shared = port_update(tx, other.id, None, None, None, None, None, Some(Some("OUT/clean.abc")))
+                .expect("an output of another way out may name the same file");
+            assert_eq!(shared.room_path.as_deref(), Some("OUT/clean.abc"));
+            port_delete(tx, other.id).expect("take it off");
+            exit_delete(tx, found.id).expect("take the way out off");
             assert_eq!(live_port(tx, sample.id).unwrap().room_path, None, "a refusal writes nothing");
             assert_eq!(live_port(tx, points.id).unwrap().room_path, None);
             assert_eq!(live_step_file(tx, spec.id).unwrap().room_path.as_deref(), Some("docs/spec.md"));
@@ -9744,6 +9784,31 @@ mod tests {
                 matches!(&refused, Err(Error::Invalid(m)) if m.to_string().contains("楽譜")),
                 "an action saved before is asked too: {refused:?}"
             );
+        });
+    }
+
+    /// **A save lets outputs of different ways out of a clean-room step name the same file**
+    /// (`AMB-D-1245`): only one way out is taken, so its outputs read the file alone.
+    #[test]
+    fn a_save_lets_outputs_of_different_ways_out_share_a_file_in_the_room() {
+        with_tx(|tx| {
+            let action = action_add(tx, None, "確かめる", "").expect("add action");
+            let step = fill(tx, action.id);
+            step_update(tx, step.id, None, None, None, None, None, None, None, None, None, None, None, Some(true))
+                .expect("into a clean room");
+            let (out, file) = (AutomationPortDirection::Out, AutomationPortKind::File);
+            let done = read::automation_exit_by_name(tx.conn(), AutomationOwner::Step, step.id, None)
+                .unwrap()
+                .expect("the done way out");
+            let found = exit_add(tx, AutomationOwner::Step, step.id, Some("見つけた")).expect("another way out");
+            let ends = EdgeTarget::Exit(Some(DONE_EXIT.into()));
+            edge_add(tx, AutomationPictureOwner::Action, step.id, Some("見つけた"), ends, None)
+                .expect("lead the way out out of the action");
+            let plan = port_add(tx, AutomationPortOwner::Exit, done.id, out, "計画", file, true).expect("output");
+            let again = port_add(tx, AutomationPortOwner::Exit, found.id, out, "計画", file, true).expect("output");
+            port_update(tx, plan.id, None, None, None, None, None, Some(Some("plan.md"))).expect("say where");
+            port_update(tx, again.id, None, None, None, None, None, Some(Some("Plan.md"))).expect("the same file");
+            action_save(tx, action.id).expect("outputs of different ways out share a file");
         });
     }
 

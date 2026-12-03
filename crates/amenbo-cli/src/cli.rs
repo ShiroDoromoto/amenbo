@@ -2321,16 +2321,13 @@ pub enum AutomationCmd {
         /// where it is, one file relative to the step's working folder
         #[arg(long)]
         path: String,
-        /// let the step go on without it where it is not there
-        #[arg(long)]
-        optional: bool,
         /// where it goes inside the clean room, relative to the room's folder, as `docs/spec.md` (a step
         /// run in a clean room only)
         #[arg(long, value_name = "PATH")]
         room_path: Option<String>,
     },
-    /// Change a file a step reads: its name, where it is, whether it is optional, or where it goes
-    /// inside the clean room (only the given fields change)
+    /// Change a file a step reads: its name, where it is, or where it goes inside the clean room (only
+    /// the given fields change)
     StepFileUpdate {
         /// file to read id
         id: i64,
@@ -2339,9 +2336,6 @@ pub enum AutomationCmd {
         /// where it is, one file relative to the step's working folder
         #[arg(long)]
         path: Option<String>,
-        /// whether the step goes on without it where it is not there (`--optional true|false`)
-        #[arg(long)]
-        optional: Option<bool>,
         /// where it goes inside the clean room, relative to the room's folder, as `docs/spec.md` (a step
         /// run in a clean room only)
         #[arg(long, value_name = "PATH", conflicts_with = "clear_room_path")]

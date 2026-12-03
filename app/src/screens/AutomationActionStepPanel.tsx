@@ -103,6 +103,7 @@ import type {
   AutomationActionDetailDto,
   AutomationExitDto,
   AutomationPortDto,
+  AutomationRewriteDto,
   AutomationStepDto,
   AutomationStepFileDto,
   AutomationStepMcpDto,
@@ -164,7 +165,7 @@ function ExitCard({
             declared
               .filter((port) => port.kind === "file")
               .map((port) => (
-                <OutputFileFields key={port.name} exit={exit} port={port} inRoom={!isError} run={run} />
+                <OutputFileFields key={port.name} step={step} exit={exit} port={port} inRoom={!isError} run={run} />
               ))}
           <NextRow
             graph={actionGraph(action)!}
@@ -211,13 +212,20 @@ function byFill(outputs: AutomationPortDto[]): AutomationPortDto[] {
  * other than the error one, where it is written inside the room's temporary folder — each written when
  * the caret leaves its box. A box emptied takes what it held away; whether a path stays inside its
  * folder and an extension starts with its dot is core's to say.
+ *
+ * **On a way out other than the error one, it also picks the file of the room the output rewrites in
+ * place** (`AMB-D-1245`): an input of the step carrying a file, or a file the step reads. An output
+ * that rewrites one has no path of its own, so its box gives way to the path of the file it rewrites,
+ * read only. Picking nothing brings the box back, empty.
  */
 function OutputFileFields({
+  step,
   exit,
   port,
   inRoom,
   run,
 }: {
+  step: AutomationStepDto;
   exit: AutomationExitDto;
   port: AutomationPortDto;
   /** Whether the output has a file in the room — not on the error way out, whose step wrote nothing. */
@@ -259,6 +267,13 @@ function OutputFileFields({
         />
       </label>
       {inRoom && (
+        <RewritesField
+          step={step}
+          port={port}
+          onPick={(to) => void run(editAutomationOutput(exit.id, port.name, { rewrites: to }))}
+        />
+      )}
+      {inRoom && port.rewrites === undefined && (
         <RoomPathField
           held={port.roomPath}
           name={port.name}
@@ -266,6 +281,79 @@ function OutputFileFields({
         />
       )}
     </div>
+  );
+}
+
+/** The key a file of the room is picked by: an input and a file the step reads may share a name. */
+const rewriteKey = (rewrite: AutomationRewriteDto) => `${rewrite.kind}:${rewrite.name}`;
+
+/**
+ * **The file of the room a file output rewrites in place** (`AMB-D-1245`), picked from the step's
+ * inputs carrying a file and the files it reads — a value is never rewritten. Under it, where a file is
+ * picked, the path that file is put at inside the room, which the output is read from.
+ */
+function RewritesField({
+  step,
+  port,
+  onPick,
+}: {
+  step: AutomationStepDto;
+  port: AutomationPortDto;
+  onPick: (to: AutomationRewriteDto | null) => void;
+}) {
+  const inputs = step.inputs.filter((input) => input.kind === "file");
+  const choices: AutomationRewriteDto[] = [
+    ...inputs.map((input) => ({ kind: "input" as const, name: input.name })),
+    ...step.files.map((file) => ({ kind: "file" as const, name: file.name })),
+  ];
+  const picked = port.rewrites;
+  const roomPath =
+    picked === undefined
+      ? undefined
+      : picked.kind === "input"
+        ? inputs.find((input) => input.name === picked.name)?.roomPath
+        : step.files.find((file) => file.name === picked.name)?.roomPath;
+  return (
+    <>
+      <label className="autostep__pair">
+        <span className="autostep__label">{t("auto.step.rewrites")}</span>
+        <select
+          aria-label={tf("auto.step.rewritesOf", { name: port.name })}
+          value={picked === undefined ? "" : rewriteKey(picked)}
+          onChange={(e) => onPick(choices.find((one) => rewriteKey(one) === e.target.value) ?? null)}
+        >
+          <option value="">{t("auto.step.rewritesNone")}</option>
+          {inputs.length > 0 && (
+            <optgroup label={t("auto.decl.inputs")}>
+              {inputs.map((input) => (
+                <option key={input.name} value={rewriteKey({ kind: "input", name: input.name })}>
+                  {input.name}
+                </option>
+              ))}
+            </optgroup>
+          )}
+          {step.files.length > 0 && (
+            <optgroup label={t("auto.step.files")}>
+              {step.files.map((file) => (
+                <option key={file.id} value={rewriteKey({ kind: "file", name: file.name })}>
+                  {file.name}
+                </option>
+              ))}
+            </optgroup>
+          )}
+        </select>
+      </label>
+      {picked !== undefined && (
+        <div className="autostep__pair">
+          <span className="autostep__label">{t("auto.step.roomPath")}</span>
+          {roomPath === undefined ? (
+            <span className="autostep__hint">{t("auto.step.rewritesPathNone")}</span>
+          ) : (
+            <span className="autostep__mono">{roomPath}</span>
+          )}
+        </div>
+      )}
+    </>
   );
 }
 

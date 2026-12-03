@@ -1300,7 +1300,6 @@ export const zhHant: Translation = {
     "auto.step.files": "讀取的檔案",
     "auto.step.fileName": "名稱",
     "auto.step.filePath": "相對路徑",
-    "auto.step.fileOptional": "如果存在",
     "auto.step.placeAt": "複製到",
     "auto.step.placeAtOf": "{name} 的複製位置",
     "auto.step.placeAtNone": "不複製（工作資料夾內的路徑）",

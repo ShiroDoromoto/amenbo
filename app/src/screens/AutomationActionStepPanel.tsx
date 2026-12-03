@@ -480,11 +480,6 @@ function FileRow({ file, run }: { file: AutomationStepFileDto; run: Run }) {
         name={file.name}
         onWrite={(to) => void run(editAutomationStepFile(file.id, { roomPath: to }))}
       />
-      <Switch
-        label={t("auto.step.fileOptional")}
-        checked={file.optional}
-        onChange={(to) => void run(editAutomationStepFile(file.id, { optional: to }))}
-      />
       <button type="button" className="btn" onClick={() => void run(removeAutomationStepFile(file.id))}>
         {t("auto.step.remove")}
       </button>
@@ -493,8 +488,8 @@ function FileRow({ file, run }: { file: AutomationStepFileDto; run: Run }) {
 }
 
 /**
- * The row a file is added in, opened by the heading's "＋ add": a name and a path, both owed, and
- * whether it may be missing. What was typed stays through a refusal, so it can be fixed in place.
+ * The row a file is added in, opened by the heading's "＋ add": a name and a path, both owed. What
+ * was typed stays through a refusal, so it can be fixed in place.
  */
 function FileAdd({
   stepId,
@@ -507,11 +502,10 @@ function FileAdd({
 }) {
   const [name, setName] = useState("");
   const [path, setPath] = useState("");
-  const [optional, setOptional] = useState(false);
   const ready = name.trim() !== "" && path.trim() !== "";
   const add = async () => {
     if (!ready) return;
-    if (await run(addAutomationStepFile(stepId, { name: name.trim(), path: path.trim(), optional }))) {
+    if (await run(addAutomationStepFile(stepId, { name: name.trim(), path: path.trim() }))) {
       onClose();
     }
   };
@@ -540,7 +534,6 @@ function FileAdd({
         onChange={(e) => setPath(e.target.value)}
         onKeyDown={keys}
       />
-      <Switch label={t("auto.step.fileOptional")} checked={optional} onChange={setOptional} />
       <button type="button" className="btn" disabled={!ready} onClick={() => void add()}>
         {t("auto.step.add")}
       </button>

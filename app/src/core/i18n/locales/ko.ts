@@ -1295,7 +1295,6 @@ export const ko: Translation = {
     "auto.step.files": "읽게 할 파일",
     "auto.step.fileName": "이름",
     "auto.step.filePath": "상대 경로",
-    "auto.step.fileOptional": "있으면",
     "auto.step.placeAt": "복사 위치",
     "auto.step.placeAtOf": "{name}의 복사 위치",
     "auto.step.placeAtNone": "복사하지 않음(작업 폴더 안의 상대 경로)",

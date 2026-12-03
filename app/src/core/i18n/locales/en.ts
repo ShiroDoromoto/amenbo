@@ -1543,7 +1543,6 @@ const ui = {
   "auto.step.files": "Files it reads",
   "auto.step.fileName": "Name",
   "auto.step.filePath": "Relative path",
-  "auto.step.fileOptional": "If present",
   "auto.step.placeAt": "Copy to",
   "auto.step.placeAtOf": "Where {name} is copied to",
   "auto.step.placeAtNone": "Not copied (a path inside the working folder)",

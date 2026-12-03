@@ -1298,7 +1298,6 @@ export const nl: Translation = {
     "auto.step.files": "Bestanden om te lezen",
     "auto.step.fileName": "Naam",
     "auto.step.filePath": "Relatief pad",
-    "auto.step.fileOptional": "Indien aanwezig",
     "auto.step.placeAt": "Kopiëren naar",
     "auto.step.placeAtOf": "Waar {name} naartoe wordt gekopieerd",
     "auto.step.placeAtNone": "Niet gekopieerd (pad binnen de werkmap)",

@@ -1310,7 +1310,6 @@ export const es: Translation = {
     "auto.step.files": "Archivos que lee",
     "auto.step.fileName": "Nombre",
     "auto.step.filePath": "Ruta relativa",
-    "auto.step.fileOptional": "Si existe",
     "auto.step.placeAt": "Copiar a",
     "auto.step.placeAtOf": "Dónde se copia {name}",
     "auto.step.placeAtNone": "No se copia (ruta dentro de la carpeta de trabajo)",

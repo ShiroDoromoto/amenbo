@@ -1298,7 +1298,6 @@ export const hi: Translation = {
     "auto.step.files": "पढ़ने वाली फ़ाइलें",
     "auto.step.fileName": "नाम",
     "auto.step.filePath": "सापेक्ष पथ",
-    "auto.step.fileOptional": "यदि मौजूद हो",
     "auto.step.placeAt": "यहाँ कॉपी करें",
     "auto.step.placeAtOf": "{name} कहाँ कॉपी होगा",
     "auto.step.placeAtNone": "कॉपी नहीं होगा (कार्य फ़ोल्डर के भीतर का पथ)",

@@ -1315,7 +1315,6 @@ export const ru: Translation = {
     "auto.step.files": "Файлы для чтения",
     "auto.step.fileName": "Имя",
     "auto.step.filePath": "Относительный путь",
-    "auto.step.fileOptional": "Если есть",
     "auto.step.placeAt": "Копировать в",
     "auto.step.placeAtOf": "Куда копируется {name}",
     "auto.step.placeAtNone": "Не копируется (путь внутри рабочей папки)",

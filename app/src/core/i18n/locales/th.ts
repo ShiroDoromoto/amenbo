@@ -1299,7 +1299,6 @@ export const th: Translation = {
     "auto.step.files": "ไฟล์ที่ให้อ่าน",
     "auto.step.fileName": "ชื่อ",
     "auto.step.filePath": "พาธสัมพัทธ์",
-    "auto.step.fileOptional": "ถ้ามี",
     "auto.step.placeAt": "คัดลอกไปที่",
     "auto.step.placeAtOf": "ตำแหน่งที่คัดลอก {name}",
     "auto.step.placeAtNone": "ไม่คัดลอก (พาธภายในโฟลเดอร์ทำงาน)",

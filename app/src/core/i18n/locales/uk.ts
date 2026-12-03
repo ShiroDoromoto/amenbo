@@ -1315,7 +1315,6 @@ export const uk: Translation = {
     "auto.step.files": "Файли для читання",
     "auto.step.fileName": "Назва",
     "auto.step.filePath": "Відносний шлях",
-    "auto.step.fileOptional": "Якщо є",
     "auto.step.placeAt": "Копіювати до",
     "auto.step.placeAtOf": "Куди копіюється {name}",
     "auto.step.placeAtNone": "Не копіюється (шлях у робочій теці)",

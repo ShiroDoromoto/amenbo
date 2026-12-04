@@ -218,7 +218,7 @@ notify-rust = "4"
 # were released together: `windows-core` 0.100.0 exists with no `windows` past 0.62.2 to pair with
 # it, and taking it alone is what broke the Windows leg on 2026-09-12. .github/dependabot.yml holds
 # `windows-core` to patch bumps so the bot cannot repeat that.
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
   "Win32_Foundation",
   "Win32_System_Com",
   "Win32_UI_Shell",

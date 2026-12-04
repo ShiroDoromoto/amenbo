@@ -14,6 +14,10 @@
 #                        opens the pull request from that commit against main; and turns auto-merge
 #                        on with a merge commit
 #
+# It fetches origin with --prune before reading anything, so a branch deleted on origin, as one is when
+# the task's earlier pull request was merged, loses its stale remote-tracking ref; --force-with-lease
+# would otherwise expect the branch where it last was and turn the push down as stale info.
+#
 # The commits are folded onto the point the branch left main at (`git merge-base`), not onto
 # origin/main, so a branch behind main does not take main's newer changes back out.
 #
@@ -41,7 +45,7 @@ branch=$(git branch --show-current)
 [ -n "$branch" ] || die "worktree $worktree がどのブランチにもいません"
 [ "$branch" != main ] || die "worktree $worktree は main にいます。main からはプルリクエストを作りません"
 
-git fetch origin -q || die "origin を fetch できませんでした"
+git fetch --prune origin -q || die "origin を fetch できませんでした"
 
 opened() { leave 完了 "$(jq -n --arg n "$1" '{"PR": $n}')" "$2"; }
 

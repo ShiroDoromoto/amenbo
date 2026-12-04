@@ -114,6 +114,12 @@ jobs:
       - name: Test run-full-ci.sh and push-tag.sh
         run: scripts/automation/release-gates.test.sh
 
+      # open-pr.sh pushes a task branch again after its earlier pull request was merged and the branch
+      # deleted, which a stale remote-tracking ref once turned down. Its cases run against a stand-in `gh` and
+      # a local origin.
+      - name: Test open-pr.sh
+        run: scripts/automation/open-pr.test.sh
+
   cargo-audit:
     name: cargo audit (RustSec)
     runs-on: ubuntu-latest

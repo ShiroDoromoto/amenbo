@@ -139,7 +139,7 @@ fn failed(e: tauri::Error) -> CmdError {
 ///
 /// **What is allowed is the clipboard alone.** The same signal carries geolocation, the camera, the
 /// microphone and desktop notifications, so a handler that said yes to whatever it was handed would
-/// give the page all of them. `webkit2gtk` 2.0.2 has no `ClipboardPermissionRequest` type to match
+/// give the page all of them. `webkit2gtk` 3.1 has no `ClipboardPermissionRequest` type to match
 /// on, so the one request that is answered is picked out by the GType name the engine gives it;
 /// everything else is left alone, and left alone is the refusal WebKit already defaults to.
 ///

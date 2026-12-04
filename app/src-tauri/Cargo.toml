@@ -13,7 +13,7 @@ name = "app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2.6.3", features = [] }
+tauri-build = { version = "2.8.0", features = [] }
 
 [dependencies]
 serde_json = "1.0"
@@ -23,7 +23,7 @@ serde = { version = "1.0", features = ["derive"] }
 # export test the derive writes.
 ts-rs = "12"
 log = "0.4"
-tauri = { version = "2.11.3", features = [] }
+tauri = { version = "2.13.0", features = [] }
 tauri-plugin-log = "2"
 # The folder picker ("open a folder" = the GUI's way to bind an existing store).
 tauri-plugin-dialog = "2"
@@ -130,13 +130,13 @@ tauri-plugin-single-instance = "2"
 # to run as a command name instead (`crate::open_with`). The same GTK the webview is already drawn on,
 # named here only so it can be called directly; `gio` comes with it as `gtk::gio`.
 [target.'cfg(target_os = "linux")'.dependencies]
-gtk = "0.18"
+gtk = "0.19"
 # The engine the webview is actually drawn by, named so the raw `WebKitWebView` that
 # `Webview::with_webview` hands down can be spoken to directly. One signal is taken on it: the
 # permission a pane's `navigator.clipboard.read()` raises, which nothing else answers and which is
 # refused unanswered (`crate::windows::allow_clipboard_read`). `tauri-runtime-wry` already puts
-# 2.0.2 in the lockfile, so naming it here adds no version to the build.
-webkit2gtk = "2.0"
+# 3.1 in the lockfile, so naming it here adds no version to the build.
+webkit2gtk = "3"
 # The freedesktop bin, which is a format rather than a folder: a row put in it is a pair of files,
 # one of them a record of where the row came from, and putting the row back means deleting that
 # record with it (`crate::trash`). This crate owns both halves and is the only one of the three

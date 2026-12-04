@@ -79,6 +79,9 @@ updates:
     commit-message:
       prefix: "chore(deps)"
     groups:
+      # Only the npm half: the `tauri` and `tauri-plugin-*` crates come in the /app/src-tauri cargo
+      # entry's PR. `tauri build` refuses the two on different major.minor, so a PR that moves one
+      # half alone goes red on `guards/check-tauri-versions.sh` and waits for the other.
       tauri:
         patterns:
           - "@tauri-apps/*"

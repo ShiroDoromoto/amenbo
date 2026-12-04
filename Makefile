@@ -285,7 +285,7 @@ LINUX_CLI_IMAGE   := amenbo-linux-cli:$(LINUX_CLI_ARCH)
 # so it does not appear here = shell-gate's actionlint sees that.
 SHELL_SOURCES := $(shell git ls-files '*.sh' '.githooks/*')
 
-.PHONY: help install install-dev gui gui-dev gui-dev-names gui-dev-linux install-gui install-gui-dev install-gui-dev-vm install-gui-dev-vm-locked dev-build hooks lock verify lint-linux verify-gui-linux gui-drive-linux gui-drive-linux-stop verify-network-linux verify-network-mac gate test gate-tools gate-cheap gate-rust gate-app-rust gate-gui gate-verification doc-gate doc-gate-rust doc-gate-app shell-gate comment-gate go-gate scopes-gate cli-name-gate product-name-gate sidecar-name-gate selfupdate-gate ts-derive-gate test-spawn-gate gui-inputs-gate ci-aggregate-gate workflow-run-gate token-contrast-gate skin-vocabulary-gate skin-backgrounds-gate css-vars-gate brand notify-wording notify-wording-gate worker-baked-gate gate-worker sweep-stale worker-install worker-build worker-test worker-baked schema-freeze schema-renumber dist-gui dist-gui-mac dist-gui-linux dist-cli-linux dist-cli-dev-linux verify-existing-store release codesign-cert devtool devtool-bin
+.PHONY: help install install-dev gui gui-dev gui-dev-names gui-dev-linux install-gui install-gui-dev install-gui-dev-vm install-gui-dev-vm-locked dev-build hooks lock verify lint-linux verify-gui-linux gui-drive-linux gui-drive-linux-stop verify-network-linux verify-network-mac gate test gate-tools gate-cheap gate-rust gate-app-rust gate-gui gate-verification doc-gate doc-gate-rust doc-gate-app shell-gate comment-gate go-gate scopes-gate cli-name-gate product-name-gate sidecar-name-gate selfupdate-gate ts-derive-gate test-spawn-gate gui-inputs-gate ci-aggregate-gate workflow-run-gate token-contrast-gate skin-vocabulary-gate skin-backgrounds-gate css-vars-gate tauri-versions-gate brand notify-wording notify-wording-gate worker-baked-gate gate-worker sweep-stale worker-install worker-build worker-test worker-baked schema-freeze schema-renumber dist-gui dist-gui-mac dist-gui-linux dist-cli-linux dist-cli-dev-linux verify-existing-store release codesign-cert devtool devtool-bin
 
 help:
 	@echo "make install      - [retired] the prod CLI ships in the unified installer; release with make release"
@@ -312,6 +312,7 @@ help:
 	@echo "make skin-vocabulary-gate - assert every token declared in tokens.css is named on exactly one of the skin vocabulary lists (a token added there and named on neither is silently un-settable) = the same guard CI runs (automatic at the start of make test)"
 	@echo "make skin-backgrounds-gate - assert every rule painting one of the four places a skin may lay a picture behind reads that place's picture slot (a rule that leaves it out keeps this build's flat colour while every other surface wears the author's) = the same guard CI runs (automatic at the start of make test)"
 	@echo "make css-vars-gate - assert every var(--name) the front end reads names a custom property something declares (an undeclared name drops the whole declaration and the element wears its parent's value) = the same guard CI runs (automatic at the start of make test)"
+	@echo "make tauri-versions-gate - assert the npm @tauri-apps/api and plugins sit on the same major.minor as their Rust crates (tauri build refuses a drift, and only a release tag runs it) = the same guard CI runs (automatic at the start of make test)"
 	@echo "make brand        - re-bake the brand images (assets/brand/, and the app bundle icons under app/src-tauri/) from the origin SVGs. The set is tracked, so run this only when the mark itself moves (macOS; needs Google Chrome and Pillow)"
 	@echo "make sweep-stale  - if the cargo cache exceeds $(SWEEP_LIMIT_GB)GB, drop artifacts untouched for $(SWEEP_DAYS) days (automatic at the end of make test)"
 	@echo "make dist-gui     - build the prod GUI (mac dmg) with build-time signing into dist/ (a supplement for non-installer users; not a wharfy bundle)"
@@ -763,6 +764,7 @@ gate-cheap:
 	$(MAKE) --no-print-directory skin-vocabulary-gate
 	$(MAKE) --no-print-directory skin-backgrounds-gate
 	$(MAKE) --no-print-directory css-vars-gate
+	$(MAKE) --no-print-directory tauri-versions-gate
 	$(MAKE) --no-print-directory notify-wording-gate
 
 ## The workspace stage: CI's `lint` job (clippy, the doctests, the doc link check) and its `rust`
@@ -1024,6 +1026,14 @@ skin-backgrounds-gate:
 ## Declared once and shared: `make test` and CI's tree-guards both run this file.
 css-vars-gate:
 	@guards/check-css-vars.sh
+
+## Guard the pair `tauri build` checks before it builds: the npm `@tauri-apps/api` and plugins against
+## the `tauri` and `tauri-plugin-*` crates, on one major.minor. The two halves are bumped by separate
+## bot PRs that merge themselves, and nothing before a release tag runs `tauri build`, so a drift
+## would otherwise be first seen as every release leg going red.
+## Declared once and shared: `make test` and CI's tree-guards both run this file.
+tauri-versions-gate:
+	@guards/check-tauri-versions.sh
 
 ## Trim a bloated cargo cache by atime LRU. `target/` has no GC, and old artifacts with a different
 ## hash pile up forever (measured ~3.7GB/day). A periodic run would eat idle time, so sweep at the end

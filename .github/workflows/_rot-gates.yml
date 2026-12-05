@@ -120,6 +120,12 @@ jobs:
       - name: Test open-pr.sh
         run: scripts/automation/open-pr.test.sh
 
+      # find-stuck-dependabot.sh decides whether the dev loop files a task for Dependabot's pull requests
+      # left red, and a misread there files one twice or never. Its cases run against a stand-in `gh` and
+      # `amenbo`.
+      - name: Test find-stuck-dependabot.sh
+        run: scripts/automation/find-stuck-dependabot.test.sh
+
   cargo-audit:
     name: cargo audit (RustSec)
     runs-on: ubuntu-latest

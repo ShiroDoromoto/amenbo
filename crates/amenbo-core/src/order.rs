@@ -184,8 +184,9 @@ fn between(lo: Option<Parts<'_>>, hi: Option<Parts<'_>>) -> Option<Vec<u8>> {
 /// - `hi = None` — after the last element
 /// - both `None` — the first key in an empty set
 ///
-/// A bound written in the scheme before this one (until the store's keys are rewritten) is placed by the
-/// midpoint of the two whole strings instead, read as fractions; [`legacy`] is not called. Either way the
+/// A bound written in the scheme before this one is placed by the midpoint of the two whole strings
+/// instead, read as fractions; [`legacy`] is not called. The store's keys are rewritten in this scheme at
+/// v167 (`store_engine::migrate`), so such a bound is one that reached a row some other way. Either way the
 /// result is checked against both bounds, and when no key fits strictly between them (`lo >= hi`, or
 /// `hi` with no key below it such as `"a"`) this is an error: it never returns a key equal to a bound.
 pub fn key_between(lo: Option<&str>, hi: Option<&str>) -> Result<String> {
@@ -316,7 +317,7 @@ mod tests {
 
     #[test]
     fn earlier_scheme_bounds_still_place_or_error() {
-        // Keys from the earlier scheme stay until the store is rewritten: they place, or they are errors.
+        // A key from the earlier scheme that reaches a row after v167 still places, or is an error.
         assert_eq!(assert_between(None, Some("m")), "g");
         assert_eq!(assert_between(Some("m"), None), "t");
         assert_eq!(assert_between(Some("m"), Some("t")), "q");

@@ -1804,6 +1804,14 @@ pub const STEPS: &[Step] = &[
         // go too. No task is touched.
         apply: Apply::Custom(drop_the_copies_of_a_runs_steps),
     },
+    Step {
+        to: 167,
+        name: "rewrite every order_key in the head + integer + fraction scheme, one sibling set at a time",
+        // `AMB-D-1257`. Each set keeps its order (`order_key`, then `id`) and comes out with keys unique
+        // in it, so a key written in the earlier scheme and a key two siblings shared are both gone. The
+        // keys in each saved version are rewritten by the same rule. No `updated_at` is moved.
+        apply: Apply::Custom(rewrite_the_order_keys),
+    },
 ];
 
 /// The name the built-in that splits by an axis was written under before v161.
@@ -1929,6 +1937,198 @@ fn drop_the_copies_of_a_runs_steps(ctx: &Ctx<'_>) -> Result<()> {
     }
     ctx.tx.execute_batch("DELETE FROM change_feed WHERE dataset = 'automation_run_def';")?;
     Ok(())
+}
+
+/// Every table that keeps an `order_key`, with the columns that hold one of its sibling sets together
+/// (none: the whole table is one set), as v167 reads them — the scope each `*_siblings` read of
+/// `store_engine::read` places a key in. A task with no key is in no set (`read::placement_siblings`).
+const V167_SETS: &[(&str, &[&str])] = &[
+    ("project", &[]),
+    ("task", &["project_id"]),
+    ("dimension", &["project_id"]),
+    ("dimension_value", &["dimension_id"]),
+    ("attachment", &["target_type", "target_id"]),
+    ("automation", &["project_id"]),
+    ("automation_action", &["project_id"]),
+    ("automation_action_step", &["action_id"]),
+    ("automation_placement", &["automation_id"]),
+    ("automation_role", &["automation_id"]),
+    ("automation_trigger", &["automation_id"]),
+    ("automation_cfg", &["owner_kind", "owner_id"]),
+    ("automation_exit", &["owner_kind", "owner_id"]),
+    ("automation_port", &["owner_kind", "owner_id", "direction"]),
+    ("automation_edge", &["owner_kind", "owner_id"]),
+    ("automation_step_file", &["step_id"]),
+    ("automation_step_mcp", &["step_id"]),
+];
+
+/// A saved version's JSON columns, each with the [`V167_SETS`] columns its rows are set by.
+type V167SavedColumns = &'static [(&'static str, &'static [&'static str])];
+
+/// The rows each saved version holds as JSON, by the column that holds them and the columns of
+/// [`V167_SETS`] their table is set by. A column whose rows keep no `order_key` (`wires`,
+/// `placement_steps`) is not here.
+const V167_SAVED: &[(&str, V167SavedColumns)] = &[
+    (
+        "automation_version",
+        &[
+            ("placements", &["automation_id"]),
+            ("cfgs", &["owner_kind", "owner_id"]),
+            ("edges", &["owner_kind", "owner_id"]),
+            ("roles", &["automation_id"]),
+        ],
+    ),
+    (
+        "automation_action_version",
+        &[
+            ("steps", &["action_id"]),
+            ("exits", &["owner_kind", "owner_id"]),
+            ("ports", &["owner_kind", "owner_id", "direction"]),
+            ("cfgs", &["owner_kind", "owner_id"]),
+            ("edges", &["owner_kind", "owner_id"]),
+            ("files", &["step_id"]),
+            ("mcp", &["step_id"]),
+        ],
+    ),
+];
+
+/// The first key v167 gives a sibling set: the integer zero.
+const V167_FIRST_KEY: &str = "na";
+
+/// The key v167 gives the sibling after the one keyed `key`: its integer one up, carried into the next
+/// head where every digit is `z` (`nz` → `oaa`). **Frozen here** rather than called from
+/// [`crate::order::key_between`], which places keys today the same way, so the step keeps writing what it
+/// wrote when that function changes. A set never holds the thirteen-digit `z…z` this stops at.
+fn v167_next_key(key: &str) -> String {
+    let mut out = key.as_bytes().to_vec();
+    for d in out[1..].iter_mut().rev() {
+        if *d < b'z' {
+            *d += 1;
+            return String::from_utf8(out).expect("order keys are a..z");
+        }
+        *d = b'a';
+    }
+    let head = out[0] + 1;
+    let mut out = vec![head];
+    out.resize((head - b'n') as usize + 2, b'a');
+    String::from_utf8(out).expect("order keys are a..z")
+}
+
+/// v167: **every `order_key` rewritten in the head + integer + fraction scheme** (`AMB-D-1257`), one
+/// sibling set ([`V167_SETS`]) at a time. A set is read in the order it is shown, `order_key` then `id`,
+/// and given [`V167_FIRST_KEY`] and each key after it in turn ([`v167_next_key`]), so it keeps its order
+/// and its keys come out unique in it: a key written in the scheme before, and one two siblings came to
+/// share, both go. A row whose key is already the one it is given is not written.
+///
+/// **The rows each saved version holds are rewritten by the same rule** ([`V167_SAVED`]), read in the
+/// same order, so a draft that was its newest version still is (`ops::automation::unsaved`) — rewritten
+/// on the live rows alone, every saved automation and action would read as changed, and discarding the
+/// draft would put the old keys back.
+///
+/// No `updated_at` is moved. The rows written go on the change feed with the step ([`run`]).
+fn rewrite_the_order_keys(ctx: &Ctx<'_>) -> Result<()> {
+    let tx = ctx.tx;
+    for (table, set) in V167_SETS {
+        let set_cols: String = set.iter().map(|c| format!(", {c}")).collect();
+        let mut rows: Vec<(i64, String, Vec<rusqlite::types::Value>)> = Vec::new();
+        {
+            let mut stmt = tx.prepare(&format!(
+                "SELECT id, order_key{set_cols} FROM {table} WHERE order_key IS NOT NULL \
+                 ORDER BY {}order_key, id",
+                set.iter().map(|c| format!("{c}, ")).collect::<String>(),
+            ))?;
+            let found = stmt.query_map([], |r| {
+                let at = (0..set.len())
+                    .map(|i| r.get(i + 2))
+                    .collect::<rusqlite::Result<Vec<rusqlite::types::Value>>>()?;
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, at))
+            })?;
+            for row in found {
+                rows.push(row?);
+            }
+        }
+        let mut update = tx.prepare(&format!("UPDATE {table} SET order_key = ?1 WHERE id = ?2"))?;
+        let mut last: Option<(Vec<rusqlite::types::Value>, String)> = None;
+        for (id, old, at) in rows {
+            let key = match &last {
+                Some((last_at, last_key)) if *last_at == at => v167_next_key(last_key),
+                _ => V167_FIRST_KEY.to_string(),
+            };
+            if key != old {
+                update.execute(rusqlite::params![key, id])?;
+            }
+            last = Some((at, key));
+        }
+    }
+
+    for (table, columns) in V167_SAVED {
+        let names: String = columns.iter().map(|(c, _)| format!(", {c}")).collect();
+        let mut versions: Vec<(i64, Vec<String>)> = Vec::new();
+        {
+            let mut stmt = tx.prepare(&format!("SELECT id{names} FROM {table} ORDER BY id"))?;
+            let found = stmt.query_map([], |r| {
+                let held = (0..columns.len()).map(|i| r.get(i + 1)).collect::<rusqlite::Result<Vec<String>>>()?;
+                Ok((r.get::<_, i64>(0)?, held))
+            })?;
+            for row in found {
+                versions.push(row?);
+            }
+        }
+        for (version_id, held) in versions {
+            for ((column, set), json) in columns.iter().zip(held) {
+                if let Some(rewritten) = v167_rewrite_saved(&json, set) {
+                    tx.execute(
+                        &format!("UPDATE {table} SET {column} = ?1 WHERE id = ?2"),
+                        rusqlite::params![rewritten, version_id],
+                    )?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// One saved version's rows (`json`, an array of rows as objects) with their `order_key`s rewritten as
+/// [`rewrite_the_order_keys`] rewrites a table's: grouped by the fields `set` names, each group in
+/// `order_key` then `id` order. The rows stay where they are in the array. `None` where nothing changes,
+/// and where `json` is not an array of rows (a version saved before the column held any, `''`).
+fn v167_rewrite_saved(json: &str, set: &[&str]) -> Option<String> {
+    let Ok(serde_json::Value::Array(mut rows)) = serde_json::from_str::<serde_json::Value>(json) else {
+        return None;
+    };
+    let mut groups: Vec<(Vec<serde_json::Value>, Vec<usize>)> = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        if !row.get("order_key").is_some_and(serde_json::Value::is_string) {
+            continue;
+        }
+        let at: Vec<serde_json::Value> =
+            set.iter().map(|f| row.get(*f).cloned().unwrap_or(serde_json::Value::Null)).collect();
+        match groups.iter_mut().find(|(g, _)| *g == at) {
+            Some((_, members)) => members.push(i),
+            None => groups.push((at, vec![i])),
+        }
+    }
+    let key_of = |row: &serde_json::Value| {
+        (
+            row["order_key"].as_str().unwrap_or_default().to_string(),
+            row.get("id").and_then(serde_json::Value::as_i64).unwrap_or_default(),
+        )
+    };
+    let mut changed = false;
+    for (_, mut members) in groups {
+        members.sort_by_key(|&i| key_of(&rows[i]));
+        let mut key = V167_FIRST_KEY.to_string();
+        for (n, i) in members.into_iter().enumerate() {
+            if n > 0 {
+                key = v167_next_key(&key);
+            }
+            if rows[i]["order_key"].as_str() != Some(key.as_str()) {
+                rows[i]["order_key"] = serde_json::Value::from(key.as_str());
+                changed = true;
+            }
+        }
+    }
+    changed.then(|| serde_json::Value::Array(rows).to_string())
 }
 
 /// v162: `automation_port.room_path` and `automation_step_file.room_path`, **where a clean-room step's
@@ -14959,8 +15159,9 @@ mod tests {
         assert_eq!(
             moved,
             "1 1 every hour 1 tasks status:todo 3 /usr/local/bin/judge [\"-v\"] 30 fixed look notes \
-             2026-11-07T00:00:00Z - m 2026-11-01T00:00:00Z",
-            "under the same answers, asked, with nothing filed, dated from when its automation was last written",
+             2026-11-07T00:00:00Z - na 2026-11-01T00:00:00Z",
+            "under the same answers, asked, with nothing filed, dated from when its automation was last written \
+             (and keyed first of its set, as v167 renumbers it)",
         );
         assert!(
             !column_names(&engine.conn().unchecked_transaction().unwrap(), "automation")
@@ -18643,9 +18844,10 @@ mod tests {
         let outside: String =
             engine.conn().query_row("SELECT ports FROM automation_action_version WHERE id = 2", [], |r| r.get(0)).unwrap();
 
-        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+        // Stop at v163: v167 renumbers the order keys the saved versions hold.
+        run(&engine, &dir, steps_through(163), &mut crate::progress::ignore).unwrap();
 
-        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        assert_eq!(engine.format_version().unwrap(), 163);
         let conn = engine.conn();
         let live = |table: &str| -> BTreeMap<i64, Option<String>> {
             let mut stmt = conn.prepare(&format!("SELECT id, room_path FROM {table}")).unwrap();
@@ -18745,9 +18947,10 @@ mod tests {
             ))
             .unwrap();
 
-        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+        // Stop at v164: v167 renumbers the order keys the saved version holds.
+        run(&engine, &dir, steps_through(164), &mut crate::progress::ignore).unwrap();
 
-        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        assert_eq!(engine.format_version().unwrap(), 164);
         let left: i64 = engine
             .conn()
             .query_row(
@@ -18832,9 +19035,10 @@ mod tests {
             )
             .unwrap();
 
-        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+        // Stop at v166: v167 renumbers the project's and automation's keys and puts them on the feed.
+        run(&engine, &dir, steps_through(166), &mut crate::progress::ignore).unwrap();
 
-        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        assert_eq!(engine.format_version().unwrap(), 166);
         let held = |kind: &str, name: &str| -> i64 {
             engine
                 .conn()
@@ -18853,6 +19057,184 @@ mod tests {
         assert_eq!(datasets, ["automation_run"], "the feed keeps what still has a table");
         let runs: i64 = engine.conn().query_row("SELECT COUNT(*) FROM automation_run", [], |r| r.get(0)).unwrap();
         assert_eq!(runs, 1, "the run stays");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// v167 gives a set `na`, then each integer one up, carried into the next head where every digit is
+    /// `z`, each key sorting after the one before.
+    #[test]
+    fn v167_keys_count_up_from_na() {
+        assert_eq!(v167_next_key("na"), "nb");
+        assert_eq!(v167_next_key("nz"), "oaa");
+        assert_eq!(v167_next_key("oaz"), "oba");
+        assert_eq!(v167_next_key("ozz"), "paaa");
+        let mut key = V167_FIRST_KEY.to_string();
+        for _ in 0..2_000 {
+            let next = v167_next_key(&key);
+            assert!(next > key, "{next} must sort after {key}");
+            key = next;
+        }
+    }
+
+    /// The order of each sibling set, `order_key` then `id`.
+    fn order_of(engine: &StoreEngine, sql: &str) -> Vec<(i64, Option<String>)> {
+        let conn = engine.conn();
+        let mut stmt = conn.prepare(sql).unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(|r| r.unwrap()).collect()
+    }
+
+    /// v167: keys written in the scheme before, and a key two tasks of one project share, are rewritten
+    /// in the order the set was shown in, unique in it. A task with no key keeps none, no `updated_at`
+    /// moves, doctor finds no duplicate key, and every row rewritten goes on the change feed.
+    #[test]
+    fn v167_rewrites_the_order_keys_in_their_order() {
+        let dir = scratch("order-keys-rewritten");
+        let engine = store_at(&dir, 166);
+        let at = "2026-01-01T00:00:00Z";
+        engine
+            .conn()
+            .execute_batch(&format!(
+                "INSERT INTO project (id, name, order_key, updated_at) VALUES (1, 'A', 'n', '{at}'), (2, 'B', 'nn', '{at}');
+                 INSERT INTO task (id, title, project_id, order_key, updated_at) VALUES
+                     (1, 't1', 1, 'n', '{at}'), (2, 't2', 1, 'n', '{at}'), (3, 't3', 1, 'g', '{at}'),
+                     (4, 't4', 1, NULL, '{at}'), (5, 't5', 1, 't', '{at}'), (6, 't6', 2, 'n', '{at}');"
+            ))
+            .unwrap();
+        const TASKS: &str = "SELECT id, order_key FROM task WHERE order_key IS NOT NULL ORDER BY project_id, order_key, id";
+        let before: Vec<i64> = order_of(&engine, TASKS).into_iter().map(|(id, _)| id).collect();
+        let head = crate::store_engine::read::change_feed_head(engine.conn()).unwrap();
+
+        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+
+        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        let after = order_of(&engine, TASKS);
+        assert_eq!(after.iter().map(|(id, _)| *id).collect::<Vec<_>>(), before, "the order is kept");
+        let key = |k: &str| Some(k.to_string());
+        assert_eq!(after, [(3, key("na")), (1, key("nb")), (2, key("nc")), (5, key("nd")), (6, key("na"))]);
+        assert_eq!(
+            order_of(&engine, "SELECT id, order_key FROM project ORDER BY order_key, id"),
+            [(1, key("na")), (2, key("nb"))],
+        );
+        let unkeyed: Option<String> =
+            engine.conn().query_row("SELECT order_key FROM task WHERE id = 4", [], |r| r.get(0)).unwrap();
+        assert_eq!(unkeyed, None, "a task with no key is given none");
+        let moved: i64 = engine
+            .conn()
+            .query_row(
+                &format!(
+                    "SELECT (SELECT COUNT(*) FROM task WHERE updated_at <> '{at}') \
+                          + (SELECT COUNT(*) FROM project WHERE updated_at <> '{at}')"
+                ),
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(moved, 0, "no updated_at moves");
+        let doctor = crate::validate::doctor(engine.conn(), crate::reach::Reach::default()).unwrap();
+        assert!(
+            !doctor.issues.iter().any(|i| i.kind == crate::doctor::DoctorIssueKind::DuplicateOrderKey),
+            "doctor finds no duplicate key: {:?}",
+            doctor.issues.iter().map(|i| &i.target).collect::<Vec<_>>(),
+        );
+        let (rows, _) = feed_after(&engine, head, 500);
+        let fed = |dataset: &str| -> Vec<i64> {
+            let mut ids: Vec<i64> = rows.iter().filter(|(d, _, _)| d == dataset).map(|(_, id, _)| *id).collect();
+            ids.sort_unstable();
+            ids
+        };
+        assert_eq!(fed("task"), [1, 2, 3, 5, 6], "every task rewritten, and only those");
+        assert_eq!(fed("project"), [1, 2]);
+        assert!(rows.iter().all(|(_, _, op)| op == "update"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// v167 rewrites the keys a saved version holds by the rule it rewrites the rows by, so a version that
+    /// held the rows still holds them, field for field. Ports are a set per owner and direction; a version
+    /// saved before a column held any rows (`''`) is left as it was.
+    #[test]
+    fn v167_rewrites_the_keys_a_saved_version_holds_as_it_rewrites_the_rows() {
+        let dir = scratch("order-keys-saved");
+        let engine = store_at(&dir, 166);
+        engine
+            .conn()
+            .execute_batch(
+                "INSERT INTO project (id, name, order_key) VALUES (1, 'A', 'n');
+                 INSERT INTO automation_action (id, project_id, name, order_key) VALUES (1, 1, 'work', 'n');
+                 INSERT INTO automation_action_step (id, action_id, name, order_key) VALUES
+                     (1, 1, 'write', 'n'), (2, 1, 'read', 'n');
+                 INSERT INTO automation_port (id, owner_kind, owner_id, direction, name, kind, order_key) VALUES
+                     (1, 'step', 1, 'in', 'a', 'value', 't'), (2, 'step', 1, 'in', 'b', 'value', 'g'),
+                     (3, 'step', 1, 'out', 'c', 'value', 'n');
+                 INSERT INTO automation (id, project_id, name, order_key) VALUES (1, 1, 'A', 'n');
+                 INSERT INTO automation_placement (id, automation_id, action_id, order_key) VALUES
+                     (1, 1, 1, 'n'), (2, 1, 1, 'g');",
+            )
+            .unwrap();
+        // Each version holds the rows as they are now, the way a save writes them.
+        let rows_of = |table: &str| -> String {
+            let conn = engine.conn();
+            let mut stmt = conn.prepare(&format!("SELECT * FROM {table} ORDER BY id")).unwrap();
+            let names: Vec<String> = stmt.column_names().map(str::to_string).collect();
+            let rows: Vec<serde_json::Value> = stmt
+                .query_map([], |r| {
+                    let mut row = serde_json::Map::new();
+                    for (i, name) in names.iter().enumerate() {
+                        let value = match r.get::<_, rusqlite::types::Value>(i)? {
+                            rusqlite::types::Value::Integer(n) => serde_json::Value::from(n),
+                            rusqlite::types::Value::Text(t) => serde_json::Value::from(t),
+                            _ => serde_json::Value::Null,
+                        };
+                        row.insert(name.clone(), value);
+                    }
+                    Ok(serde_json::Value::Object(row))
+                })
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect();
+            serde_json::Value::Array(rows).to_string()
+        };
+        engine
+            .conn()
+            .execute(
+                "INSERT INTO automation_action_version
+                     (id, action_id, version, steps, exits, ports, cfgs, edges, wires, files, mcp)
+                     VALUES (1, 1, 1, ?1, '[]', ?2, '[]', '[]', '[]', '', '[]')",
+                rusqlite::params![rows_of("automation_action_step"), rows_of("automation_port")],
+            )
+            .unwrap();
+        engine
+            .conn()
+            .execute(
+                "INSERT INTO automation_version
+                     (id, automation_id, version, placements, cfgs, placement_steps, edges, wires, roles)
+                     VALUES (1, 1, 1, ?1, '[]', '[]', '[]', '[]', '')",
+                [rows_of("automation_placement")],
+            )
+            .unwrap();
+
+        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+
+        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        let saved = |sql: &str| -> serde_json::Value {
+            let text: String = engine.conn().query_row(sql, [], |r| r.get(0)).unwrap();
+            serde_json::from_str(&text).unwrap()
+        };
+        let live = |table: &str| -> serde_json::Value { serde_json::from_str(&rows_of(table)).unwrap() };
+        assert_eq!(saved("SELECT steps FROM automation_action_version WHERE id = 1"), live("automation_action_step"));
+        assert_eq!(saved("SELECT ports FROM automation_action_version WHERE id = 1"), live("automation_port"));
+        assert_eq!(saved("SELECT placements FROM automation_version WHERE id = 1"), live("automation_placement"));
+        assert_eq!(
+            order_of(&engine, "SELECT id, order_key FROM automation_port ORDER BY id"),
+            [(1, Some("nb".into())), (2, Some("na".into())), (3, Some("na".into()))],
+            "each owner's ports facing one way are a set",
+        );
+        let untouched: (String, String) = engine
+            .conn()
+            .query_row("SELECT files, (SELECT roles FROM automation_version WHERE id = 1) FROM automation_action_version WHERE id = 1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(untouched, (String::new(), String::new()), "a column with no rows is left as it was");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

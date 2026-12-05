@@ -99,7 +99,9 @@ pub fn fix_hint(issue: &DoctorIssue) -> String {
     match issue.kind {
         DoctorIssueKind::SelfDependency => format!("Drop the edge with `{cmd} task undepend`."),
         DoctorIssueKind::DuplicateOrderKey => format!(
-            "Re-order the tasks (`{cmd} task move <task> --top/--bottom`) and the duplicate is gone."
+            "Order keys never repeat among siblings, so this is a bug in the store, not an order to keep. \
+             Move one of the tasks sharing the key with `{cmd} task move <task> --top` (or `--bottom`): \
+             it gets a key of its own. Moving any other task leaves the duplicate where it is."
         ),
         DoctorIssueKind::OrphanAttachment => format!(
             "`{cmd} doctor --fix` deletes the row and reclaims its file. Nothing reaches the attachment \

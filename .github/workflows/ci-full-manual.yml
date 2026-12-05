@@ -11,9 +11,9 @@ name: ci-full-manual
 # share one concurrency group, and dispatching this would cancel a nightly midway.
 #
 # The hand at the button is not always a person's: _dependabot-automerge.yml dispatches this against
-# the branch it just pushed a lockfile repair onto, because that push started no run of its own and
-# the head it left needs a verdict. That is why the group is keyed by ref — two branches judged at
-# once must not cancel each other — and why the job below is named `ci`.
+# the branch it just pushed a lockfile or THIRD-PARTY-NOTICES repair onto, because that push started
+# no run of its own and the head it left needs a verdict. That is why the group is keyed by ref — two
+# branches judged at once must not cancel each other — and why the job below is named `ci`.
 
 on:
   workflow_dispatch:

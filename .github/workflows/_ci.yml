@@ -1167,8 +1167,8 @@ jobs:
   # harness's own manifest (`verification`) moves only the second.
   #
   # Dependabot's own pull requests are exempt, because they are the ones that cause the drift and
-  # failing them would deadlock the auto-merge (a red run never reaches the merge workflow). Theirs
-  # is repaired ahead of the merge instead, by the lockstep job in _dependabot-automerge.yml.
+  # failing them would only turn the bump red ahead of the repair that fixes it. Theirs is repaired
+  # ahead of the merge instead, by the lockstep job in _dependabot-automerge.yml.
   out-of-workspace-locks:
     name: out-of-workspace lockfiles follow the workspace
     runs-on: ubuntu-latest

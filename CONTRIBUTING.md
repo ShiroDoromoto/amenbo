@@ -120,10 +120,13 @@ moves what those locks resolve to without touching the files. CI's `out-of-works
 job fails a pull request whose copies are behind; `make lock` re-resolves both (seconds,
 nothing is compiled) and the result is yours to commit.
 Dependabot's own bumps are repaired for it, ahead of the merge — see `lockstep` in
-`.github/workflows/_dependabot-automerge.yml`. That repair pushes with the workflow's own
-token, which starts no run, so on the bumps that do move a lock the same workflow dispatches
-the full gate against the branch: the head it just made gets a verdict of its own, and the
-merge it armed lands on that.
+`.github/workflows/_dependabot-automerge.yml`. It re-resolves both locks and regenerates
+THIRD-PARTY-NOTICES, and it runs after a red CI run as well as a green one, since a stale
+lock or stale notices are what most often turn a bump red. That repair pushes with the
+workflow's own token, which starts no run, so on the bumps that do move a file the same
+workflow dispatches the full gate against the branch: the head it just made gets a verdict
+of its own, and the merge it armed lands on that. A red bump with nothing to repair, or one
+whose vendored sources no longer match `BUNDLED_SOURCES`, is left red for a human.
 
 The DB layer is [rusqlite](https://docs.rs/rusqlite) and nothing else: the change feed rides
 SQLite's update hook, which belongs to the connection, and reads are issued from inside the

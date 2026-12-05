@@ -2,14 +2,17 @@ name: _dependabot-automerge
 
 # Merge a Dependabot PR once CI has passed on it — nobody has to watch the queue. The one entry
 # that reaches this body is dependabot-automerge-after-ci.yml, and the ownership checks that say
-# the run was Dependabot's and green live there: what arrives here is the branch alone.
+# the run was Dependabot's live there: what arrives here is the branch, the head the run judged, and
+# whether that run was green.
 #
 # The merge itself is armed rather than performed: `--auto` hands the wait to GitHub, which merges
 # as soon as main's required check is green on the head. Being behind main is not part of that wait:
 # the ruleset does not ask for the branch to be up to date, so the head merges as it stands. What
 # this workflow adds in front of that is the one repair the bot cannot make for itself — completing
-# the bump in the lockfiles that sit outside the workspace (see `lockstep`) — and, when that repair
-# moves the head, a verdict for the head it moved to (see `reverdict`).
+# the bump in the lockfiles that sit outside the workspace and in THIRD-PARTY-NOTICES (see
+# `lockstep`) — and, when that repair moves the head, a verdict for the head it moved to (see
+# `reverdict`). A red run reaches here too, since that repair is often what turns it green; it is
+# armed only when the repair moved the head.
 #
 # The entry's `workflow_run` trigger runs in the context of the base repo with a
 # normal GITHUB_TOKEN, so a fork PR cannot reach these permissions — the usual
@@ -23,9 +26,17 @@ on:
   workflow_call:
     inputs:
       head_branch:
-        description: the Dependabot branch the green run was on
+        description: the Dependabot branch the run was on
         required: true
         type: string
+      head_sha:
+        description: the commit the run judged
+        required: true
+        type: string
+      ci_passed:
+        description: whether the run was green
+        required: true
+        type: boolean
 
 jobs:
   # The GUI shell crate and the verification harness are both `exclude`d from the workspace and
@@ -38,25 +49,38 @@ jobs:
   # same branch. `cargo metadata` rewrites a lock without compiling, so this costs seconds and needs
   # none of the Tauri system libs.
   #
+  # THIRD-PARTY-NOTICES is the other file a bump moves without opening: a new crate, or one whose
+  # license text changed, has to be written into it. It is regenerated here from the re-resolved
+  # locks, so a repair of the GUI's lock carries the notices that follow from it. The generator
+  # refuses — and writes nothing — when a crate carrying vendored sources no longer matches
+  # BUNDLED_SOURCES, or when a license text cannot be read; that is a human's to look at, so the
+  # job goes red and nothing is pushed. Whether a license MAY ship is not judged here: CI's license
+  # jobs judge the head this leaves, like any other.
+  #
+  # These two repairs are what most often turns a Dependabot run red, which is why a red run
+  # reaches here as well as a green one. A red run that finds nothing to repair was red for some
+  # other reason: nothing is pushed, nothing is armed, and the PR stays as it is.
+  #
   # It runs ahead of the merge rather than as a CI job because CI's token is read-only on a
   # Dependabot pull request — the entry's `workflow_run` trigger is what carries a writable one.
-  # The run that went green and the tree being merged differ only by a lockfile cargo derived from
-  # the manifests CI already judged.
+  # The run CI made and the tree being merged differ only by files derived from the manifests CI
+  # already judged: lockfiles cargo resolved, and the notices generated from them.
   #
   # A GITHUB_TOKEN push starts no run, so the head this leaves behind would carry no verdict of its
   # own while main's required check is asked for one. Whether the head moved is therefore this job's
   # answer to the next, which is what fetches a verdict for it.
   #
-  # A human's PR is held to the same contract by CI's `out-of-workspace-locks` job, which fails
-  # instead of pushing.
+  # A human's PR is held to the same contract by CI's `out-of-workspace-locks` and
+  # `third-party-notices` jobs, which fail instead of pushing.
   lockstep:
-    name: Bring the out-of-workspace lockfiles along
+    name: Bring the out-of-workspace lockfiles and THIRD-PARTY-NOTICES along
     runs-on: ubuntu-latest
     permissions:
       contents: write
       pull-requests: write
     outputs:
       pushed: ${{ steps.repair.outputs.pushed }}
+      current: ${{ steps.repair.outputs.current }}
     steps:
       # workflow_run checks out the default branch unless told otherwise, and the branch (not the
       # sha) is what a push needs to land on.
@@ -64,40 +88,60 @@ jobs:
         with:
           ref: ${{ inputs.head_branch }}
 
+      # The same Node as CI's notices gate, so the file written here is the one that gate expects.
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+
       # The entry checked who triggered the run; this checks who owns the branch about to be
-      # written to.
-      - name: Push the re-resolved lockfiles if they moved
+      # written to, and that the branch still stands where the run judged it. A head that moved
+      # since has a run of its own coming, and that run is the one to act on.
+      - name: Push the re-resolved lockfiles and notices if they moved
         id: repair
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           BRANCH: ${{ inputs.head_branch }}
+          HEAD_SHA: ${{ inputs.head_sha }}
         run: |
           set -euo pipefail
           pr="$(gh pr list --repo "$REPO" --head "$BRANCH" --state open \
                   --json number,author --jq '.[0] | select(.author.login == "app/dependabot") | .number')"
           echo "pushed=false" >> "$GITHUB_OUTPUT"
+          echo "current=false" >> "$GITHUB_OUTPUT"
           if [ -z "$pr" ]; then
             echo "no open Dependabot PR on ${BRANCH} — nothing to bring along"
             exit 0
           fi
+          if [ "$(git rev-parse HEAD)" != "$HEAD_SHA" ]; then
+            echo "${BRANCH} has moved past ${HEAD_SHA} — the run for its new head decides"
+            exit 0
+          fi
+          echo "current=true" >> "$GITHUB_OUTPUT"
           cargo metadata --manifest-path app/src-tauri/Cargo.toml --format-version 1 > /dev/null
           cargo metadata --manifest-path verification/Cargo.toml --format-version 1 > /dev/null
-          if git diff --quiet -- app/src-tauri/Cargo.lock verification/Cargo.lock; then
-            echo "the out-of-workspace lockfiles already follow the workspace"
+          # The GUI's license texts are read from an install, as in CI's notices gate. No scripts:
+          # only the files on disk are read.
+          (cd app && npm ci --ignore-scripts)
+          # On a BUNDLED_SOURCES mismatch, or any other refusal, this exits non-zero and writes
+          # nothing: `set -e` stops the job before anything is pushed.
+          node scripts/gen-third-party-notices.mjs
+          files=(app/src-tauri/Cargo.lock verification/Cargo.lock THIRD-PARTY-NOTICES)
+          if git diff --quiet -- "${files[@]}"; then
+            echo "the out-of-workspace lockfiles and THIRD-PARTY-NOTICES already follow the bump"
             exit 0
           fi
           # GitHub's documented identity for a commit an action authored. The leading number is the
           # bot account's id, which is what ties the commit to it rather than to a stranger.
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add app/src-tauri/Cargo.lock verification/Cargo.lock
-          git commit -m "chore(deps): follow the workspace in the out-of-workspace lockfiles"
+          git add -- "${files[@]}"
+          git commit -m "chore(deps): follow the bump in the out-of-workspace lockfiles and notices"
           git push origin "HEAD:${BRANCH}"
           echo "pushed=true" >> "$GITHUB_OUTPUT"
-          echo "pushed the re-resolved lockfiles onto ${BRANCH} (PR #${pr})"
+          echo "pushed the repair onto ${BRANCH} (PR #${pr})"
 
-  # Fetch a verdict for the head the repair left behind. The run that went green judged the commit
+  # Fetch a verdict for the head the repair left behind. The run that reached here judged the commit
   # before it, and a token's push starts nothing — so without this the branch would sit forever at a
   # head main's required check has never seen.
   #
@@ -128,13 +172,22 @@ jobs:
   # the one `reverdict` went to fetch. Merging here instead would have to race both, and lose to
   # whichever is slower.
   #
-  # It runs whether or not the repair pushed, so `always()` is load-bearing: `reverdict` is skipped
-  # on the ordinary bump, and a skipped dependency would otherwise skip this too.
+  # After a green run it arms whether or not the repair pushed, so `always()` is load-bearing:
+  # `reverdict` is skipped on the ordinary bump, and a skipped dependency would otherwise skip this
+  # too. After a red run it arms only when the repair pushed: the verdict it then waits for is the
+  # one `reverdict` went to fetch, and this is the only chance to arm, because the end of that
+  # dispatched run does not start the entry again. Either way, a head that moved after the run
+  # judged it is left to the run for the new head.
   merge:
-    name: Arm auto-merge on green Dependabot PRs
+    name: Arm auto-merge on Dependabot PRs
     runs-on: ubuntu-latest
     needs: [lockstep, reverdict]
-    if: ${{ always() && needs.lockstep.result == 'success' && needs.reverdict.result != 'failure' }}
+    if: >-
+      ${{ always() &&
+          needs.lockstep.result == 'success' &&
+          needs.lockstep.outputs.current == 'true' &&
+          needs.reverdict.result != 'failure' &&
+          (inputs.ci_passed || needs.lockstep.outputs.pushed == 'true') }}
     permissions:
       contents: write
       pull-requests: write

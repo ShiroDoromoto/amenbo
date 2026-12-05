@@ -1,8 +1,15 @@
 name: dependabot-automerge-after-ci
 
 # Fire when the change gate finishes, and hand the branch to _dependabot-automerge.yml if that run
-# was Dependabot's and green. Everything the body does — the lockfile repair and the merge — is
-# there; the three conditions below are the whole of what this file decides.
+# was Dependabot's and ended green or red. Everything the body does — the repair and the merge — is
+# there; the conditions below, and whether the run was green, are the whole of what this file
+# decides.
+#
+# A red run is handed on too, because the commonest red on a Dependabot PR is one the bot cannot
+# fix for itself: a lockfile outside the workspace left behind, or THIRD-PARTY-NOTICES no longer
+# matching the crates a bump brought in. The body repairs those and arms the merge only if the
+# repair moved the head; a red run it finds nothing to repair in stays red. Any other conclusion
+# (cancelled, skipped, …) is not a verdict on the change and is left alone.
 #
 # `workflows:` names ci-change.yml's `name:`, not its filename. Renaming that workflow stops this
 # from firing, and nothing goes red to say so: the failure is an absence, so no run is created and
@@ -25,11 +32,14 @@ jobs:
   automerge:
     if: >-
       github.event.workflow_run.event == 'pull_request' &&
-      github.event.workflow_run.conclusion == 'success' &&
+      (github.event.workflow_run.conclusion == 'success' ||
+       github.event.workflow_run.conclusion == 'failure') &&
       github.event.workflow_run.actor.login == 'dependabot[bot]'
     uses: ./.github/workflows/_dependabot-automerge.yml
     with:
       head_branch: ${{ github.event.workflow_run.head_branch }}
+      head_sha: ${{ github.event.workflow_run.head_sha }}
+      ci_passed: ${{ github.event.workflow_run.conclusion == 'success' }}
     permissions:
       contents: write
       pull-requests: write

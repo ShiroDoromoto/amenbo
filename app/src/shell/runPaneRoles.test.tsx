@@ -11,7 +11,9 @@
 // **A role with a task is a desk, and the rest are on the bar** — the desks in rows, as many to a row
 // as the room's width holds, all of a row as tall as its tallest, in the order they came: a pane opened
 // stands them in the order the roles are defined in, a desk that comes is put at the end and one that
-// goes is taken out, those after it moving up, whatever their seats are doing. A
+// goes is taken out, those after it moving up, whatever their seats are doing. Only those that move
+// up slide there: one that comes fades in, one that goes fades out where it stood, and a desk moved by
+// another growing, or on the first draw in sight after the pane was out of sight, stands at once. A
 // desk's head says the role, how many seats are at work
 // out of its headcount and a square per seat; under it a row per seat at work — its task, its time, the
 // run's number and its step — the tasks waiting for it, its tasks stopped and how many wait for a
@@ -475,6 +477,108 @@ describe("the desks of a launch", () => {
       await act(async () => resized.forEach((on) => on()));
       expect(perRow(), "no more to a row than there are roles").toBe("4");
       expect(order()).toEqual(["13", "15", "12"]);
+    });
+
+    // jsdom lays nothing out and cannot animate, so the places are drawn here: two to a row, 320 wide,
+    // each row as tall as its tallest desk, and nothing at all while the pane is out of sight.
+    describe("as they move", () => {
+      /** Whether the pane is in sight, and how tall each role's desk would be (100 where not said). */
+      let seen = true;
+      let tall = new Map<string, number>();
+      /** What was animated, as the role of the desk and whether it slid or faded in or out. */
+      let moved: [string | undefined, string][] = [];
+      const placeOf = (el: HTMLElement) => {
+        const row = [...el.parentElement!.querySelectorAll<HTMLElement>(":scope > .runroles__desk:not([data-leaving])")];
+        const i = row.indexOf(el);
+        const rowTall = (r: number) => Math.max(...row.slice(r * 2, r * 2 + 2).map((one) => tall.get(one.dataset.role ?? "") ?? 100));
+        let y = 0;
+        for (let r = 0; r < Math.floor(i / 2); r++) y += rowTall(r);
+        return { x: (i % 2) * 320, y, w: 320, h: rowTall(Math.floor(i / 2)) };
+      };
+      const place = (pick: (at: { x: number; y: number; w: number; h: number }) => number) => function (this: HTMLElement) {
+        return seen && this.classList.contains("runroles__desk") && !this.hasAttribute("data-leaving") ? pick(placeOf(this)) : 0;
+      };
+      beforeEach(() => {
+        seen = true;
+        tall = new Map();
+        moved = [];
+        vi.spyOn(HTMLElement.prototype, "offsetParent", "get").mockImplementation(() => (seen ? document.body : null));
+        vi.spyOn(HTMLElement.prototype, "offsetLeft", "get").mockImplementation(place((at) => at.x));
+        vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(place((at) => at.y));
+        vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(place((at) => at.w));
+        vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(place((at) => at.h));
+        Object.defineProperty(Element.prototype, "animate", {
+          configurable: true,
+          writable: true,
+          value(this: HTMLElement, frames: Keyframe[]) {
+            const [from, to] = frames;
+            moved.push([this.dataset.role, "transform" in from! ? "slide" : to!.opacity === 0 ? "fade out" : "fade in"]);
+            return { onfinish: null };
+          },
+        });
+      });
+      afterEach(() => {
+        delete (Element.prototype as { animate?: unknown }).animate;
+      });
+      /** A pane standing the desks 13, 15, 12, drawn twice so that their places are read. */
+      const standing = async () => {
+        width = 640;
+        launched = changed(12, noTask);
+        await pane(FRONT, { launch: 5 });
+        launched = busy();
+        await draw();
+        expect(order()).toEqual(["13", "15", "12"]);
+        moved = [];
+      };
+
+      it("fades a desk that comes in at the end, sliding no other", async () => {
+        width = 640;
+        launched = changed(12, noTask);
+        await pane(FRONT, { launch: 5 });
+        expect(moved, "the desks of the first draw stand still").toEqual([]);
+        launched = busy();
+        await draw();
+        expect(moved).toEqual([["12", "fade in"]]);
+      });
+
+      it("slides only the desks after one that goes, and fades the one gone where it stood", async () => {
+        await standing();
+        launched = changed(13, noTask);
+        await draw();
+        expect(moved).toEqual([["15", "slide"], ["12", "slide"], ["13", "fade out"]]);
+        const ghost = container.querySelector<HTMLElement>(".runroles__desk[data-leaving]")!;
+        expect([ghost.dataset.role, ghost.style.left, ghost.style.top]).toEqual(["13", "0px", "0px"]);
+      });
+
+      it("slides no desk before one that goes", async () => {
+        await standing();
+        launched = changed(15, noTask);
+        await draw();
+        expect(moved).toEqual([["12", "slide"], ["15", "fade out"]]);
+        const ghost = container.querySelector<HTMLElement>(".runroles__desk[data-leaving]")!;
+        expect([ghost.dataset.role, ghost.style.left, ghost.style.top]).toEqual(["15", "320px", "0px"]);
+      });
+
+      it("slides no other desk when one grows taller", async () => {
+        await standing();
+        tall.set("13", 180);
+        await draw();
+        expect(placeOf(desks()[2]!).y, "the desk in the next row stands lower").toBe(180);
+        expect(moved).toEqual([]);
+      });
+
+      it("slides nothing on the first draw in sight after a draw out of sight", async () => {
+        await standing();
+        seen = false;
+        await draw();
+        seen = true;
+        launched = changed(13, noTask);
+        await draw();
+        expect(moved, "the places read out of sight were kept").toEqual([]);
+        launched = { ...busy(), roles: busy().roles.map((one) => (one.role === 12 ? one : noTask(one))) };
+        await draw();
+        expect(moved, "the desks move again once their places were read in sight").toEqual([["12", "slide"], ["15", "fade out"]]);
+      });
     });
   });
 

@@ -545,7 +545,8 @@ const DESK_FADE = 300;
  * slides there from where it stood, one that came fades in and one gone fades out where it last stood.
  * A desk whose place in the order is the same but stands somewhere else — a desk before it grew or
  * shrank, the room narrowed by a scrollbar — is drawn there at once. The desks of the first draw with
- * any stand still, as do all where the reader asks for less motion or the page cannot animate.
+ * any stand still, as do those of the first draw after the pane was out of sight, and all where the
+ * reader asks for less motion or the page cannot animate.
  */
 function useDeskMotion(list: RefObject<HTMLUListElement | null>): void {
   const was = useRef<Map<string, { el: HTMLElement; i: number; x: number; y: number; w: number; h: number }> | null>(null);
@@ -553,6 +554,13 @@ function useDeskMotion(list: RefObject<HTMLUListElement | null>): void {
     const at = list.current;
     if (at === null) {
       // No desk is drawn: those that come next are a first draw again.
+      was.current = null;
+      return;
+    }
+    // A pane put out of sight lays nothing out, so no place read there is true: none is kept, and the
+    // draw that shows the pane again is a first draw.
+    const room = at.closest<HTMLElement>(".runroles__room");
+    if (at.offsetParent === null || (room !== null && room.clientWidth === 0)) {
       was.current = null;
       return;
     }

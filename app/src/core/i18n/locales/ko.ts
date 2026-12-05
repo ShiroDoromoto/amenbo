@@ -2199,7 +2199,7 @@ export const ko: Translation = {
     },
     duplicate_order_key: {
       message: "프로젝트 {project}에 같은 정렬 키({order_key})를 쓰는 작업들이 있습니다.",
-      fix: "작업 순서를 다시 잡으면 저절로 풀립니다.",
+      fix: "같은 단계의 작업끼리는 정렬 키가 겹치지 않으므로, 이것은 저장소의 버그이며 유지할 순서가 아닙니다. 키를 공유하는 작업 중 하나를 터미널에서 `amenbo task move <작업> --top`(또는 `--bottom`)으로 옮기면 그 작업에 고유한 키가 붙습니다. 다른 작업을 옮겨도 중복은 그대로 남습니다.",
     },
     orphan_attachment: {
       message: "{attachment}이(가) {target}에 달려 있는데, 그런 기록은 없습니다. 달려 있던 것보다 오래 남은 행이고, 아무도 닿을 수 없는 곳에 자기 파일을 붙들고 있습니다.",

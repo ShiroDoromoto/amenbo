@@ -2205,7 +2205,7 @@ export const id: Translation = {
     },
     duplicate_order_key: {
       message: "Proyek {project} punya tugas-tugas dengan kunci urutan yang sama ({order_key}).",
-      fix: "Susun ulang tugasnya dan ini beres dengan sendirinya.",
+      fix: "Kunci urutan tidak pernah berulang di antara tugas yang setingkat, jadi ini bug di penyimpanan, bukan urutan yang perlu dipertahankan. Pindahkan salah satu tugas yang berbagi kunci itu dengan `amenbo task move <tugas> --top` (atau `--bottom`) di terminal: tugas itu mendapat kunci sendiri. Memindahkan tugas lain tidak menghapus duplikatnya.",
     },
     orphan_attachment: {
       message: "{attachment} menempel pada {target}, dan catatan itu tidak ada: barisnya hidup lebih lama dari tempat menempelnya, dan menahan berkasnya di tempat yang tak terjangkau siapa pun.",

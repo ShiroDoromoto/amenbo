@@ -2206,7 +2206,7 @@ export const nl: Translation = {
     },
     duplicate_order_key: {
       message: "Project {project} heeft taken die dezelfde sorteersleutel delen ({order_key}).",
-      fix: "Zet de taken opnieuw op volgorde en het lost zichzelf op.",
+      fix: "Sorteersleutels herhalen zich nooit tussen taken op hetzelfde niveau, dus dit is een fout in de opslag, geen volgorde om te bewaren. Verplaats een van de taken die de sleutel delen met `amenbo task move <taak> --top` (of `--bottom`) in een terminal: die krijgt een eigen sleutel. Een andere taak verplaatsen laat het duplicaat staan.",
     },
     orphan_attachment: {
       message: "{attachment} hangt aan {target}, en dat record bestaat niet — de rij overleefde waar hij aan hing en houdt zijn bestand vast waar niemand nog bij kan.",

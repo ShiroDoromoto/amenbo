@@ -2204,7 +2204,7 @@ export const tr: Translation = {
     },
     duplicate_order_key: {
       message: "{project} projesinde aynı sıralama anahtarını paylaşan işler var ({order_key}).",
-      fix: "İşleri yeniden sıralayın, kendiliğinden çözülür.",
+      fix: "Sıralama anahtarları kardeş işler arasında asla tekrarlanmaz; yani bu, deponun bir hatasıdır, korunacak bir sıra değildir. Anahtarı paylaşan işlerden birini bir terminalde `amenbo task move <iş> --top` (veya `--bottom`) ile taşıyın: kendine ait bir anahtar alır. Başka bir işi taşımak, tekrarı olduğu yerde bırakır.",
     },
     orphan_attachment: {
       message: "{attachment} {target} üzerinde duruyor ama böyle bir kayıt yok: satır, iliştirildiği şeyden uzun yaşadı ve dosyasını kimsenin erişemediği yerde tutuyor.",

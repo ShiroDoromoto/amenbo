@@ -2223,7 +2223,7 @@ export const fr: Translation = {
     },
     duplicate_order_key: {
       message: "Le projet {project} a des tâches qui partagent la même clé d'ordre ({order_key}).",
-      fix: "Réordonnez les tâches et cela se résout de soi-même.",
+      fix: "Les clés d'ordre ne se répètent jamais entre tâches sœurs : c'est donc un bug du stockage, pas un ordre à conserver. Déplacez l'une des tâches qui partagent la clé avec `amenbo task move <tâche> --top` (ou `--bottom`) dans un terminal : elle reçoit sa propre clé. Déplacer une autre tâche laisse le doublon en place.",
     },
     orphan_attachment: {
       message: "{attachment} est rattaché à {target}, et cet enregistrement n'existe pas : la ligne a survécu à ce à quoi elle tenait, et retient son fichier là où personne ne peut plus l'atteindre.",

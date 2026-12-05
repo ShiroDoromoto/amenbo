@@ -2204,7 +2204,7 @@ export const zhHant: Translation = {
     },
     duplicate_order_key: {
       message: "專案 {project} 中有任務共用了同一個排序鍵（{order_key}）。",
-      fix: "重新排一下任務順序，它就會自行解決。",
+      fix: "同層任務之間的排序鍵不會重複，所以這是儲存的缺陷，不是需要保留的順序。在終端機中用 `amenbo task move <任務> --top`（或 `--bottom`）移動共用該鍵的任務之一，它會得到自己的鍵。移動其他任務，重複依然存在。",
     },
     orphan_attachment: {
       message: "{attachment} 掛在 {target} 上，可是並沒有這筆記錄——這一列比它所附的東西活得更久，還攥著自己的檔案，誰也搆不著。",

@@ -1128,8 +1128,8 @@ impl Position {
 /// The anchor of `Before`/`After` must be an id in that sibling set (not_found if it is not).
 pub fn place(siblings: &[(i64, String)], pos: &Position) -> Result<String> {
     let key = match pos {
-        Position::Top => key_between(None, siblings.first().map(|(_, k)| k.as_str())),
-        Position::Bottom => key_between(siblings.last().map(|(_, k)| k.as_str()), None),
+        Position::Top => key_between(None, siblings.first().map(|(_, k)| k.as_str()))?,
+        Position::Bottom => key_between(siblings.last().map(|(_, k)| k.as_str()), None)?,
         Position::Before(id) => {
             let idx = anchor_index(siblings, *id)?;
             let prev = if idx == 0 {
@@ -1137,12 +1137,12 @@ pub fn place(siblings: &[(i64, String)], pos: &Position) -> Result<String> {
             } else {
                 Some(siblings[idx - 1].1.as_str())
             };
-            key_between(prev, Some(siblings[idx].1.as_str()))
+            key_between(prev, Some(siblings[idx].1.as_str()))?
         }
         Position::After(id) => {
             let idx = anchor_index(siblings, *id)?;
             let next = siblings.get(idx + 1).map(|(_, k)| k.as_str());
-            key_between(Some(siblings[idx].1.as_str()), next)
+            key_between(Some(siblings[idx].1.as_str()), next)?
         }
     };
     Ok(key)

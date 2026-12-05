@@ -1685,8 +1685,10 @@ pub fn max_attachment_order_key(
 
 /// The placement siblings `(task_id, order_key)` for a task home in `project_id`, restricted to live
 /// tasks, ordered by `order_key` ASC (BINARY collation agrees with Rust's byte-wise `String` ordering
-/// that [`crate::ops::place`] assumes). `exclude_task` drops one task id (the one being moved); the
-/// caller feeds the result to `ops::place` unchanged.
+/// that [`crate::ops::place`] assumes), then by `id` ASC — the same last key the task list sorts by, so
+/// that siblings whose keys collide (a store fault, never a tie to rely on) read in the order they are
+/// shown. `exclude_task` drops one task id (the one being moved); the caller feeds the result to
+/// `ops::place` unchanged.
 pub fn placement_siblings(
     conn: &Connection,
     project_id: i64,
@@ -1697,7 +1699,7 @@ pub fn placement_siblings(
     let (id, order_key) = (sel.col(T.id), sel.col(T.order_key));
     let pred = Pred::is_not_null(T.order_key).and(Pred::eq(T.project_id, project_id));
     let mut sql = Sql::from(&sel, T.table);
-    sql.push_where(Some(&pred)).order_by([Sort::by(T.order_key)]);
+    sql.push_where(Some(&pred)).order_by([Sort::by(T.order_key), Sort::by(T.id)]);
     let mut stmt = conn.prepare(sql.text()).map_err(StoreEngineError::from)?;
     let rows = stmt
         .query_map(rusqlite::params_from_iter(sql.params()), |r| {
@@ -8448,6 +8450,33 @@ mod tests {
         assert_eq!(c.completed, 1, "only the one that was carried out");
         assert_eq!(c.overdue, 1, "the rejected task stops being late the moment it is over");
         assert_eq!(c.no_due, 1, "…and stops being an undated piece of work too");
+    }
+
+    /// `placement_siblings` reads a project's placed tasks by `order_key`, then by `id` where two keys
+    /// collide — the order the list shows them in — and leaves out the task being moved.
+    #[test]
+    fn placement_siblings_break_a_key_collision_by_id() {
+        let e = StoreEngine::open_in_memory_unchecked().unwrap();
+        e.put_record("project", 1, &[("name", text("Alpha")), ("order_key", text("a"))]).unwrap();
+        let task = |id: i64, key: &str| {
+            let cols = vec![
+                ("title", text(&id.to_string())),
+                ("status", text("todo")),
+                ("project_id", text("1")),
+                ("order_key", text(key)),
+            ];
+            e.put_record("task", id, &cols).unwrap();
+        };
+        task(4, "b");
+        task(3, "a");
+        task(2, "a");
+        task(1, "c");
+
+        let ids = |exclude: Option<i64>| -> Vec<i64> {
+            placement_siblings(e.conn(), 1, exclude).unwrap().into_iter().map(|(id, _)| id).collect()
+        };
+        assert_eq!(ids(None), vec![2, 3, 4, 1], "order_key first, then id for the colliding pair");
+        assert_eq!(ids(Some(2)), vec![3, 4, 1], "the moved task is left out");
     }
 
     /// What the tick's banner asks the store: is there open work with a day on it? Both terminals drop out

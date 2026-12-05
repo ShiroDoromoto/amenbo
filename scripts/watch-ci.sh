@@ -71,6 +71,9 @@
 #   AMENBO_CI_MAIN_DEADLINE — seconds `main <sha>` waits for its run before exit code 3
 #   AMENBO_CI_STUCK_ROUNDS — rounds `pr` sees the same settled state before exit code 4.
 #                  A CLEAN pull request with auto-merge on is not counted
+#   AMENBO_CI_REARM_AFTER — seconds `pr` sees the same head settled green, CLEAN and with
+#                  auto-merge on before it turns auto-merge off and on again, once per head.
+#                  Unset, it is never re-armed
 #   AMENBO_CI_STALL — seconds a run, a pull request or a check may read the same before
 #                  exit code 5. Resolving an id is not timed by it
 #   AMENBO_CI_RERUN_LIMIT — seconds a run may read completed while a job it carries has no
@@ -97,6 +100,9 @@ STALL_SECONDS="${AMENBO_CI_STALL:-7200}" # seconds what is watched may read the 
 # still reads completed this long after is not in that window. STALL_SECONDS is no bound here:
 # a job's status changing in the meantime restarts its clock.
 RERUN_LIMIT="${AMENBO_CI_RERUN_LIMIT:-900}" # seconds a completed run may carry a job with no conclusion before exit code 7
+# Off unless the caller asks: other scripts and CI call this too, and turning auto-merge off and
+# on again is a change to the pull request, not only a read of it.
+REARM_AFTER="${AMENBO_CI_REARM_AFTER:-}" # seconds a CLEAN pull request waits before auto-merge is re-armed; empty = never
 
 # How many rounds of the appear wait fit in a minute, so an open-ended one repeats what
 # it is waiting for about that often. A watch that has gone quiet for ten minutes cannot
@@ -337,6 +343,9 @@ watch_run() {
 # nothing is going to merge it, so that ends it at once. With auto-merge on and the
 # merge state CLEAN, GitHub has all it needs and only its own timing is left, which has
 # run to minutes, so that is waited on without a count; STALL_SECONDS is what ends it.
+# That timing has also run to an hour, and turning auto-merge off and on again merged it
+# within seconds. So when the caller sets REARM_AFTER, a head that has read CLEAN that long
+# is re-armed once — see `rearm` — and STALL_SECONDS is still what ends the wait after it.
 # Any other merge state ends it once the same merge state and the same check results
 # have been seen for STUCK_ROUNDS rounds: BLOCKED, BEHIND or UNKNOWN on a green pull
 # request is otherwise a wait with nothing said. "Finished" needs both the checks read
@@ -344,9 +353,10 @@ watch_run() {
 # window after a push, or `ci / all green` not yet created, is not finished.
 watch_pr() {
     local pr="$1" miss=0 prevms="" prevck="" stuck=0 prevsettled="" v state ms checks fail settled
+    local head clean_head="" clean_since=0 rearmed=""
     echo "watching pull request $pr  https://github.com/$repo/pull/$pr"
     while :; do
-        if ! v=$(gh pr view "$pr" -R "$repo" --json state,mergeStateStatus,autoMergeRequest 2>&1); then
+        if ! v=$(gh pr view "$pr" -R "$repo" --json state,mergeStateStatus,autoMergeRequest,headRefOid 2>&1); then
             miss=$((miss + 1))
             [ "$miss" -ge "$MISS_LIMIT" ] && { echo "watch broken: $v"; return 1; }
             sleep "$POLL_SECONDS"
@@ -391,7 +401,19 @@ watch_pr() {
                 if [ "$ms" = CLEAN ]; then
                     stuck=0
                     prevsettled=""
+                    # How long this head has read CLEAN. A new head starts the count again.
+                    head=$(jq -r .headRefOid <<< "$v")
+                    if [ "$head" != "$clean_head" ]; then
+                        clean_head=$head
+                        clean_since=$SECONDS
+                    fi
+                    if [ -n "$REARM_AFTER" ] && [ "$head" != "$rearmed" ] \
+                        && [ $((SECONDS - clean_since)) -ge "$REARM_AFTER" ]; then
+                        rearmed=$head
+                        rearm "$pr" "$head" "$(jq -r .autoMergeRequest.mergeMethod <<< "$v")"
+                    fi
                 else
+                    clean_head=""
                     settled="$ms $(jq -c 'sort_by(.name)' <<< "$checks")"
                     [ "$settled" = "$prevsettled" ] && stuck=$((stuck + 1)) || stuck=1
                     prevsettled=$settled
@@ -400,8 +422,10 @@ watch_pr() {
             else
                 stuck=0
                 prevsettled=""
+                clean_head=""
             fi
         else
+            clean_head=""
             [ "$checks" != "$prevck" ] && echo "checks not read: ${checks:-no output}"
             prevck=$checks
         fi
@@ -409,6 +433,41 @@ watch_pr() {
 $(checks_state "$checks")" && { stall_out; return 5; }
         sleep "$POLL_SECONDS"
     done
+}
+
+# Turn a pull request's auto-merge off and on again, with the merge method it had, on the
+# head that was read. The head is read again first, and a head that has moved is left
+# alone; `--match-head-commit` makes GitHub refuse the turning on if it moves in between.
+# It is never turned on where it was off: the caller only gets here with it on.
+#
+# A failure is said and not fatal. If auto-merge was left off, the next round reads it as
+# off and ends the watch with exit code 4, as it does for any pull request without it.
+rearm() {
+    local pr="$1" head="$2" method out now
+    case "$3" in
+        MERGE | SQUASH | REBASE) method=$(tr '[:upper:]' '[:lower:]' <<< "$3") ;;
+        *)
+            echo "not re-arming auto-merge on $head: merge method \"$3\""
+            return 0
+            ;;
+    esac
+    if ! now=$(gh pr view "$pr" -R "$repo" --json headRefOid --jq .headRefOid 2>&1); then
+        echo "re-arming auto-merge on $head failed: ${now:-no output}"
+        return 0
+    fi
+    if [ "$now" != "$head" ]; then
+        echo "not re-arming auto-merge on $head: the head is now ${now:-empty}"
+        return 0
+    fi
+    if ! out=$(gh pr merge "$pr" -R "$repo" --disable-auto 2>&1); then
+        echo "re-arming auto-merge on $head failed: ${out:-no output}"
+        return 0
+    fi
+    if ! out=$(gh pr merge "$pr" -R "$repo" --auto "--$method" --match-head-commit "$head" 2>&1); then
+        echo "re-arming auto-merge on $head failed: ${out:-no output}"
+        return 0
+    fi
+    echo "re-armed auto-merge on $head"
 }
 
 # Whether every run on a pull request's head commit has finished, printing why on the

@@ -1,6 +1,6 @@
 // **A number between two bounds, stepped one at a time or typed**: "−", the number, "+". Used for how
 // many a role has, on the build screen; the run's pane sets the same number for one launch alone, in
-// the role's menu, drawn smaller (`small`).
+// the role's menu, and the launch's run limit in the launch's menu, both drawn smaller (`small`).
 //
 // **The number is a box to type in.** Stepping a long way one press at a time is slow, so the number
 // itself takes a typed one. A typed number reaches `onStep` only when it is a whole number within the
@@ -16,9 +16,6 @@
 // lies below the stepper, so the stepper does not move while the reader types. Whether a refused
 // number is in the box is told to the caller (`onRefused`), so a press that would keep the number the
 // box no longer shows can be held back.
-//
-// **A number that acts on a launch at once is stepped only** (`typable={false}`): each digit typed would
-// reach the launch on its way to the number meant, so there the number is drawn, not a box.
 //
 // **The press keeps the focus.** A button pressed with the pointer is not focused in every web view
 // (WebKit leaves it), so the press gives it the focus itself: a reader stepping with the keyboard or
@@ -46,7 +43,6 @@ export function Stepper({
   moreLabel,
   onStep,
   small = false,
-  typable = true,
   onRefused,
 }: {
   value: number;
@@ -61,8 +57,6 @@ export function Stepper({
   onStep: (next: number) => void;
   /** Drawn smaller, for a stepper inside a menu. */
   small?: boolean;
-  /** Takes a typed number; false draws the number and leaves only "−" and "+". */
-  typable?: boolean;
   /** Told true when a refused number comes into the box, and false when it leaves it or the stepper
    *  goes. */
   onRefused?: (refused: boolean) => void;
@@ -79,7 +73,7 @@ export function Stepper({
 
   const text = typed ?? String(value);
   const n = typedNumber(text);
-  const refused = typable && (n === null || n < min || n > max);
+  const refused = n === null || n < min || n > max;
   const [before, after = ""] = valueTemplate.split("{n}");
   const tell = useRef(onRefused);
   useEffect(() => {
@@ -113,27 +107,23 @@ export function Stepper({
         <button type="button" aria-label={lessLabel} disabled={value <= min} onClick={step(-1)}>
           −
         </button>
-        {!typable ? (
-          <output className="stepper__value">{before + value + after}</output>
-        ) : (
-          <label className="stepper__value">
-            {before}
-            <input
-              type="text"
-              inputMode="numeric"
-              autoComplete="off"
-              className="stepper__input"
-              aria-label={label}
-              aria-invalid={refused || undefined}
-              aria-describedby={refused ? rangeId : undefined}
-              value={text}
-              onFocus={() => setTyping(true)}
-              onBlur={leave}
-              onChange={type}
-            />
-            {after}
-          </label>
-        )}
+        <label className="stepper__value">
+          {before}
+          <input
+            type="text"
+            inputMode="numeric"
+            autoComplete="off"
+            className="stepper__input"
+            aria-label={label}
+            aria-invalid={refused || undefined}
+            aria-describedby={refused ? rangeId : undefined}
+            value={text}
+            onFocus={() => setTyping(true)}
+            onBlur={leave}
+            onChange={type}
+          />
+          {after}
+        </label>
         <button type="button" aria-label={moreLabel} disabled={value >= max} onClick={step(1)}>
           ＋
         </button>

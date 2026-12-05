@@ -28,7 +28,7 @@ fn append_order_key(
     target_id: i64,
 ) -> Result<String> {
     let last = read::max_attachment_order_key(tx.conn(), target_type, target_id)?;
-    Ok(order::key_between(last.as_deref(), None))
+    order::key_between(last.as_deref(), None)
 }
 
 /// Create a `blob`-mode attachment. `blob_hash` / `size_bytes` describe the bytes the caller has already

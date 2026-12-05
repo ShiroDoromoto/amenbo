@@ -2312,7 +2312,7 @@ fn give_each_error_way_out_its_failure_outputs(ctx: &Ctx<'_>) -> Result<()> {
             |r| r.get(0),
         )?;
         for (fills, name) in V160_FILLS {
-            let order_key = crate::order::key_between(last_key.as_deref(), None);
+            let order_key = crate::order::legacy::key_between(last_key.as_deref(), None);
             tx.execute(
                 "INSERT INTO automation_port (id, owner_kind, owner_id, direction, name, kind, required, \
                      order_key, place_at, ext, fills, created_at, updated_at) \
@@ -2400,7 +2400,7 @@ fn v160_version_ports(
                     let id = *next_id;
                     *next_id += 1;
                     let at = crate::time::Timestamp::now().to_rfc3339_z();
-                    (id, crate::order::key_between(last_key.as_deref(), None), at.clone(), at)
+                    (id, crate::order::legacy::key_between(last_key.as_deref(), None), at.clone(), at)
                 }
             };
             last_key = Some(order_key.clone());
@@ -3696,7 +3696,7 @@ fn bring_the_splits_to_their_axes(ctx: &Ctx<'_>) -> Result<()> {
                 |r| r.get(0),
             )
             .optional()?;
-        Ok(crate::order::key_between(last.as_deref(), None))
+        Ok(crate::order::legacy::key_between(last.as_deref(), None))
     };
     let written = |kind: &str, owner: i64, name: &str| -> Result<i64> {
         if let Some(id) = named(kind, owner, name)? {
@@ -3774,7 +3774,7 @@ fn bring_the_splits_to_their_axes(ctx: &Ctx<'_>) -> Result<()> {
                     step_id,
                     from,
                     to,
-                    crate::order::key_between(last.as_deref(), None),
+                    crate::order::legacy::key_between(last.as_deref(), None),
                     now
                 ],
             )?;
@@ -4127,8 +4127,9 @@ fn let_a_condition_count_one_role(ctx: &Ctx<'_>) -> Result<()> {
 ///
 /// The trigger already written becomes its automation's first row, under the same answers, `enabled`
 /// and with no `last_filed_at`: no time it filed a task was kept. Its `order_key` is `m`, the key
-/// `crate::order::key_between` gives the first of an empty set. It is dated from when its automation
-/// was last written, the latest the trigger can have been (from its `next_at` on a row never dated).
+/// `crate::order::legacy::key_between` gives the first of an empty set. It is dated from when its
+/// automation was last written, the latest the trigger can have been (from its `next_at` on a row never
+/// dated).
 ///
 /// **Each part only where it is still to do.** The table is laid down only where it is missing, and the
 /// columns are moved and dropped only where they are still there: a store whose automation table was
@@ -10038,7 +10039,7 @@ fn join_the_action_to_its_step(ctx: &Ctx<'_>) -> Result<()> {
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
         for name in shared_exits {
-            let order_key = crate::order::key_between(last_key.as_deref(), None);
+            let order_key = crate::order::legacy::key_between(last_key.as_deref(), None);
             tx.execute(
                 "INSERT INTO automation_edge (id, owner_kind, owner_id, from_id, exit_name, to_id, \
                      ends, exit_to, max_times, order_key, created_at, updated_at) \

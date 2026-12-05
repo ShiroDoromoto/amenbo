@@ -22,10 +22,13 @@
 //
 // **At the header's end, "⋯" opens the launch's menu**, built as a role's menu is (`./RunPicture`): the
 // most runs that go at once in this launch alone, across its roles (`AMB-D-1145`). "No limit" with a
-// press to set one, or a stepper from 1 to the cap core sets with a press to take it off — stepped only,
-// never typed, since each digit typed would reach the running launch on its way; beside it the
-// default — the definition's — which the launch goes back to when it ends, and a press back to it where
-// the two differ. It is not drawn once the launch has ended either.
+// press to set one, or a stepper from 1 to the cap core sets, stepped or typed, with a press to take it
+// off. The stepper moves only the number in the menu: the launch's limit is written once, on "Apply"
+// beside it, since a number reaching the running launch at each press or digit would act on the way to
+// the number meant (`AMB-D-1189`). While the two differ, a line says the change "Apply" makes. Beside
+// it the default — the definition's — which the launch goes back to when it ends, and a press back to
+// it where the two differ. Setting a limit, taking it off and going back to the default are one press
+// each and are written at once. It is not drawn once the launch has ended either.
 //
 // **Under the header, what needs a person's hand now** (`LaunchAttention`): a task stopped until the
 // task its round's failure was filed as closes, and a seat on a step that waits for a person — one line
@@ -59,14 +62,26 @@ function definedLimit(limit: number | undefined): string {
 
 /**
  * **The launch's menu**, hung under the right end of its "⋯" at `at`: the run limit for this launch
- * alone. One press at a time, as a role's menu: a second landing while the first is on its way would be
- * answered off a launch that has already moved. A refusal is said on the toast.
+ * alone. The stepper moves the number in the menu and "Apply" writes it, as a role's menu does. One
+ * press at a time, as a role's menu: a second landing while the first is on its way would be answered
+ * off a launch that has already moved. A refusal is said on the toast.
  */
 function LaunchMenu({ state, at, from, onClose }: {
   state: AutomationLaunchStateDto; at: { x: number; y: number };
   from: RefObject<HTMLButtonElement | null>; onClose: () => void;
 }) {
+  const limit = state.runLimit;
   const [pressing, setPressing] = useState(false);
+  const [applying, setApplying] = useState(false);
+  // The number in the box, written to the launch only on "Apply". It follows the launch's limit where
+  // the box has not been moved off it.
+  const [draft, setDraft] = useState(limit);
+  const [seen, setSeen] = useState(limit);
+  if (limit !== seen) {
+    setSeen(limit);
+    if (draft === seen) setDraft(limit);
+  }
+  const [refused, setRefused] = useState(false);
   const press = async (act: () => Promise<void>) => {
     setPressing(true);
     try {
@@ -77,12 +92,25 @@ function LaunchMenu({ state, at, from, onClose }: {
       setPressing(false);
     }
   };
-  const write = (limit: number | null) => {
-    if (!pressing) void press(() => setLaunchLimit(state.launch, limit));
+  // One press written at once. Setting a limit and going back to the default move the box to the
+  // number they write, as a role's menu going back to its default does.
+  const write = (act: () => Promise<void>, next?: number) => {
+    if (pressing) return;
+    if (next !== undefined) setDraft(next);
+    void press(act);
   };
-  const limit = state.runLimit;
+  // The change "Apply" makes, or null where the box holds the launch's limit or a refused number.
+  const change = !refused && limit !== undefined && draft !== undefined && draft !== limit
+    ? { from: limit, to: draft }
+    : null;
+  const apply = () => {
+    if (pressing || change === null) return;
+    setApplying(true);
+    void press(() => setLaunchLimit(state.launch, change.to)).finally(() => setApplying(false));
+  };
   // A limit is first set at the headcounts added up, the most that go at once without one, within the cap.
   const headcounts = state.roles.reduce((sum, role) => sum + role.headcount, 0);
+  const first = Math.min(Math.max(headcounts, MIN_RUN_LIMIT), state.maxRunLimit);
   return (
     <Menu
       at={at}
@@ -106,31 +134,46 @@ function LaunchMenu({ state, at, from, onClose }: {
                 type="button"
                 className="btn"
                 disabled={pressing}
-                onClick={() => write(Math.min(Math.max(headcounts, MIN_RUN_LIMIT), state.maxRunLimit))}
+                onClick={() => write(() => setLaunchLimit(state.launch, first), first)}
               >
                 {t("auto.run.limit.set")}
               </button>
             </>
           ) : (
-            <Stepper
-              small
-              typable={false}
-              value={limit}
-              min={MIN_RUN_LIMIT}
-              max={state.maxRunLimit}
-              label={t("auto.run.limit.of")}
-              valueTemplate={t("auto.run.limit.value")}
-              lessLabel={t("auto.side.headcountLess")}
-              moreLabel={t("auto.side.headcountMore")}
-              onStep={write}
-            />
+            <>
+              <Stepper
+                small
+                value={draft ?? limit}
+                min={MIN_RUN_LIMIT}
+                max={state.maxRunLimit}
+                label={t("auto.run.limit.of")}
+                valueTemplate={t("auto.run.limit.value")}
+                lessLabel={t("auto.side.headcountLess")}
+                moreLabel={t("auto.side.headcountMore")}
+                onStep={setDraft}
+                onRefused={setRefused}
+              />
+              <button type="button" className="btn menu__apply" disabled={pressing || change === null} onClick={apply}>
+                {t(applying ? "auto.run.roles.menuApplying" : "auto.run.roles.menuApply")}
+              </button>
+            </>
           )}
           <span className="menu__hint">{definedLimit(state.definedRunLimit)}</span>
         </div>
+        {change !== null && (
+          <p className="menu__change" role="status">
+            {tf("auto.run.limit.change", change)}
+          </p>
+        )}
         <span className="menu__hint">{tf("auto.run.limit.underWay", { n: state.underWay })}</span>
         <p className="menu__help">{t("auto.run.limit.help")}</p>
         {limit !== undefined && (
-          <button type="button" className="menu__reset" disabled={pressing} onClick={() => write(null)}>
+          <button
+            type="button"
+            className="menu__reset"
+            disabled={pressing}
+            onClick={() => write(() => setLaunchLimit(state.launch, null))}
+          >
             {t("auto.run.limit.clear")}
           </button>
         )}
@@ -139,7 +182,7 @@ function LaunchMenu({ state, at, from, onClose }: {
             type="button"
             className="menu__reset"
             disabled={pressing}
-            onClick={() => void press(() => resetLaunchLimit(state.launch))}
+            onClick={() => write(() => resetLaunchLimit(state.launch), state.definedRunLimit)}
           >
             {t("auto.run.limit.reset")}
           </button>

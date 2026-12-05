@@ -17,7 +17,7 @@ let root: Root;
 let stepped: number[];
 let told: boolean[];
 
-function render(value: number, min = 1, max = 10, typable = true): void {
+function render(value: number, min = 1, max = 10): void {
   act(() => {
     root.render(
       createElement(Stepper, {
@@ -30,7 +30,6 @@ function render(value: number, min = 1, max = 10, typable = true): void {
         moreLabel: "More",
         onStep: (n) => stepped.push(n),
         onRefused: (refused) => told.push(refused),
-        typable,
       }),
     );
   });
@@ -156,15 +155,6 @@ describe("Stepper", () => {
     expect(input().value).toBe("3");
     render(4);
     expect(input().value).toBe("4");
-  });
-
-  it("draws the number with no box where it is not to be typed, and still steps", () => {
-    render(3, 1, 10, false);
-    expect(container.querySelector(".stepper input")).toBeNull();
-    expect(container.querySelector(".stepper output")!.textContent).toBe("3 名");
-    act(() => button("More").click());
-    expect(stepped).toEqual([4]);
-    expect(range()).toBeNull();
   });
 });
 

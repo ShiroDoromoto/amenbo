@@ -1357,24 +1357,72 @@ describe("the header of a launch's pane", () => {
     expect(hoisted.launchMoves).toEqual(["limit 3 5"]);
   });
 
-  it("steps this launch's limit between 1 and the cap, takes it off, and puts it back at the default", async () => {
+  const limitBox = () => panel()!.querySelector<HTMLElement>(".stepper")!;
+  const limitApply = () => panel()!.querySelector<HTMLButtonElement>(".menu__apply")!;
+  const limitChange = () => panel()!.querySelector(".menu__change");
+  const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  const typeLimit = (text: string) => act(() => {
+    const box = limitBox().querySelector("input")!;
+    setValue.call(box, text);
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+
+  it("steps this launch's limit between 1 and the cap, writing it only on Apply, and leaves the menu open", async () => {
     hoisted.launch = launchState({ runLimit: 2, definedRunLimit: 4 });
     await standLaunch();
     await openMenu();
-    const stepper = panel()!.querySelector<HTMLElement>(".stepper")!;
-    expect(stepper.getAttribute("aria-label")).toBe(t("auto.run.limit.of"));
-    expect(stepper.querySelector("input"), "a typed number would reach the launch digit by digit").toBeNull();
-    expect(stepper.querySelector("output")!.textContent).toBe(tf("auto.run.limit.value", { n: 2 }));
+    expect(limitBox().getAttribute("aria-label")).toBe(t("auto.run.limit.of"));
+    expect(limitBox().querySelector("input")!.value).toBe("2");
     expect(panel()!.textContent).toContain(tf("auto.run.limit.defined", { n: 4 }));
+    expect(limitApply().textContent).toBe(t("auto.run.roles.menuApply"));
+    expect(limitApply().disabled, "Apply on the launch's own limit").toBe(true);
+    expect(limitChange()).toBeNull();
+
     await pressIn(t("auto.side.headcountMore"));
-    await pressIn(t("auto.run.limit.clear"));
-    await pressIn(t("auto.run.limit.reset"));
-    expect(hoisted.launchMoves).toEqual(["limit 3 3", "limit 3 null", "limit back 3"]);
+    await pressIn(t("auto.side.headcountMore"));
+    expect(hoisted.launchMoves, "a step reached the launch").toEqual([]);
+    expect(limitBox().querySelector("input")!.value).toBe("4");
+    expect(limitChange()!.textContent).toBe(tf("auto.run.limit.change", { from: 2, to: 4 }));
+    expect(limitApply().disabled).toBe(false);
+
+    await pressIn(t("auto.run.roles.menuApply"));
+    expect(hoisted.launchMoves).toEqual(["limit 3 4"]);
+    expect(panel()).not.toBeNull();
 
     await again(launchState({ runLimit: 1, definedRunLimit: 1 }));
     await openMenu();
     expect(inMenu(t("auto.side.headcountLess"))!.disabled).toBe(true);
     expect(inMenu(t("auto.run.limit.reset")), "a way back to where it already is").toBeUndefined();
+  });
+
+  it("takes a typed limit, writes it only on Apply, and cannot apply one out of the bounds", async () => {
+    hoisted.launch = launchState({ runLimit: 2 });
+    await standLaunch();
+    await openMenu();
+    act(() => limitBox().querySelector("input")!.focus());
+    for (const text of ["7", "101", "0", "abc", ""]) {
+      typeLimit(text);
+      expect(hoisted.launchMoves, text).toEqual([]);
+      if (text === "7") {
+        expect(limitApply().disabled).toBe(false);
+        expect(limitChange()!.textContent).toBe(tf("auto.run.limit.change", { from: 2, to: 7 }));
+      } else {
+        expect(limitApply().disabled, text).toBe(true);
+        expect(limitChange(), text).toBeNull();
+      }
+    }
+    typeLimit("8");
+    await pressIn(t("auto.run.roles.menuApply"));
+    expect(hoisted.launchMoves).toEqual(["limit 3 8"]);
+  });
+
+  it("takes this launch's limit off and puts it back at the default with one press each", async () => {
+    hoisted.launch = launchState({ runLimit: 2, definedRunLimit: 4 });
+    await standLaunch();
+    await openMenu();
+    await pressIn(t("auto.run.limit.clear"));
+    await pressIn(t("auto.run.limit.reset"));
+    expect(hoisted.launchMoves).toEqual(["limit 3 null", "limit back 3"]);
   });
 
   it("is not drawn on a run's own pane", async () => {

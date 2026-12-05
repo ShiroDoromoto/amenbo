@@ -215,15 +215,15 @@ notify-rust = "4"
 # so the moment the two requirements stop overlapping, the graph carries two crates called
 # `windows-core`, two traits called `Interface`, and `crate::trash` stops compiling with a mismatch
 # that names the same trait on both sides. Move them in one step, by hand, and only to versions that
-# were released together: `windows-core` 0.100.0 exists with no `windows` past 0.62.2 to pair with
-# it, and taking it alone is what broke the Windows leg on 2026-09-12. .github/dependabot.yml holds
-# `windows-core` to patch bumps so the bot cannot repeat that.
-windows = { version = "0.62", features = [
+# were released together (0.101.0 is such a pair): taking `windows-core` 0.100.0 alone, with no
+# `windows` past 0.62.2 to pair with it, is what broke the Windows leg on 2026-09-12.
+# .github/dependabot.yml holds `windows-core` to patch bumps so the bot cannot repeat that.
+windows = { version = "0.101", features = [
   "Win32_Foundation",
   "Win32_System_Com",
   "Win32_UI_Shell",
 ] }
-windows-core = "0.62"
+windows-core = "0.101"
 # How a directory is shared into a pane's home on this OS (`crate::pane_home`). A symbolic link needs
 # a privilege this process does not ask for, and measured on a standard user with developer mode off
 # it made not one of the seven; a junction was made, and followed, by that same user. Writing the

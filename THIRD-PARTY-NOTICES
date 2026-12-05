@@ -796,12 +796,14 @@ windows-implement — MIT OR Apache-2.0
 windows-interface — MIT OR Apache-2.0
 windows-link — MIT OR Apache-2.0
 windows-numerics — MIT OR Apache-2.0
+windows-reference — MIT OR Apache-2.0
 windows-registry — MIT OR Apache-2.0
 windows-result — MIT OR Apache-2.0
 windows-strings — MIT OR Apache-2.0
 windows-sys — MIT OR Apache-2.0
 windows-targets — MIT OR Apache-2.0
 windows-threading — MIT OR Apache-2.0
+windows-time — MIT OR Apache-2.0
 windows-version — MIT OR Apache-2.0
 windows_aarch64_gnullvm — MIT OR Apache-2.0
 windows_aarch64_msvc — MIT OR Apache-2.0
@@ -18182,7 +18184,7 @@ PackageDownloadLocation: git+https://github.com/tauri-apps/window-vibrancy.git
 PackageDownloadLocation: git+ssh://github.com/tauri-apps/window-vibrancy.git
 Creator: Person: Daniel Thompson-Yvetot
 
-Used by: windows, windows-collections, windows-core, windows-future, windows-implement, windows-interface, windows-link, windows-numerics, windows-registry, windows-result, windows-strings, windows-sys, windows-targets, windows-threading, windows-version, windows_aarch64_gnullvm, windows_aarch64_msvc, windows_i686_gnu, windows_i686_gnullvm, windows_i686_msvc, windows_x86_64_gnu, windows_x86_64_gnullvm, windows_x86_64_msvc
+Used by: windows, windows-collections, windows-core, windows-future, windows-implement, windows-interface, windows-link, windows-numerics, windows-reference, windows-registry, windows-result, windows-strings, windows-sys, windows-targets, windows-threading, windows-time, windows-version, windows_aarch64_gnullvm, windows_aarch64_msvc, windows_i686_gnu, windows_i686_gnullvm, windows_i686_msvc, windows_x86_64_gnu, windows_x86_64_gnullvm, windows_x86_64_msvc
 ------------------------------------------------------------------------------
                                  Apache License
                            Version 2.0, January 2004
@@ -18386,7 +18388,7 @@ Used by: windows, windows-collections, windows-core, windows-future, windows-imp
    See the License for the specific language governing permissions and
    limitations under the License.
 
-Used by: windows, windows-collections, windows-core, windows-future, windows-implement, windows-interface, windows-link, windows-numerics, windows-registry, windows-result, windows-strings, windows-sys, windows-targets, windows-threading, windows-version, windows_aarch64_gnullvm, windows_aarch64_msvc, windows_i686_gnu, windows_i686_gnullvm, windows_i686_msvc, windows_x86_64_gnu, windows_x86_64_gnullvm, windows_x86_64_msvc
+Used by: windows, windows-collections, windows-core, windows-future, windows-implement, windows-interface, windows-link, windows-numerics, windows-reference, windows-registry, windows-result, windows-strings, windows-sys, windows-targets, windows-threading, windows-time, windows-version, windows_aarch64_gnullvm, windows_aarch64_msvc, windows_i686_gnu, windows_i686_gnullvm, windows_i686_msvc, windows_x86_64_gnu, windows_x86_64_gnullvm, windows_x86_64_msvc
 ------------------------------------------------------------------------------
     MIT License
 

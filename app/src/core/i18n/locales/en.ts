@@ -2507,7 +2507,7 @@ const doctor = {
   },
   duplicate_order_key: {
     message: "Project {project} has tasks sharing the same ordering key ({order_key}).",
-    fix: "Re-order the tasks and it resolves itself.",
+    fix: "Order keys never repeat among siblings, so this is a bug in the store, not an order to keep. Move one of the tasks sharing the key with `amenbo task move <task> --top` (or `--bottom`) in a terminal: it gets a key of its own. Moving any other task leaves the duplicate where it is.",
   },
   orphan_attachment: {
     message: "{attachment} hangs off {target}, and there is no such record — the row outlived what it was attached to, and its file is held out of reach while nothing can get to it.",

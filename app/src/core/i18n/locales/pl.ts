@@ -2230,7 +2230,7 @@ export const pl: Translation = {
     },
     duplicate_order_key: {
       message: "W projekcie {project} są zadania z tym samym kluczem porządkowym ({order_key}).",
-      fix: "Przestaw zadania, a rozwiąże się samo.",
+      fix: "Klucze porządkowe nigdy się nie powtarzają wśród zadań na tym samym poziomie, więc to błąd w magazynie danych, a nie kolejność do zachowania. Przenieś jedno z zadań dzielących klucz poleceniem `amenbo task move <zadanie> --top` (lub `--bottom`) w terminalu: dostanie własny klucz. Przeniesienie innego zadania zostawi duplikat na miejscu.",
     },
     orphan_attachment: {
       message: "{attachment} wisi przy {target}, a takiego wpisu nie ma — wiersz przeżył to, do czego był dołączony, i trzyma swój plik tam, gdzie już nikt nie sięgnie.",

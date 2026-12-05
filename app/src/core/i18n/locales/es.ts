@@ -2223,7 +2223,7 @@ export const es: Translation = {
     },
     duplicate_order_key: {
       message: "El proyecto {project} tiene tareas que comparten la misma clave de orden ({order_key}).",
-      fix: "Reordena las tareas y se resuelve solo.",
+      fix: "Las claves de orden nunca se repiten entre tareas hermanas, así que es un fallo del almacén, no un orden que conservar. Mueve una de las tareas que comparten la clave con `amenbo task move <tarea> --top` (o `--bottom`) en una terminal: recibe una clave propia. Mover cualquier otra tarea deja el duplicado donde está.",
     },
     orphan_attachment: {
       message: "{attachment} cuelga de {target}, y ese registro no existe: la fila sobrevivió a aquello a lo que estaba adjunta y retiene su archivo donde ya nadie llega.",

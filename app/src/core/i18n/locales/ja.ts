@@ -2218,7 +2218,7 @@ export const ja: Translation = {
     },
     duplicate_order_key: {
       message: "プロジェクト {project} で並び順（{order_key}）が重複しています。",
-      fix: "タスクを並べ替えると解消します。",
+      fix: "同じ並びの中で並び順が重複することは無いので、これはストアの不具合です。保つべき順序ではありません。重複しているタスクの1つを、端末で `amenbo task move <タスク> --top`（または `--bottom`）で動かすと、そのタスクにだけ別の並び順が付きます。ほかのタスクを動かしても、重複は残ります。",
     },
     orphan_attachment: {
       message: "{attachment} は {target} に付いていますが、その記録はありません。付いていた先より長く残ってしまった行で、誰も辿り着けないまま、ファイルだけがディスクに残っています。",

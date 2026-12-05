@@ -2223,7 +2223,7 @@ export const it: Translation = {
     },
     duplicate_order_key: {
       message: "Il progetto {project} ha attività che condividono la stessa chiave di ordinamento ({order_key}).",
-      fix: "Riordina le attività e si risolve da sé.",
+      fix: "Le chiavi di ordinamento non si ripetono mai tra attività sorelle, quindi è un bug dell'archivio, non un ordine da mantenere. Sposta una delle attività che condividono la chiave con `amenbo task move <attività> --top` (o `--bottom`) in un terminale: riceve una chiave tutta sua. Spostare qualsiasi altra attività lascia il duplicato dov'è.",
     },
     orphan_attachment: {
       message: "{attachment} è agganciato a {target}, e quel record non esiste: la riga è sopravvissuta a ciò a cui era allegata e trattiene il suo file dove nessuno arriva più.",

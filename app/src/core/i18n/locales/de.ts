@@ -2215,7 +2215,7 @@ export const de: Translation = {
     },
     duplicate_order_key: {
       message: "Im Projekt {project} teilen sich Aufgaben denselben Sortierschlüssel ({order_key}).",
-      fix: "Sortiere die Aufgaben neu, dann löst sich das von selbst.",
+      fix: "Sortierschlüssel wiederholen sich unter Geschwistern nie. Das ist also ein Fehler im Speicher, keine Reihenfolge, die du behalten solltest. Verschiebe eine der Aufgaben mit diesem Schlüssel im Terminal mit `amenbo task move <Aufgabe> --top` (oder `--bottom`): Sie bekommt einen eigenen Schlüssel. Verschiebst du eine andere Aufgabe, bleibt das Duplikat bestehen.",
     },
     orphan_attachment: {
       message: "{attachment} hängt an {target}, und diesen Eintrag gibt es nicht — die Zeile hat überlebt, woran sie hing, und hält ihre Datei fest, an die niemand mehr herankommt.",

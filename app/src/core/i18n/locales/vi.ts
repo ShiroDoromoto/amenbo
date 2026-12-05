@@ -2204,7 +2204,7 @@ export const vi: Translation = {
     },
     duplicate_order_key: {
       message: "Dự án {project} có những việc dùng chung một khoá sắp xếp ({order_key}).",
-      fix: "Sắp lại thứ tự các việc là nó tự hết.",
+      fix: "Khoá sắp xếp không bao giờ trùng giữa các việc cùng cấp, nên đây là lỗi của kho dữ liệu, không phải thứ tự cần giữ. Hãy chuyển một trong những việc dùng chung khoá bằng `amenbo task move <việc> --top` (hoặc `--bottom`) trong terminal: việc đó sẽ có khoá riêng. Chuyển bất kỳ việc nào khác thì bản trùng vẫn còn nguyên.",
     },
     orphan_attachment: {
       message: "{attachment} gắn vào {target}, mà không có bản ghi nào như vậy: dòng này sống lâu hơn thứ nó gắn vào, và giữ tệp của nó ở nơi không ai với tới nữa.",

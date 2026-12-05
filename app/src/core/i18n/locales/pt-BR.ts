@@ -2222,7 +2222,7 @@ export const ptBR: Translation = {
     },
     duplicate_order_key: {
       message: "O projeto {project} tem tarefas dividindo a mesma chave de ordenação ({order_key}).",
-      fix: "Reordene as tarefas e isso se resolve sozinho.",
+      fix: "Chaves de ordenação nunca se repetem entre tarefas irmãs, então isso é um bug no armazenamento, não uma ordem a manter. Mova uma das tarefas que dividem a chave com `amenbo task move <tarefa> --top` (ou `--bottom`) em um terminal: ela ganha uma chave própria. Mover qualquer outra tarefa deixa a duplicata onde está.",
     },
     orphan_attachment: {
       message: "{attachment} está preso a {target}, e esse registro não existe: a linha sobreviveu ao que estava anexada e segura o arquivo dela onde ninguém mais chega.",

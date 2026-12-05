@@ -541,13 +541,15 @@ const DESK_FADE = 300;
 
 /**
  * **The desks in the list `list` move to their places rather than jump**, measured after each draw: a
- * desk standing somewhere new slides there from where it stood, one that came fades in and one gone
- * fades out where it last stood. The desks of the first draw with any stand still, as do those of the
- * first draw after the pane was out of sight, and all where the reader asks for less motion or the page
- * cannot animate.
+ * desk that stands at another place in the order than it did — the ones after a desk gone, moving up —
+ * slides there from where it stood, one that came fades in and one gone fades out where it last stood.
+ * A desk whose place in the order is the same but stands somewhere else — a desk before it grew or
+ * shrank, the room narrowed by a scrollbar — is drawn there at once. The desks of the first draw with
+ * any stand still, as do those of the first draw after the pane was out of sight, and all where the
+ * reader asks for less motion or the page cannot animate.
  */
 function useDeskMotion(list: RefObject<HTMLUListElement | null>): void {
-  const was = useRef<Map<string, { el: HTMLElement; x: number; y: number; w: number; h: number }> | null>(null);
+  const was = useRef<Map<string, { el: HTMLElement; i: number; x: number; y: number; w: number; h: number }> | null>(null);
   useLayoutEffect(() => {
     const at = list.current;
     if (at === null) {
@@ -563,9 +565,11 @@ function useDeskMotion(list: RefObject<HTMLUListElement | null>): void {
       return;
     }
     const before = was.current;
-    const now = new Map<string, { el: HTMLElement; x: number; y: number; w: number; h: number }>();
+    const now = new Map<string, { el: HTMLElement; i: number; x: number; y: number; w: number; h: number }>();
     for (const el of at.querySelectorAll<HTMLElement>(":scope > .runroles__desk:not([data-leaving])")) {
-      now.set(el.dataset.role ?? "run", { el, x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight });
+      now.set(el.dataset.role ?? "run", {
+        el, i: now.size, x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight,
+      });
     }
     was.current = now;
     const still = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -574,7 +578,7 @@ function useDeskMotion(list: RefObject<HTMLUListElement | null>): void {
       const old = before.get(key);
       if (old === undefined) {
         one.el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: DESK_FADE, easing: "ease" });
-      } else if (old.el === one.el && (Math.abs(old.x - one.x) > 1 || Math.abs(old.y - one.y) > 1)) {
+      } else if (old.el === one.el && old.i !== one.i && (Math.abs(old.x - one.x) > 1 || Math.abs(old.y - one.y) > 1)) {
         one.el.animate(
           [{ transform: `translate(${old.x - one.x}px, ${old.y - one.y}px)` }, { transform: "none" }],
           { duration: DESK_MOVE, easing: "ease" },

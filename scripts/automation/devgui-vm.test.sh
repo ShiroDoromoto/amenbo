@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# devgui-vm.test.sh — exercise install-devgui-vm.sh and clean-devgui-vm.sh, the steps that put a task's
+# dev GUI in the verification VM and take it out again, without reaching GitHub or the VM.
+#
+# Each case builds a worktree of its own on a task branch, with a bare repository beside it as origin,
+# so `git` is the real one and nothing leaves the machine. The two scripts and step-lib.sh are copied
+# into a checkout of their own, with a stand-in watch-ci.sh, and stand-in `gh`, `devtool` and `make`
+# come first on PATH. They answer from files in $STUB and write every call they get to $STUB/calls,
+# which is what a case reads.
+#
+# Usage: scripts/automation/devgui-vm.test.sh
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=Alice GIT_AUTHOR_EMAIL=alice@example.com
+export GIT_COMMITTER_NAME=Alice GIT_COMMITTER_EMAIL=alice@example.com
+export AMENBO_CI_REPO=example/repo AMENBO_DEVGUI_FIND_TRIES=2 AMENBO_DEVGUI_FIND_SECONDS=0
+
+branch=task/7
+
+mkdir "$work/bin"
+# gh: the dispatched runs from $STUB/runs.json, the branch's pull request state from $STUB/pr-state
+# (none when it is missing).
+cat > "$work/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "gh $*" >> "$STUB/calls"
+case "$1 $2" in
+    "workflow run") ;;
+    "run list") cat "$STUB/runs.json" ;;
+    "pr view")
+        [ -f "$STUB/pr-state" ] || { echo "no pull requests found" >&2; exit 1; }
+        cat "$STUB/pr-state"
+        ;;
+    *) echo "gh stand-in: no answer for: $*" >&2; exit 1 ;;
+esac
+EOF
+# devtool: `devgui rm --vm` answers as $STUB/vm says (`down` for a VM not running).
+cat > "$work/bin/devtool" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "devtool $*" >> "$STUB/calls"
+if [ "$1 $2" = "devgui rm" ] && [ "$(cat "$STUB/vm" 2>/dev/null)" = down ]; then
+    echo "devtool: amenbo-vm is not running — \`devtool vm up\` raises it" >&2
+    exit 1
+fi
+EOF
+cat > "$work/bin/make" <<'EOF'
+#!/usr/bin/env bash
+echo "make $*" >> "$STUB/calls"
+echo "app_name=amenbo-dev-7"
+echo "product_name=amenbo (dev 7)"
+EOF
+chmod +x "$work/bin/gh" "$work/bin/devtool" "$work/bin/make"
+
+failed=0
+fail() { echo "FAIL $name: $*"; sed 's/^/     | /' "$STUB/calls" "$STUB/err" "$STUB/output.json" 2>/dev/null; failed=1; }
+
+new_case() {
+    name="$1"
+    STUB=$(mktemp -d "$work/case.XXXXXX")
+    export STUB
+    mkdir -p "$STUB/tools/scripts/automation"
+    cp "$here/install-devgui-vm.sh" "$here/clean-devgui-vm.sh" "$here/step-lib.sh" "$STUB/tools/scripts/automation/"
+    cat > "$STUB/tools/scripts/watch-ci.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "watch-ci $*" >> "$STUB/calls"
+EOF
+    chmod +x "$STUB/tools/scripts/watch-ci.sh"
+    git init -q --bare -b main "$STUB/origin.git"
+    git init -q -b main "$STUB/repo"
+    git -C "$STUB/repo" commit -q --allow-empty -m first
+    git -C "$STUB/repo" remote add origin "$STUB/origin.git"
+    git -C "$STUB/repo" push -q -u origin main
+    git -C "$STUB/repo" switch -q -c "$branch"
+    git -C "$STUB/repo" commit -q --allow-empty -m "the task's change"
+    jq -n --arg w "$STUB/repo" '{version: 1, ins: {worktree: $w}}' > "$STUB/input.json"
+    echo '[]' > "$STUB/runs.json"
+    : > "$STUB/calls"
+}
+
+# runs <json> — the dispatched runs `gh run list` answers with.
+runs() { echo "$1" > "$STUB/runs.json"; }
+
+step() {
+    local script="$1"; shift
+    set +e
+    PATH="$work/bin:$PATH" AMENBO_INPUT="$STUB/input.json" AMENBO_OUTPUT="$STUB/output.json" \
+        "$STUB/tools/scripts/automation/$script" "$@" > /dev/null 2> "$STUB/err"
+    set -e
+}
+
+# expect <way out> — the way out output.json names.
+expect() {
+    local way
+    way=$(jq -r .exit "$STUB/output.json")
+    [ "$way" = "$1" ] || { fail "left through \"$way\" (want \"$1\")"; return; }
+    echo "ok   $name"
+}
+
+called() { grep -qF -- "$1" "$STUB/calls"; }
+on_origin() { git -C "$STUB/origin.git" rev-parse --verify -q "refs/heads/$branch" || true; }
+head_of() { git -C "$STUB/repo" rev-parse HEAD; }
+
+future=2999-01-01T00:00:00Z
+
+new_case "install: pushed, its own run found among another task's, installed and named"
+runs "[{\"databaseId\": 11, \"createdAt\": \"$future\", \"displayTitle\": \"dev GUI for task 8 (task/8)\"},
+       {\"databaseId\": 10, \"createdAt\": \"$future\", \"displayTitle\": \"dev GUI for task 7 ($branch)\"}]"
+step install-devgui-vm.sh
+[ "$(on_origin)" = "$(head_of)" ] || fail "origin's $branch is not the worktree's head"
+called "gh workflow run devgui-build-manual.yml -R example/repo --ref main -f task=7" || fail "the build was not dispatched"
+called "watch-ci run 10" || fail "run 10 was not watched"
+called "devtool devgui install 7 --vm --from-run 10" || fail "run 10's bundle was not installed"
+[ "$(jq -r '.outs["dev アプリ"]' "$STUB/output.json")" = "amenbo (dev 7)" ] || fail "the app's name was not handed on"
+expect 完了
+
+new_case "install: a run of the same task from before the dispatch is not taken"
+runs "[{\"databaseId\": 9, \"createdAt\": \"2000-01-01T00:00:00Z\", \"displayTitle\": \"dev GUI for task 7 ($branch)\"}]"
+step install-devgui-vm.sh
+! called "devtool devgui install" || fail "an old run was installed"
+expect "*"
+
+new_case "install: changes not committed stop it before anything is pushed"
+touch "$STUB/repo/loose"
+step install-devgui-vm.sh
+[ -z "$(on_origin)" ] || fail "$branch was pushed"
+! called "gh workflow run" || fail "the build was dispatched"
+expect "*"
+
+new_case "clean: the instance removed, the branch left without --delete-branch"
+git -C "$STUB/repo" push -q -u origin "$branch"
+step clean-devgui-vm.sh
+called "devtool devgui rm 7 --vm" || fail "the instance was not removed"
+[ -n "$(on_origin)" ] || fail "$branch was deleted"
+expect 完了
+
+new_case "clean: with --delete-branch, the branch deleted off origin"
+git -C "$STUB/repo" push -q -u origin "$branch"
+step clean-devgui-vm.sh --delete-branch
+[ -z "$(on_origin)" ] || fail "$branch is still on origin"
+expect 完了
+
+new_case "clean: a VM not running is nothing to remove"
+echo down > "$STUB/vm"
+step clean-devgui-vm.sh --delete-branch
+expect 完了
+
+new_case "clean: a branch with an open pull request is not deleted"
+git -C "$STUB/repo" push -q -u origin "$branch"
+echo OPEN > "$STUB/pr-state"
+step clean-devgui-vm.sh --delete-branch
+[ -n "$(on_origin)" ] || fail "$branch was deleted"
+expect "*"
+
+exit "$failed"

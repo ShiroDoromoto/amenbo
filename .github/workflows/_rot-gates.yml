@@ -126,6 +126,12 @@ jobs:
       - name: Test find-stuck-dependabot.sh
         run: scripts/automation/find-stuck-dependabot.test.sh
 
+      # install-devgui-vm.sh and clean-devgui-vm.sh push a task branch, take a CI build of it and delete
+      # the branch again, and a misread there installs another task's build or deletes a branch on its
+      # way to main. Their cases run against a stand-in `gh`, `devtool` and a local origin.
+      - name: Test install-devgui-vm.sh and clean-devgui-vm.sh
+        run: scripts/automation/devgui-vm.test.sh
+
   cargo-audit:
     name: cargo audit (RustSec)
     runs-on: ubuntu-latest

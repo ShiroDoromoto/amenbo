@@ -24,6 +24,10 @@
 # they come, and the watch is stopped here on that line; exit code 6 is read as the same conflict,
 # should the watch end before the line is read.
 #
+# It is also the one caller that asks watch-ci.sh to re-arm auto-merge: a pull request read CLEAN
+# with auto-merge on for 600 seconds has it turned off and on again, once per head. GitHub has
+# left such a pull request unmerged for an hour, holding this step's seat the whole time.
+#
 # Amenbo starts a script step in no particular folder, so it moves to the checkout it sits in,
 # which is where `gh` reads the repository from (AMENBO_CI_REPO overrides it, as in watch-ci.sh).
 set -euo pipefail
@@ -45,7 +49,7 @@ trap '[ -n "$watch" ] && kill "$watch" 2>/dev/null; rm -rf "$work"' EXIT
 # Its stdout is the events it saw. Each goes to stderr, which the run keeps the end of, and to a
 # log read once the watch is over.
 mkfifo "$work/events"
-AMENBO_CI_REPO="$repo" scripts/watch-ci.sh pr "$pr" > "$work/events" &
+AMENBO_CI_REPO="$repo" AMENBO_CI_REARM_AFTER=600 scripts/watch-ci.sh pr "$pr" > "$work/events" &
 watch=$!
 dirty=""
 while IFS= read -r line; do

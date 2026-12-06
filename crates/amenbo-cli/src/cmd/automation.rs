@@ -1635,6 +1635,7 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
                         row["waiting"] = json!(role.waiting);
                         row["first_waiting"] = serde_json::to_value(&role.first_waiting).unwrap();
                         row["held_back"] = serde_json::to_value(&role.held_back).unwrap();
+                        row["at_run_limit"] = json!(role.at_run_limit);
                         row
                     })
                     .collect();
@@ -1650,7 +1651,7 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
                 human(flags, format!("Launch {launch} — {} — {} role(s)  {}", state.launch.status.as_str(), state.roles.len(), launch_limit_words(limit)));
                 for role in &state.roles {
                     human(flags, format!("  {}", one_launch_role(&role.headcount)));
-                    for line in launch_role_waits(role) {
+                    for line in launch_role_waits(role, limit.limit) {
                         human(flags, format!("    {line}"));
                     }
                 }
@@ -2238,8 +2239,9 @@ fn one_launch_role(role: &RoleHeadcount) -> String {
 /// trigger, the pending starts — waiting for it to take, the first few named, and — where none is —
 /// what waits on a person to be taken (`AMB-D-1144`). A task waiting for another task or for its start
 /// day goes on by itself, and is not named. A pending start is named by the trigger that wrote it, and
-/// the title it hands on where it has one.
-fn launch_role_waits(role: &LaunchRoleState) -> Vec<String> {
+/// the title it hands on where it has one. Where what is waiting waits for the launch's most runs at once
+/// (`limit`, `AMB-D-1145`), a line says so — a pending start as much as a task (`AMB-D-1260`).
+fn launch_role_waits(role: &LaunchRoleState, limit: Option<u32>) -> Vec<String> {
     let mut lines = Vec::new();
     if role.waiting > 0 {
         let named: Vec<String> = role
@@ -2256,6 +2258,11 @@ fn launch_role_waits(role: &LaunchRoleState) -> Vec<String> {
         let more = role.waiting.saturating_sub(named.len());
         let more = if more > 0 { format!(" and {more} more") } else { String::new() };
         lines.push(format!("{} waiting to be taken: {}{more}", role.waiting, named.join(", ")));
+    }
+    if role.at_run_limit {
+        if let Some(n) = limit {
+            lines.push(format!("waiting: the limit of {n} runs at once is reached"));
+        }
     }
     if let Some(held) = &role.held_back {
         let mut parts = Vec::new();

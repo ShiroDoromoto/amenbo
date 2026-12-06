@@ -1790,6 +1790,93 @@ fn the_most_runs_at_once_is_set_on_the_automation_and_changed_on_the_launch_alon
     cli.run(&["automation", "cancel", &run, "--force", "--json"]);
 }
 
+/// **A pending start waits for the most runs at once as a task does** (`AMB-D-1259`, `AMB-D-1260`): a
+/// trigger aimed at a role started by a trigger writes its pending start while the launch is at its
+/// limit, and `launch-show` names the start among what the role waits for and says the role waits for
+/// the limit — on the text and on `--json` (`at_run_limit`). Lifted, the role no longer waits for it.
+#[test]
+fn launch_show_says_a_pending_start_waits_for_the_most_runs_at_once() {
+    let cli = Cli::new();
+    let _app = cli.the_app_up();
+    let (a, placement, step) = a_launchable(&cli);
+    // A second role, started by a trigger, whose round starts at a placement of the same action and ends
+    // where it leaves it.
+    let action = id_str(
+        &cli.json(&["automation", "show", &a, "--json"])["placements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| id_str(&p["placement"]["id"]) == placement)
+            .unwrap()["action"]["id"],
+    );
+    let entry = id_of(&cli.json(&["automation", "place-add", &a, "--action", &action, "--json"]), "automation_placement");
+    cli.json(&["automation", "agent-set", &entry, "--step", &step, "--agent", "claude", "--json"]);
+    cli.json(&["automation", "edge-add", "--from", &format!("{entry}:"), "--done", "--json"]);
+    let started = id_of(
+        &cli.json(&["automation", "role-add", &a, "--name", "Bob", "--starts-by", "trigger", "--entry", &entry, "--json"]),
+        "automation_role",
+    );
+    let trigger = id_of(
+        &cli.json(&[
+            "automation", "trigger", &a, "--every", "60", "--name", "Inbox", "--role", &started, "--title", "Look over the inbox", "--json",
+        ]),
+        "automation_trigger",
+    );
+    saved(&cli, &a);
+
+    // The role started by a task takes the one run the launch lets go at once.
+    let first = cli.json(&["automation", "start", &a, "--json"]);
+    let launch = id_str(&first["automation_run"]["launch_id"]);
+    let run = id_of(&first, "automation_run");
+    cli.json(&["automation", "launch-limit-set", &launch, "--limit", "1", "--json"]);
+    // A trigger's first time is counted from when it was written, so it is made due at once here.
+    rusqlite::Connection::open(cli.home.join("store.sqlite"))
+        .unwrap()
+        .execute(
+            "UPDATE automation_trigger SET next_at = '2000-01-01T00:00:00Z' WHERE id = ?1",
+            [trigger.parse::<i64>().unwrap()],
+        )
+        .unwrap();
+    // No command fires a trigger, so it is fired on the store, as the app's watch would.
+    {
+        let paths = amenbo_core::config::Paths::at(cli.home.clone());
+        let mut store = amenbo_core::Store::open_at(paths).expect("the store");
+        let by = amenbo_core::ops::automation_run::Launcher {
+            default_agent: None,
+            startable: None,
+            models: amenbo_core::ops::automation_run::nothing_asked(),
+            workspace_open: None,
+            by: None,
+        };
+        let fired = store.automation_trigger_fire(trigger.parse().unwrap(), &by, None).expect("fire");
+        assert!(
+            matches!(fired, Some(amenbo_core::ops::automation_run::Fired::PendingStart(_))),
+            "a pending start is written at the limit"
+        );
+    }
+
+    let shown = cli.json(&["automation", "launch-show", &launch, "--json"]);
+    let role = shown["roles"].as_array().unwrap().iter().find(|r| id_str(&r["role_id"]) == started).expect("the role");
+    assert_eq!(role["waiting"].as_u64(), Some(1), "{shown}");
+    assert_eq!(role["first_waiting"][0]["kind"].as_str(), Some("pending_start"), "{shown}");
+    assert_eq!(role["first_waiting"][0]["title"].as_str(), Some("Look over the inbox"), "{shown}");
+    assert_eq!(role["at_run_limit"].as_bool(), Some(true), "the start waits for room: {shown}");
+    let busy = shown["roles"].as_array().unwrap().iter().find(|r| id_str(&r["role_id"]) != started).expect("the other");
+    assert_eq!(busy["at_run_limit"].as_bool(), Some(false), "nothing of it is waiting: {shown}");
+    let (text, _) = cli.run(&["automation", "launch-show", &launch]);
+    assert!(text.contains("1 waiting to be taken: start from 'Inbox': Look over the inbox"), "{text}");
+    assert!(text.contains("waiting: the limit of 1 runs at once is reached"), "{text}");
+
+    cli.json(&["automation", "launch-limit-set", &launch, "--no-limit", "--json"]);
+    let shown = cli.json(&["automation", "launch-show", &launch, "--json"]);
+    let role = shown["roles"].as_array().unwrap().iter().find(|r| id_str(&r["role_id"]) == started).expect("the role");
+    assert_eq!(role["at_run_limit"].as_bool(), Some(false), "no limit to wait for: {shown}");
+    let (text, _) = cli.run(&["automation", "launch-show", &launch]);
+    assert!(!text.contains("runs at once is reached"), "{text}");
+
+    cli.run(&["automation", "cancel", &run, "--force", "--json"]);
+}
+
 /// **A step does not pause or force-cancel its own run** (`AMB-D-1020`): typed in a step's terminal, both
 /// are refused, naming why and that a person can stop the run from its pane. Aimed at another run, they
 /// go through as they would outside a step.

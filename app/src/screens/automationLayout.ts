@@ -60,6 +60,7 @@
 // picture names it for the box picked.
 import { builtinWord } from "../core/builtinWords";
 import { listLabel, t, tf } from "../core/i18n";
+import type { StepBy } from "../components/StepBadge";
 import type {
   AutomationActionDetailDto,
   AutomationDetailDto,
@@ -105,8 +106,12 @@ export type PicBox = {
 };
 
 /**
- * **One step inside an action, as its box on a role's picture draws it**: its name, and under it what
- * kind of step it is (`stepKind`).
+ * **One step inside an action, as its box on a role's picture draws it**: the badge of who carries it
+ * out (`picStepBy`) before its name, and under them, on an AI's step, how its agent is chosen
+ * (`stepKind`).
+ *
+ * `cleanRoom` is set on an AI's step whose agent is run in a clean room (`AMB-D-1227`), which its badge
+ * marks with a lock; absent everywhere else.
  *
  * `ownAgent` and `ownModel` are what a step of the kind `own` chose for itself, each only where it is
  * set apart from what the step falls back to (`agentByStep`, `modelByStep`). `ownAgent` is the agent's
@@ -116,6 +121,7 @@ export type PicBox = {
 export type PicStep = {
   name: string;
   kind: PicStepKind;
+  cleanRoom?: boolean;
   ownAgent?: string;
   ownModel?: string | null;
 };
@@ -137,33 +143,42 @@ export type PicStepKind = "script" | "builtin" | "ask" | "own" | "role" | "amenb
  * carriers leaves it out (`roleCarrierRows`).
  */
 export function stepKind(step: AutomationPlacementStepDto, agentLabel: (id: string) => string = (id) => id): PicStep {
+  if (step.script) return { name: step.name, kind: "script" };
+  if (step.builtin) return { name: step.name, kind: "builtin" };
+  // Every kind past here is an AI's step, which a clean room is a switch on.
   const name = step.name;
-  if (step.script) return { name, kind: "script" };
-  if (step.builtin) return { name, kind: "builtin" };
-  if (step.interactive) return { name, kind: "ask" };
+  const room = step.cleanRoom ? { cleanRoom: true } : {};
+  if (step.interactive) return { name, ...room, kind: "ask" };
   const carrier = step.carrier;
-  if (carrier === undefined) return { name, kind: "unset" };
+  if (carrier === undefined) return { name, ...room, kind: "unset" };
   if (carrier.agentByStep || carrier.modelByStep) {
     return {
       name,
+      ...room,
       kind: "own",
       ...(carrier.agentByStep ? { ownAgent: agentLabel(carrier.agent) } : {}),
       ...(carrier.modelByStep ? { ownModel: carrier.model ?? null } : {}),
     };
   }
-  return { name, kind: carrier.chosenAt.kind === "amenbo" ? "amenbo" : "role" };
+  return { name, ...room, kind: carrier.chosenAt.kind === "amenbo" ? "amenbo" : "role" };
+}
+
+/** Who carries a step out, as its badge says it: a script, a built-in, or else an AI — a step that
+ *  asks a person included, as its agent is what asks. */
+export function picStepBy(step: PicStep): StepBy {
+  return step.kind === "script" || step.kind === "builtin" ? step.kind : "ai";
 }
 
 /**
- * What a step's second line says — its kind, or for one that chose for itself, what it chose: the
- * agent, the model, or both.
+ * What a step's second line says — on an AI's step, how its agent is chosen, or for one that chose for
+ * itself, what it chose: the agent, the model, or both. Null on a script's and a built-in's, whose
+ * badge says all there is: they have no agent to choose.
  */
-export function stepKindWord(step: PicStep): string {
+export function stepKindWord(step: PicStep): string | null {
   switch (step.kind) {
     case "script":
-      return t("auto.pic.stepScript");
     case "builtin":
-      return t("auto.pic.stepBuiltin");
+      return null;
     case "ask":
       return t("auto.pic.stepAsk");
     case "role":
@@ -433,6 +448,16 @@ const STEP_CARD_MAX_W = 170;
 const STEP_CARD_PAD_W = 18;
 const STEP_CARD_H = 44;
 const STEP_KIND_LINE_H = 16;
+/** A card with no second line — a script's or a built-in's: its name alone, rounded up to an even
+ *  height as the others are. */
+const STEP_NAME_CARD_H = 28;
+/** The badge before a step's name (`../components/StepBadge`): the padding and border across the AI's
+ *  and an outlined one, the room the lock of a clean room adds with the gap before it, and the gap
+ *  between the badge and the name. The screen sets the same. */
+const STEP_BADGE_AI_PAD_W = 10;
+const STEP_BADGE_LINE_PAD_W = 10;
+const STEP_BADGE_LOCK_W = 12;
+const STEP_BADGE_GAP = 5;
 const STEP_ARROW_W = 14;
 const STEP_GAP = 6;
 /** Between two boxes standing side by side at the same depth. */
@@ -1121,20 +1146,32 @@ function nodeMaker(
   });
 }
 
-/** How wide a step inside an action's box is drawn: as wide as its name or its kind, whichever is
- *  wider, and never wider than `STEP_CARD_MAX_W`. */
+/** How wide a step inside an action's box is drawn: as wide as its badge and name or its kind,
+ *  whichever is wider, and never wider than `STEP_CARD_MAX_W`. */
 function stepCardW(step: PicStep): number {
-  return Math.min(STEP_CARD_MAX_W, Math.max(wordW(step.name), kindW(step)) + STEP_CARD_PAD_W);
+  return Math.min(STEP_CARD_MAX_W, Math.max(badgeW(step) + STEP_BADGE_GAP + wordW(step.name), kindW(step)) + STEP_CARD_PAD_W);
 }
 
-/** How wide a step's kind is written, in the smaller words the card sets it in. */
+/** How wide the badge before a step's name is drawn, its words in the smaller size the badge sets them in. */
+function badgeW(step: PicStep): number {
+  const by = picStepBy(step);
+  if (by === "script") return Math.ceil(wordW(t("auto.step.byScript")) * ROUND_SMALL) + STEP_BADGE_LINE_PAD_W;
+  if (by === "builtin") return Math.ceil(wordW(t("auto.actions.reachBuiltin")) * ROUND_SMALL) + STEP_BADGE_LINE_PAD_W;
+  const lock = step.cleanRoom === true ? STEP_BADGE_LOCK_W : 0;
+  return Math.ceil(wordW(t("auto.step.byAi")) * ROUND_SMALL) + STEP_BADGE_AI_PAD_W + lock;
+}
+
+/** How wide a step's kind is written, in the smaller words the card sets it in. Nothing on a card that
+ *  says none. */
 function kindW(step: PicStep): number {
-  return Math.ceil(wordW(stepKindWord(step)) * ROUND_SMALL);
+  const word = stepKindWord(step);
+  return word === null ? 0 : Math.ceil(wordW(word) * ROUND_SMALL);
 }
 
 /** How tall a step's card is: one line for its name, and as many for its kind as it takes in the
- *  card's width. */
+ *  card's width — none where it says no kind. */
 function stepCardH(step: PicStep): number {
+  if (stepKindWord(step) === null) return STEP_NAME_CARD_H;
   const lines = Math.max(1, Math.ceil(kindW(step) / (stepCardW(step) - STEP_CARD_PAD_W)));
   return STEP_CARD_H + (lines - 1) * STEP_KIND_LINE_H;
 }

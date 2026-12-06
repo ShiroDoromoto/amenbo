@@ -242,7 +242,7 @@ describe("removing a launch's pane", () => {
   /** A run going, as a pane is handed its seat in front. */
   const GOING: Say = {
     automation: "Nightly", run: 31, step: "write the tests", automationId: 3, placement: 2, box: 2, builtin: false,
-    interactive: false, by: null, command: null, startedAt: null, action: null, task: null,
+    interactive: false, by: null, stepBy: null, cleanRoom: false, command: null, startedAt: null, action: null, task: null,
     state: {
       status: "running", word: "Running", pauseRequested: false, pauseBeforeNextTask: false, pausableBeforeNextTask: false,
       why: null, exit: null, errorExit: false, acknowledged: false,

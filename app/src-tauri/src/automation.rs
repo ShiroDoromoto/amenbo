@@ -2368,6 +2368,13 @@ fn run_card(
     let action_name = placed_action_name(store, steps.last().and_then(|last| last.placement_id))?;
     let exit_name = last_def.as_ref().and_then(|def| left_by(def, steps.last()?.exit_id));
     let builtin = last_def.as_ref().and_then(|def| def.builtin.clone());
+    // Who carries the step out, as its version says — what the seat's row badges it with.
+    let step_by = last_def.as_ref().map(|def| match (&def.script, &def.builtin) {
+        (Some(_), _) => "script",
+        (None, Some(_)) => "builtin",
+        (None, None) => "ai",
+    });
+    let clean_room = last_def.as_ref().is_some_and(|def| def.clean_room);
     // The spot is named by the step itself, so it is said even where its version cannot be read now.
     let placement = steps.last().and_then(|last| last.placement_id);
     // Whether the step under way may wait for a person: read only of a step still open on a run still
@@ -2409,6 +2416,8 @@ fn run_card(
         version: run.automation_version,
         step_name,
         interactive,
+        step_by,
+        clean_room,
         builtin,
         action_name,
         placement,
@@ -2464,6 +2473,8 @@ fn history_card(
         version: run.automation_version,
         step_name: None,
         interactive: false,
+        step_by: None,
+        clean_room: false,
         builtin: None,
         action_name: None,
         placement: None,
@@ -3247,6 +3258,7 @@ fn builtin_about_to(
         program: def.script.as_ref().map(|s| s.program.clone()),
         args: def.script.as_ref().map(|s| s.args.clone()),
         typed: false,
+        clean_room: def.clean_room,
         expected_minutes: def.script.as_ref().map(|_| def.expected_minutes_or_default()),
         started_at: None,
     };
@@ -3299,6 +3311,7 @@ fn builtin_of_step(
         program: def.script.as_ref().map(|s| s.program.clone()),
         args: def.script.as_ref().map(|s| s.args.clone()),
         typed: held && def.clean_room && def.interactive,
+        clean_room: def.clean_room,
         expected_minutes: def.script.as_ref().map(|_| def.expected_minutes_or_default()),
         started_at: run_step.started_at.map(|at| at.to_rfc3339_z()),
     };
@@ -4510,6 +4523,7 @@ fn placement_dto(view: automation_view::PlacementView, who: &mut Who) -> Automat
                 interactive: one.step.interactive,
                 script: one.step.script.is_some(),
                 builtin: one.step.builtin.is_some(),
+                clean_room: one.step.clean_room,
                 agent: one.chosen.as_ref().map(|c| c.agent.clone()),
                 model: one.chosen.and_then(|c| c.model),
             })

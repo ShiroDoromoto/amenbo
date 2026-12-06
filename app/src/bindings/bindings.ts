@@ -497,6 +497,12 @@ args?: Array<string>,
  */
 typed?: boolean, 
 /**
+ * **Whether the step is an agent's run in a clean room** (`AMB-D-1227`) — drawn through this card
+ * rather than as an agent's step, and still an AI's step: what the bar over its terminal badges it
+ * as. Absent on every other step.
+ */
+cleanRoom?: boolean, 
+/**
  * **How long a script step is expected to take, in minutes** (`automation_action_step.expected_minutes`
  * on the version the step was read from, or the default where it says none). Absent on a built-in, beside `program`: a
  * script runs in a terminal whose silence is marked on its card (`app/src/talk/moving.ts`), and a
@@ -1136,7 +1142,12 @@ script: boolean,
 /**
  * Whether the step is a built-in, which Amenbo itself carries out (`AMB-D-964`).
  */
-builtin: boolean, agent?: string, 
+builtin: boolean, 
+/**
+ * Whether the step's agent is run in a clean room (`AMB-D-1227`) — what the step's badge marks
+ * with a lock.
+ */
+cleanRoom: boolean, agent?: string, 
 /**
  * Absent leaves the agent's own default model.
  */
@@ -1353,6 +1364,17 @@ stepName?: string,
  * ended, and where that step says no such thing.
  */
 interactive?: boolean, 
+/**
+ * **Who carries that step out** — an agent (`ai`), a program (`script`, `AMB-D-1016`) or Amenbo
+ * itself (`builtin`, `AMB-D-964`), as the version it was read from says: what the seat's row
+ * badges the step with. Absent before the first step has opened.
+ */
+stepBy?: "ai" | "script" | "builtin" | null, 
+/**
+ * **Whether that step's agent is run in a clean room** (`AMB-D-1227`), as the version it was read
+ * from says. Absent where it is not, and before the first step has opened.
+ */
+cleanRoom?: boolean, 
 /**
  * **The built-in that step is**, by its key (`AMB-D-964`) — what the row turns its words into the
  * screen's language by. Absent for an agent's step, and before the first step has opened.

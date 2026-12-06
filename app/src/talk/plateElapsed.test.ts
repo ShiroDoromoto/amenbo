@@ -20,7 +20,7 @@ const STATE = {
 };
 const RUN: Say = {
   automation: "Nightly", run: 15, step: "check", automationId: 3, placement: 2, box: 2, builtin: false,
-  interactive: false, by: { kind: "script" }, command: "/bin/true", startedAt: AT, action: null, task: null,
+  interactive: false, by: { kind: "script" }, stepBy: "script", cleanRoom: false, command: "/bin/true", startedAt: AT, action: null, task: null,
   state: { ...STATE, status: "running" },
 };
 

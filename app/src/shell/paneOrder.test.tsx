@@ -254,7 +254,7 @@ describe("what a card says about its pane", () => {
       reads(card, {
         name: "test",
         dot: { hue: 199, face: "lit" },
-        run: { automation: "test", run: 13, step: "タスクに着手する", automationId: 3, placement: null, box: null, builtin: true, interactive: false, by: null, command: null, startedAt: null, action: null, task: null, state },
+        run: { automation: "test", run: 13, step: "タスクに着手する", automationId: 3, placement: null, box: null, builtin: true, interactive: false, by: null, stepBy: "builtin", cleanRoom: false, command: null, startedAt: null, action: null, task: null, state },
       }),
     ]));
     expect(cardOf(card).querySelector(".paneorder__ended")).toBeNull();
@@ -268,7 +268,7 @@ describe("what a card says about its pane", () => {
     const card = runFrameId(13);
     const state = { status: "running" as const, word: "実行中", pauseRequested: false, pauseBeforeNextTask: false, pausableBeforeNextTask: false, why: null, exit: null, errorExit: false, acknowledged: false };
     draw(layout, new Map([[card, "place"]]), new Map(), new Map([
-      [card, { automation: "nightly", run: 13, step: "build", automationId: 3, placement: null, box: null, builtin: false, interactive: false, by: null, command: null, startedAt: null, action: null, task: null, state }],
+      [card, { automation: "nightly", run: 13, step: "build", automationId: 3, placement: null, box: null, builtin: false, interactive: false, by: null, stepBy: null, cleanRoom: false, command: null, startedAt: null, action: null, task: null, state }],
     ]));
     expect(cardOf(card).querySelector(".paneorder__name")!.textContent).toBe("nightly");
     expect(cardOf(card).querySelector(".paneorder__state")!.textContent).toBe("実行中");

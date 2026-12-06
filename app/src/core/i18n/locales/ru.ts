@@ -1233,8 +1233,6 @@ export const ru: Translation = {
     "auto.pic.endsHandsTo": "передать {to}",
     "auto.pic.loopBack": "↺ возвращается сюда из {no} через «{exit}»",
     "auto.pic.actionWord": "Действие ·",
-    "auto.pic.stepScript": "Скрипт",
-    "auto.pic.stepBuiltin": "Выполняет Amenbo",
     "auto.pic.stepAsk": "Спрашивает человека",
     "auto.pic.stepRole": "По умолчанию роли",
     "auto.pic.stepAmenbo": "По умолчанию Amenbo",

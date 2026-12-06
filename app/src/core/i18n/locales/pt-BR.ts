@@ -1229,8 +1229,6 @@ export const ptBR: Translation = {
     "auto.pic.endsHandsTo": "repassar para {to}",
     "auto.pic.loopBack": "↺ volta aqui a partir de {no} por “{exit}”",
     "auto.pic.actionWord": "Ação ·",
-    "auto.pic.stepScript": "Script",
-    "auto.pic.stepBuiltin": "Feito pelo Amenbo",
     "auto.pic.stepAsk": "Pergunta a uma pessoa",
     "auto.pic.stepRole": "Padrão do papel",
     "auto.pic.stepAmenbo": "Padrão do Amenbo",

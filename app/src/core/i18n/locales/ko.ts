@@ -1213,8 +1213,6 @@ export const ko: Translation = {
     "auto.pic.endsHandsTo": "{to}에 넘기기",
     "auto.pic.loopBack": "↺ {no}의 “{exit}”로 여기로 돌아옴",
     "auto.pic.actionWord": "액션 ·",
-    "auto.pic.stepScript": "스크립트",
-    "auto.pic.stepBuiltin": "Amenbo가 처리",
     "auto.pic.stepAsk": "사람에게 묻기",
     "auto.pic.stepRole": "역할 기본값",
     "auto.pic.stepAmenbo": "전체 기본값",

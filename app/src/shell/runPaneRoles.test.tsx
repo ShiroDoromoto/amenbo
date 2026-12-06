@@ -132,7 +132,7 @@ const role = (id: number, name: string, automationId = 3, icon: string | null = 
 
 /** A run that failed at its second step, as a pane come back with the app is handed it. */
 const FAILED: Say = {
-  automation: "Nightly", run: 15, step: "check", automationId: 3, placement: 2, box: 2, builtin: false, interactive: false, by: null, command: null, startedAt: null,
+  automation: "Nightly", run: 15, step: "check", automationId: 3, placement: 2, box: 2, builtin: false, interactive: false, by: null, stepBy: null, cleanRoom: false, command: null, startedAt: null,
   action: null, task: null,
   state: { status: "failed", word: "Failed", pauseRequested: false, pauseBeforeNextTask: false, pausableBeforeNextTask: false, why: null, exit: null, errorExit: false, acknowledged: false },
 };
@@ -330,12 +330,13 @@ describe("the desks of a launch", () => {
   const busy = (): AutomationLaunchStateDto => launchOf([
     {
       ...launchRole(12, "Bob", [
-        liveRun(31, { role: 12, task: task(7, "Fix the search filter"), stepName: "write the tests", roleStartedAt: started,
+        liveRun(31, { role: 12, task: task(7, "Fix the search filter"), stepName: "write the tests", stepBy: "ai", roleStartedAt: started,
           passes: [
             { fromRole: 12, toRole: 13, task: 8, taskRef: "AMB-T-8", taskTitle: "Review the filter", current: true },
             { fromRole: 12, toRole: 14, task: 2, taskRef: "AMB-T-2", taskTitle: "Earlier", current: false },
           ] }),
-        liveRun(32, { role: 12, task: task(9, "Tidy the logs"), stepName: "pick an option", interactive: true, roleStartedAt: started }),
+        liveRun(32, { role: 12, task: task(9, "Tidy the logs"), stepName: "pick an option", interactive: true, stepBy: "ai", cleanRoom: true,
+          roleStartedAt: started }),
       ], 3),
       icon: "seed-bob",
     },
@@ -617,7 +618,9 @@ describe("the desks of a launch", () => {
     const [first, second] = [...bob.querySelectorAll<HTMLElement>("button.runseat")];
     expect(first!.querySelector(".runseat__task")?.textContent).toBe("AMB-T-7 Fix the search filter");
     // The run's number and its step are the seat's, under its task: nothing over the pane says them.
-    expect(first!.querySelector(".runseat__step")?.textContent).toBe("#31\u3000write the tests");
+    // After the step, the badge of who carries it out.
+    expect(first!.querySelector(".runseat__step")?.textContent).toBe(`#31\u3000write the tests${t("auto.step.byAi")}`);
+    expect(first!.querySelector(".runseat__step .stepbadge")?.className).toBe("stepbadge stepbadge--ai");
     expect(first!.querySelector(".runseat__run")?.textContent).toBe("#31");
     expect([...first!.querySelectorAll(".runseat__hand")].map((one) => one.textContent), "only this round's passes are said")
       .toEqual([tf("auto.run.roles.handsTo", { role: "Carol" })]);
@@ -627,6 +630,9 @@ describe("the desks of a launch", () => {
     // Another seat's step that may wait for a person is read off its own row.
     expect(second!.dataset.state).toBe("asks");
     expect(second!.querySelector(".runseat__chip")?.textContent).toBe(t("auto.run.roles.asks"));
+    // A step run in a clean room is still an AI's, its badge with a lock, said on hover.
+    expect(second!.querySelector(".runseat__step .stepbadge")?.className).toBe("stepbadge stepbadge--ai stepbadge--clean");
+    expect(second!.querySelector(".runseat__step .stepbadge")?.getAttribute("title")).toBe(t("auto.step.cleanRoom"));
     expect(second!.querySelector(".runseat__time"), "a seat that may wait counted its time").toBeNull();
     expect(second!.querySelector(".runroles__pulse"), "a seat that may wait has the dot").toBeNull();
 
@@ -1119,7 +1125,8 @@ describe("runDesks", () => {
     const got = runDesks(RUNNING, [role(3, "C"), role(2, "B", 3, "seed"), role(1, "A"), role(9, "Elsewhere", 9)]);
     expect(got.desks).toEqual([{
       role: 2, order: 1, name: "B", icon: "seed", headcount: 1, held: false, heldAlone: false, waiting: 0, first: [], stopped: [], awaits: null, atLimit: null,
-      control: null, seats: [{ run: 15, task: "AMB-T-7 Fix", step: "check", state: "running", since: 1000, to: [], pausing: false, next: null }],
+      control: null,
+      seats: [{ run: 15, task: "AMB-T-7 Fix", step: "check", by: null, cleanRoom: false, state: "running", since: 1000, to: [], pausing: false, next: null }],
     }]);
     expect(got.idle.map((one) => [one.role, one.headcount])).toEqual([[3, null], [1, null]]);
   });
@@ -1444,6 +1451,15 @@ describe("the terminal of a round", () => {
     expect(container.querySelector(".runterm__step")?.textContent)
       .toBe(tf("auto.run.stepFailed", { step: "upload the release" }));
     expect(notice(), "the reader opened it, no step turned it").toBeNull();
+  });
+
+  it("badges the step with who carries it out, after its name", async () => {
+    roles = [role(12, "Bob")];
+    showTerminalOf(67);
+    await pane({ ...RUNNING, run: 67, step: "wait for CI", stepBy: "script" });
+    expect(container.querySelector(".runterm__stepname")?.textContent).toBe("wait for CI");
+    expect(container.querySelector(".runterm__step .stepbadge")?.className).toBe("stepbadge stepbadge--script");
+    expect(container.querySelector(".runterm__step .stepbadge")?.textContent).toBe(t("auto.step.byScript"));
   });
 
   it("lists the launch's seats by role, and turns this same pane to the terminal of the one pressed", async () => {

@@ -54,6 +54,7 @@ import { builtinWord } from "../core/builtinWords";
 import { builtinDictKey } from "../core/i18n/builtinKeys";
 import { ErrorNote } from "../components/ErrorNote";
 import { Icon } from "../components/Icon";
+import { StepBadge } from "../components/StepBadge";
 import { ExitMark, filterValueLabel, ReachChip, usedCount } from "./automationParts";
 import { automationGraph, behindOf, ERROR_EXIT, fed, type PicGraph } from "./automationLayout";
 import { exitLabel, NextRow, useAgents, useDraft, useModels, type Run } from "./automationPanel";
@@ -379,9 +380,10 @@ function CfgRow({ placementId, projectId, builtin, cfg, siblings, run }: {
 }
 
 /**
- * One step of the placed action, and who carries it out at this spot, on one line: the step's name,
- * the agent, then the model that agent offers. Choosing another agent leaves the model to that agent's own default, since a model is
- * one agent's name for it. The empty agent is nobody chosen, which the launch check names.
+ * One step of the placed action, and who carries it out at this spot, on one line: the step's name —
+ * after the AI's badge, on an AI's step, with the lock of a clean room — the agent, then the model that
+ * agent offers. A script's step has no badge here: the row is about choosing an agent. Choosing
+ * another agent leaves the model to that agent's own default, since a model is one agent's name for it. The empty agent is nobody chosen, which the launch check names.
  */
 function AgentRow({
   placementId,
@@ -399,7 +401,10 @@ function AgentRow({
     void run(chooseAutomationAgent(placementId, step.stepId, agent, model));
   return (
     <div className="autostep__who">
-      <span className="autostep__rowname">{step.name}</span>
+      <span className="autostep__rowname">
+        {!step.script && !step.builtin && <StepBadge by="ai" cleanRoom={step.cleanRoom} />}
+        <span className="autostep__whoname">{step.name}</span>
+      </span>
       <select
         aria-label={tf("auto.place.agentOf", { step: step.name })}
         value={step.agent ?? ""}

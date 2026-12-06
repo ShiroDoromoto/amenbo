@@ -1216,8 +1216,6 @@ export const nl: Translation = {
     "auto.pic.endsHandsTo": "doorgeven aan {to}",
     "auto.pic.loopBack": "↺ terug naar hier vanuit {no} via ‘{exit}’",
     "auto.pic.actionWord": "Actie ·",
-    "auto.pic.stepScript": "Script",
-    "auto.pic.stepBuiltin": "Gedaan door Amenbo",
     "auto.pic.stepAsk": "Vraagt een persoon",
     "auto.pic.stepRole": "Standaard van de rol",
     "auto.pic.stepAmenbo": "Standaard van Amenbo",

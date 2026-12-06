@@ -3845,6 +3845,9 @@ pub struct AutomationPlacementStepDto {
     pub(crate) script: bool,
     /// Whether the step is a built-in, which Amenbo itself carries out (`AMB-D-964`).
     pub(crate) builtin: bool,
+    /// Whether the step's agent is run in a clean room (`AMB-D-1227`) — what the step's badge marks
+    /// with a lock.
+    pub(crate) clean_room: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub(crate) agent: Option<String>,
@@ -4905,6 +4908,11 @@ pub struct AutomationBuiltinRunDto {
     /// as its next message. Absent on every other step, whose terminal nobody writes into.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) typed: bool,
+    /// **Whether the step is an agent's run in a clean room** (`AMB-D-1227`) — drawn through this card
+    /// rather than as an agent's step, and still an AI's step: what the bar over its terminal badges it
+    /// as. Absent on every other step.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) clean_room: bool,
     /// **How long a script step is expected to take, in minutes** (`automation_action_step.expected_minutes`
     /// on the version the step was read from, or the default where it says none). Absent on a built-in, beside `program`: a
     /// script runs in a terminal whose silence is marked on its card (`app/src/talk/moving.ts`), and a
@@ -5441,6 +5449,17 @@ pub struct AutomationRunCardDto {
     /// ended, and where that step says no such thing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) interactive: bool,
+    /// **Who carries that step out** — an agent (`ai`), a program (`script`, `AMB-D-1016`) or Amenbo
+    /// itself (`builtin`, `AMB-D-964`), as the version it was read from says: what the seat's row
+    /// badges the step with. Absent before the first step has opened.
+    #[ts(type = "\"ai\" | \"script\" | \"builtin\" | null")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub(crate) step_by: Option<&'static str>,
+    /// **Whether that step's agent is run in a clean room** (`AMB-D-1227`), as the version it was read
+    /// from says. Absent where it is not, and before the first step has opened.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) clean_room: bool,
     /// **The built-in that step is**, by its key (`AMB-D-964`) — what the row turns its words into the
     /// screen's language by. Absent for an agent's step, and before the first step has opened.
     #[serde(skip_serializing_if = "Option::is_none")]

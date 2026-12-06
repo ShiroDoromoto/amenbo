@@ -1216,8 +1216,6 @@ export const tr: Translation = {
     "auto.pic.endsHandsTo": "{to} rolüne devret",
     "auto.pic.loopBack": "↺ {no} kutusundan “{exit}” ile buraya döner",
     "auto.pic.actionWord": "Eylem ·",
-    "auto.pic.stepScript": "Betik",
-    "auto.pic.stepBuiltin": "Amenbo yapar",
     "auto.pic.stepAsk": "Bir kişiye sorar",
     "auto.pic.stepRole": "Rolün varsayılanı",
     "auto.pic.stepAmenbo": "Amenbo varsayılanı",

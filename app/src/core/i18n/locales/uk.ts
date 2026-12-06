@@ -1233,8 +1233,6 @@ export const uk: Translation = {
     "auto.pic.endsHandsTo": "передати {to}",
     "auto.pic.loopBack": "↺ повертається сюди з {no} через «{exit}»",
     "auto.pic.actionWord": "Дія ·",
-    "auto.pic.stepScript": "Скрипт",
-    "auto.pic.stepBuiltin": "Виконує Amenbo",
     "auto.pic.stepAsk": "Питає людину",
     "auto.pic.stepRole": "Типове для ролі",
     "auto.pic.stepAmenbo": "Типове для Amenbo",

@@ -1217,8 +1217,6 @@ export const vi: Translation = {
     "auto.pic.endsHandsTo": "chuyển cho {to}",
     "auto.pic.loopBack": "↺ quay lại đây từ {no} qua “{exit}”",
     "auto.pic.actionWord": "Hành động ·",
-    "auto.pic.stepScript": "Script",
-    "auto.pic.stepBuiltin": "Amenbo tự làm",
     "auto.pic.stepAsk": "Hỏi một người",
     "auto.pic.stepRole": "Mặc định của vai trò",
     "auto.pic.stepAmenbo": "Mặc định của Amenbo",

@@ -1499,20 +1499,20 @@ button.feed__target:hover { color: var(--c-accent); }
 /* On a role's picture: the steps inside an action, in order, one card each with an arrow between two,
    going on to the next row where they do not fit. Each card is drawn as wide as the layout measured it
    (`stepCardW`), and the layout sizes the box for the rows they take (`roundSize`), so its numbers
-   follow these: the line heights, the arrow's width and the gap. The kind goes on to the next line
-   where it does not fit in the card, as the mock's does, so what a step overrode is never cut. */
+   follow these: the line heights, the arrow's width and the gap, and the badge's gap before the name.
+   The kind goes on to the next line where it does not fit in the card, as the mock's does, so what a
+   step overrode is never cut. A script's and a built-in's card has no kind under its name. */
 .autopic__steps { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; margin: 2px 0 4px; }
 .autopic__step {
   display: flex; flex: none; flex-direction: column; gap: 1px; min-width: 0; max-width: 170px; box-sizing: border-box;
   padding: 4px 8px; border: 1px solid var(--c-rule); border-radius: var(--r-sm);
   background: var(--c-bg-pic) var(--c-bg); font-size: var(--fs-xs); line-height: 1.4; color: var(--c-text);
 }
-.autopic__stepname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 17px; }
+.autopic__stepname { display: flex; align-items: center; gap: 5px; min-width: 0; white-space: nowrap; line-height: 17px; }
+.autopic__stepword { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .autopic__stepkind { font-size: 11px; line-height: 16px; color: var(--c-text-muted); overflow-wrap: anywhere; }
-/* A step that chose its own agent or model says what, in the AI's colour; a script's kind is set in
-   the code face. */
+/* A step that chose its own agent or model says what, in the AI's colour. */
 .autopic__step--own .autopic__stepkind { color: var(--c-ai); font-weight: var(--fw-medium); }
-.autopic__step--script .autopic__stepkind { font-family: var(--font-mono); }
 .autopic__steparrow { flex: none; width: 14px; align-self: center; text-align: center; font-size: 14px; line-height: 18px; color: var(--c-text-faint); }
 /* A line going back, drawn as a loop under the box it goes back to — in the heed colour, as the mock
    draws it. */
@@ -1763,9 +1763,11 @@ button.feed__target:hover { color: var(--c-accent); }
 .autostep__row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-1); }
 .autostep__rowname { flex: none; min-width: 6rem; font-size: var(--fs-xs); color: var(--c-text-muted); }
 /* Who carries one step out at a spot, one line per step: its name, the agent, the model. The name
-   column is the one the task filter's row names take, so the two sections line up. */
-.autostep__who { display: grid; grid-template-columns: 6rem minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: var(--s-1); }
-.autostep__who > .autostep__rowname { min-width: 0; overflow-wrap: anywhere; font-size: var(--fs-md); color: var(--c-text); }
+   column takes the width of the badge and the name, and the two pickers share what is left, so a
+   step's badge and its name stay on one line. */
+.autostep__who { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: var(--s-1); }
+.autostep__who > .autostep__rowname { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: var(--fs-md); color: var(--c-text); }
+.autostep__whoname { min-width: 0; overflow-wrap: anywhere; }
 .autostep__who > select { min-width: 0; }
 /* A folder's answer, then the press that picks one anywhere on the machine, on one line. */
 .autostep__folder { display: flex; align-items: center; gap: var(--s-1); }
@@ -3006,13 +3008,28 @@ button.runseat:focus-visible { outline: 2px solid var(--c-accent); outline-offse
 .runseat:is([data-state="paused"], [data-state="waiting"], [data-quiet="1"])::before { background: var(--c-heed); }
 .runseat:is([data-state="failed"], [data-quiet="2"]) { border-color: var(--c-stop); }
 .runseat:is([data-state="failed"], [data-quiet="2"])::before { background: var(--c-stop); }
+/* Who carries a step out (`./StepBadge`): the AI's badge filled in its colour, with small corners that
+   keep it apart from the round "auto" pill over a run's pane, and a lock after its word for a clean
+   room; a script's and a built-in's in outline only, so they stand out less than the AI's. None of
+   them gives way where the line runs short. */
+.stepbadge {
+  display: inline-flex; flex: none; align-items: center; gap: 3px; vertical-align: middle;
+  font-size: 11px; font-weight: 700; white-space: nowrap; border-radius: 3px;
+}
+.stepbadge--ai { line-height: 16px; padding: 0 5px; background: var(--c-ai); color: var(--c-on-ai); letter-spacing: .02em; }
+.stepbadge--clean { padding-right: 3px; }
+.stepbadge svg { width: 11px; height: 11px; }
+.stepbadge--script, .stepbadge--builtin { line-height: 14px; padding: 0 4px; border: 1px solid; }
+.stepbadge--script { border-color: var(--c-edge); color: var(--c-text-muted); font-family: var(--font-mono); font-weight: 500; }
+.stepbadge--builtin { border-color: var(--c-accent); color: var(--c-accent); }
 .runseat__task { grid-column: 1; }
 .runseat__end { grid-column: 2; grid-row: 1; justify-self: end; }
 .runseat__step { grid-column: 1; }
 .runseat__hand, .runseat__last, .runseat__next { grid-column: 1 / -1; }
 .runseat__run { font-family: var(--font-mono); color: var(--c-text-faint); }
 .runseat__task { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.runseat__step { font-size: var(--fs-xs); color: var(--c-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.runseat__step { display: flex; align-items: center; gap: 6px; font-size: var(--fs-xs); color: var(--c-text-muted); overflow: hidden; white-space: nowrap; }
+.runseat__stepname { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .runseat__hand { font-size: var(--fs-xs); color: var(--c-accent-text); }
 .runseat__last { font-size: var(--fs-xs); color: var(--c-heed); }
 .runseat__next { font-size: var(--fs-xs); color: var(--c-text-muted); }
@@ -3085,7 +3102,8 @@ button.runseat:focus-visible { outline: 2px solid var(--c-accent); outline-offse
 .runterm__back:hover { background: var(--c-accent-faint); }
 .runterm__body { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .runterm__task { font-size: var(--fs-xs); font-weight: var(--fw-bold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.runterm__step { font-size: var(--fs-xs); color: var(--c-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.runterm__step { display: flex; align-items: center; gap: 6px; font-size: var(--fs-xs); color: var(--c-text-muted); white-space: nowrap; overflow: hidden; }
+.runterm__stepname { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .runterm__time {
   flex: none; display: inline-flex; align-items: center; gap: 6px;
   font-size: var(--fs-xs); color: var(--c-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap;

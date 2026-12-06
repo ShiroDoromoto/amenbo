@@ -2518,9 +2518,9 @@ pub fn seat_of(conn: &Connection, run: &AutomationRun) -> Result<Option<u32>> {
     Ok(at.map(|at| u32::try_from(at).unwrap_or(u32::MAX).saturating_add(1)))
 }
 
-/// **Whether a run in these seats stands about to take a task** — running, its next step the built-in
-/// that takes one where its round starts ([`takes_its_task_at`]). That run would take the task found
-/// for the role, so no run is started for it.
+/// **Whether a run in these seats stands about to take what its role waits for** — running, its next
+/// step where its round starts ([`round_starts_at`]). That run would take what was found waiting for the
+/// role ([`RoleWaits`]), so no run is started for it.
 fn about_to_take(conn: &Connection, seats: &Seats) -> Result<bool> {
     for &run_id in &seats.under_way {
         let Some(run) = read::automation_run(conn, run_id)? else { continue };
@@ -2528,20 +2528,20 @@ fn about_to_take(conn: &Connection, seats: &Seats) -> Result<bool> {
             continue;
         }
         let Waiting::Step(def) = next_def(conn, run_id)? else { continue };
-        if takes_its_task_at(conn, run_id, &def)? {
+        if round_starts_at(conn, run_id, &def)? {
             return Ok(true);
         }
     }
     Ok(false)
 }
 
-/// **Of these seats, the one whose tasks have waited longest** (`AMB-D-1145`) — of the sets with a task of
-/// their role to take where their round starts on `pic` ([`start_builtin`]) and no run of them standing
-/// about to take one ([`about_to_take`]), the one whose task has stood takeable since the earliest
-/// ([`crate::ops::automation_builtin::takeable_since`]), with that time. Weighed this way rather than by
-/// the order the roles are defined in, so a role late in a line of work is not left behind the ones
-/// before it. Seats whose tasks came to be takeable at the same time go in the order given. `None` where
-/// none has a task, or where none of their starts takes a task.
+/// **Of these seats, the one whose work has waited longest** (`AMB-D-1145`) — of the sets with work of
+/// their role waiting where their round starts on `pic` ([`RoleWaits`]) and no run of them standing
+/// about to take it ([`about_to_take`]), the one whose work has waited since the earliest
+/// ([`RoleWaits::since`]), with that time. Weighed this way rather than by the order the roles are
+/// defined in, so a role late in a line of work is not left behind the ones before it. Seats whose work
+/// came to wait at the same time go in the order given. `None` where none has work waiting, or where
+/// none of them waits for any.
 fn with_a_task<'s>(
     conn: &Connection,
     project_id: i64,
@@ -2550,21 +2550,111 @@ fn with_a_task<'s>(
 ) -> Result<Option<(&'s Seats, Timestamp)>> {
     let mut longest: Option<(&'s Seats, Timestamp)> = None;
     for &s in seats {
-        let Some(start) = start_builtin(conn, pic, s.role_id)? else { continue };
-        let since = crate::ops::automation_builtin::takeable_since(
-            conn,
-            project_id,
-            &s.roles(),
-            start.builtin.as_deref(),
-            &start.cfg,
-        )?;
-        let Some(since) = since else { continue };
+        let Some(waits) = RoleWaits::at(conn, pic, s.role_id)? else { continue };
+        let Some(since) = waits.since(conn, project_id)? else { continue };
         if longest.is_some_and(|(_, best)| best <= since) || about_to_take(conn, s)? {
             continue;
         }
         longest = Some((s, since));
     }
     Ok(longest)
+}
+
+/// **What the seats of one role wait for where its round starts** — the one place a role's waiting is
+/// read: since when it has waited, by [`with_a_task`] and through it [`seat`], [`tops_up`] and
+/// [`yields_at_run_limit`], and what is waiting, by [`launch_state`]. For now that is only the tasks
+/// of the role, for a role whose round starts at the built-in that takes one.
+enum RoleWaits {
+    /// **Its tasks to take** — its round starts at the built-in that takes a task ([`StartBuiltin`]),
+    /// for a seat taking tasks of `roles` ([`Seats::roles`]).
+    Tasks { roles: Vec<i64>, start: StartBuiltin },
+}
+
+/// **What is waiting for one role**, as a launch's pane draws it ([`LaunchRoleState`]).
+struct RoleWaiting {
+    /// [`LaunchRoleState::waiting`].
+    waiting: usize,
+    /// [`LaunchRoleState::first_waiting`].
+    first_waiting: Vec<WaitingTask>,
+    /// [`LaunchRoleState::held_back`].
+    held_back: Option<crate::ops::automation_builtin::HeldBack>,
+    /// [`LaunchRoleState::awaits_person`].
+    awaits_person: Option<AwaitsPerson>,
+}
+
+impl RoleWaits {
+    /// **What the seats of `role_id` wait for** where their round starts on `pic` — `None` where it
+    /// starts nowhere on `pic`, or at anything but the built-in that takes a task. The seats of no role
+    /// (`None`) take tasks of no role in particular.
+    fn at(conn: &Connection, pic: &Picture, role_id: Option<i64>) -> Result<Option<Self>> {
+        let Some(start) = start_builtin(conn, pic, role_id)?.filter(StartBuiltin::takes_a_task) else {
+            return Ok(None);
+        };
+        Ok(Some(Self::Tasks { roles: role_id.into_iter().collect(), start }))
+    }
+
+    /// **Since when something has waited** in `project_id` (`AMB-D-1145`) — for tasks, the earliest any
+    /// of them came to be takeable ([`crate::ops::automation_builtin::takeable_since`]). `None` where
+    /// nothing waits now.
+    fn since(&self, conn: &Connection, project_id: i64) -> Result<Option<Timestamp>> {
+        match self {
+            Self::Tasks { roles, start } => crate::ops::automation_builtin::takeable_since(
+                conn,
+                project_id,
+                roles,
+                start.builtin.as_deref(),
+                &start.cfg,
+            ),
+        }
+    }
+
+    /// **What is waiting** in `project_id` for `role_id`, the role a launch's pane draws ([`RoleWaiting`])
+    /// — how many, the first `first` of them in the order the role takes them in (`order`), and, for
+    /// tasks, what keeps the rest from being taken.
+    fn waiting(
+        &self,
+        conn: &Connection,
+        project_id: i64,
+        role_id: i64,
+        order: Option<TakeOrder>,
+        first: usize,
+    ) -> Result<RoleWaiting> {
+        match self {
+            Self::Tasks { roles, start } => {
+                let found = crate::ops::automation_builtin_take::waiting_to_be_taken(
+                    conn,
+                    project_id,
+                    roles,
+                    &start.cfg,
+                    order,
+                    first,
+                )?;
+                let mut first_waiting = Vec::with_capacity(found.tasks.len());
+                for task in found.tasks {
+                    first_waiting.push(WaitingTask {
+                        from_role_id: passed_from(conn, task.id, role_id)?,
+                        task_id: task.id,
+                        title: task.title,
+                    });
+                }
+                // Read whether or not a task is there to take: a task waiting for a person's hand is
+                // that person's to see, however busy the role is (`AMB-D-1144`). What keeps the rest
+                // from being taken is named only where nothing is there to take — a role with a task to
+                // take is not kept waiting.
+                let held = crate::ops::automation_builtin::held_back(
+                    conn,
+                    project_id,
+                    roles,
+                    start.builtin.as_deref(),
+                    &start.cfg,
+                )?
+                .filter(|held| held.tasks > 0);
+                let awaits_person = held.as_ref().and_then(AwaitsPerson::of);
+                let held_back = held.filter(|_| found.total_matched == 0);
+                Ok(RoleWaiting { waiting: found.total_matched, first_waiting, held_back, awaits_person })
+            }
+        }
+    }
 }
 
 /// **The picture `reads` names, and the saved version it is** — `None` for the draft. An automation
@@ -3197,12 +3287,7 @@ fn tops_up(conn: &Connection, launch_id: i64) -> Result<Option<Timestamp>> {
         return Ok(None);
     }
     let seats = seats_of(conn, automation.id, &pic)?;
-    let mut free: Vec<&Seats> = Vec::new();
-    for s in seats.iter().filter(|s| s.free()) {
-        if start_builtin(conn, &pic, s.role_id)?.is_some_and(|start| start.takes_a_task()) {
-            free.push(s);
-        }
-    }
+    let free: Vec<&Seats> = seats.iter().filter(|s| s.free()).collect();
     Ok(with_a_task(conn, automation.project_id, &pic, &free)?.map(|(_, since)| since))
 }
 
@@ -3434,53 +3519,20 @@ pub fn launch_state(conn: &Connection, launch_id: i64) -> Result<LaunchState> {
     let mut roles = Vec::with_capacity(pic.roles().len());
     for (i, role) in pic.roles().iter().enumerate() {
         let Some(headcount) = headcounts.next() else { break };
-        // The seats this role's tasks are read for, and the roles a seat of them takes tasks of, as
-        // `Seats::roles` reads them: none for the one set of seats bound to no role, read as the first
-        // role's.
+        // The seats this role's waiting is read for, and the order it takes its tasks in: none for the
+        // one set of seats bound to no role, read as the first role's.
         let takes = match () {
-            _ if on.contains(&role.id) => Some((Some(role.id), vec![role.id], Some(role.take_order))),
-            _ if on.is_empty() && i == 0 => Some((None, Vec::new(), None)),
+            _ if on.contains(&role.id) => Some((Some(role.id), Some(role.take_order))),
+            _ if on.is_empty() && i == 0 => Some((None, None)),
             _ => None,
         };
-        let start = match &takes {
-            Some((seat, _, _)) => start_builtin(conn, &pic, *seat)?.filter(StartBuiltin::takes_a_task),
+        let waits = match takes {
+            Some((seat, order)) => RoleWaits::at(conn, &pic, seat)?.map(|waits| (waits, order)),
             None => None,
         };
-        let (waiting, first_waiting, held_back, awaits_person) = match (&start, takes) {
-            (Some(e), Some((_, of, order))) => {
-                let found = crate::ops::automation_builtin_take::waiting_to_be_taken(
-                    conn,
-                    launch.project_id,
-                    &of,
-                    &e.cfg,
-                    order,
-                    WAITING_NAMED,
-                )?;
-                let mut first = Vec::with_capacity(found.tasks.len());
-                for task in found.tasks {
-                    first.push(WaitingTask {
-                        from_role_id: passed_from(conn, task.id, role.id)?,
-                        task_id: task.id,
-                        title: task.title,
-                    });
-                }
-                // Read whether or not a task is there to take: a task waiting for a person's hand is
-                // that person's to see, however busy the role is (`AMB-D-1144`). What keeps the rest
-                // from being taken is named only where nothing is there to take — a role with a task to
-                // take is not kept waiting.
-                let held = crate::ops::automation_builtin::held_back(
-                    conn,
-                    launch.project_id,
-                    &of,
-                    e.builtin.as_deref(),
-                    &e.cfg,
-                )?
-                .filter(|held| held.tasks > 0);
-                let awaits = held.as_ref().and_then(AwaitsPerson::of);
-                let held = held.filter(|_| found.total_matched == 0);
-                (found.total_matched, first, held, awaits)
-            }
-            _ => (0, Vec::new(), None, None),
+        let RoleWaiting { waiting, first_waiting, held_back, awaits_person } = match waits {
+            Some((waits, order)) => waits.waiting(conn, launch.project_id, role.id, order, WAITING_NAMED)?,
+            None => RoleWaiting { waiting: 0, first_waiting: Vec::new(), held_back: None, awaits_person: None },
         };
         let seat_free = !headcount.held && headcount.under_way.len() < headcount.headcount as usize;
         roles.push(LaunchRoleState {
@@ -3715,12 +3767,7 @@ pub(crate) fn yields_at_run_limit(conn: &Connection, run: &AutomationRun) -> Res
         return Ok(false);
     }
     let seats = seats_of(conn, automation.id, &pic)?;
-    let mut others: Vec<&Seats> = Vec::new();
-    for s in seats.iter().filter(|s| s.role_id != Some(role_id) && s.free()) {
-        if start_builtin(conn, &pic, s.role_id)?.is_some_and(|start| start.takes_a_task()) {
-            others.push(s);
-        }
-    }
+    let others: Vec<&Seats> = seats.iter().filter(|s| s.role_id != Some(role_id) && s.free()).collect();
     if with_a_task(conn, automation.project_id, &pic, &others)?.is_some() {
         return Ok(true);
     }

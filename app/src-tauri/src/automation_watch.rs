@@ -40,12 +40,14 @@
 //! task is the only one given another, so two runs are not started for one task.
 //!
 //! **Where an automation is at the most runs that go at once, the one that has waited longest goes
-//! first** (`AMB-D-1145`, `start_in_turn`). The triggers due and the launches to top up are started in one
-//! line, oldest first: a role's run from when the task it would take came to be takeable, a trigger's from
-//! when the run limit alone first held it back — a time kept on the trigger in the store, not here.
+//! first** (`AMB-D-1145`, `top_up_in_turn`). The launches to top up are started in one line, oldest
+//! first, each from when the work its run would take came to wait: a task from when it came to be
+//! takeable, a pending start from when its trigger wrote it (`AMB-D-1260`).
 //!
 //! **Triggers are asked here too** (`triggers_to_fire`): each look asks which are due before it looks at
-//! the runs, so a run a trigger started is opened in the same look. A trigger keeps the time it is next
+//! the launches. A trigger starts no run itself: it files a task or writes a pending start (`AMB-D-1259`),
+//! and the launches asked after it give that a run in the same look, which is opened in the same look
+//! too. A trigger keeps the time it is next
 //! due in the store and nothing runs beside this thread for it (`AMB-D-983`'s shape): a look sleeps no
 //! longer than until the soonest one. The app being closed is what stops them — a terminal starts no
 //! run on its own (`AMB-D-995`). A trigger with a script — one that asks whether to file a task, or one
@@ -58,7 +60,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Condvar, Mutex, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 
-use amenbo_core::ops::automation_run::{ScriptsSaid, TriggerScripts, Waiting};
+use amenbo_core::ops::automation_run::{Fired, ScriptsSaid, TopUpDue, TriggerScripts, Waiting};
 
 /// How long between looks while something is running. A step takes minutes, so a second is under
 /// what anybody notices — and it is a second rather than half of one because there is no reason to
@@ -313,9 +315,10 @@ fn sleep(how_long: Duration) -> bool {
 /// that stops a run — a required input with nothing in it — stops it inside the op that found it, so
 /// this sees it as a run that is no longer running rather than as a failure to handle.
 ///
-/// Before the runs, new ones are started: the triggers that are due (`triggers_to_fire`) and the running
-/// launches with a free seat and a task (`launches_to_top_up`) go in one line, longest waiting first
-/// (`start_in_turn`), and the wait is cut short to when the next trigger is due.
+/// Before the runs, new ones are started: the triggers that are due are fired first (`triggers_to_fire`,
+/// `fire_in_turn`), so what they file or write is there to take, and then the running launches with a
+/// free seat and work waiting (`launches_to_top_up`) are given a run each, longest waiting first
+/// (`top_up_in_turn`). The wait is cut short to when the next trigger is due.
 fn advance(
     app: &tauri::AppHandle,
     held: &mut HashMap<i64, Instant>,
@@ -323,9 +326,9 @@ fn advance(
     refused: &mut HashMap<i64, Instant>,
     top_ups: &mut Option<KeptTopUps>,
 ) -> Result<Duration, crate::error::CmdError> {
-    let (mut starts, next_trigger) = triggers_to_fire(held, asking)?;
-    starts.extend(launches_to_top_up(refused, top_ups)?);
-    start_in_turn(starts, held, refused);
+    let (fires, next_trigger) = triggers_to_fire(held, asking)?;
+    fire_in_turn(fires, held);
+    top_up_in_turn(launches_to_top_up(refused, top_ups)?, refused);
     let running =
         read(|store| Ok(amenbo_core::store_engine::read::automation_run_ids_running(store.read_model().conn())?))?;
     if let Err(e) = end_what_is_over(app, &running) {
@@ -400,25 +403,11 @@ fn advance(
         .map_or(WHILE_IDLE, |due| due.saturating_duration_since(Instant::now()).min(WHILE_IDLE)))
 }
 
-/// **One run a look may start**, and since when it has waited (`AMB-D-1145`) — a trigger to fire, with
-/// what its scripts said where it has any, or a launch to top up.
-struct Start {
-    /// For a trigger, since the run limit alone first held it back, or this look where it did not; for a
-    /// launch, since the task its run would take came to be takeable.
-    since: amenbo_core::time::Timestamp,
-    what: Starting,
-}
+/// **One trigger to fire on this look**, with what its scripts said where it has any.
+type Fire = (i64, Option<Box<ScriptsSaid>>);
 
-/// **What [`Start`] starts.**
-enum Starting {
-    /// Fire this trigger, handing it what its scripts said.
-    Trigger(i64, Option<Box<ScriptsSaid>>),
-    /// Give this launch one more run.
-    TopUp(i64),
-}
-
-/// **The triggers to fire on this look** ([`amenbo_core::ops::automation_run::triggers_due`]), each with
-/// since when it has waited, and when the next one not yet due is, if any.
+/// **The triggers to fire on this look** ([`amenbo_core::ops::automation_run::triggers_due`]), in the
+/// order found, and when the next one not yet due is, if any.
 ///
 /// A trigger whose launch was refused — its automation not saved, its entry not the built-in that files
 /// a task, the file its task is read from not there — goes into `held` and is not asked again until
@@ -430,29 +419,20 @@ enum Starting {
 /// finds the answer fires it, handing it what they said. Whatever they said, they are not asked again
 /// for `SCRIPT_ASKED_AGAIN`. One that said nothing — a program that fell over — is warned about, files
 /// nothing, and keeps why on the trigger ([`keep_unanswered`]).
-///
-/// **Since when the run limit alone holds a trigger back is kept on it** before anything is started
-/// ([`keep_waiting`]), so it is weighed from then once there is room.
 fn triggers_to_fire(
     held: &mut HashMap<i64, Instant>,
     asking: &mut HashMap<i64, Asking>,
-) -> Result<(Vec<Start>, Option<Instant>), crate::error::CmdError> {
+) -> Result<(Vec<Fire>, Option<Instant>), crate::error::CmdError> {
     let now = amenbo_core::time::Timestamp::now();
     let found = read(|store| Ok(amenbo_core::ops::automation_run::triggers_due(store.read_model().conn(), now)?))?;
-    keep_waiting(&found.waiting, &found.waiting_no_more);
-    let since = |trigger: &i64| found.since.get(trigger).copied().unwrap_or(now);
     let to_ask = |trigger: &i64| found.ask.iter().any(|(asked, _)| asked == trigger);
     held.retain(|trigger, due| (found.due.contains(trigger) || to_ask(trigger)) && Instant::now() < *due);
     asking.retain(|trigger, standing| match standing {
         Asking::Running(_) => true,
         Asking::Answered(until) => to_ask(trigger) && Instant::now() < *until,
     });
-    let mut due: Vec<Start> = found
-        .due
-        .iter()
-        .filter(|trigger| !held.contains_key(trigger))
-        .map(|trigger| Start { since: since(trigger), what: Starting::Trigger(*trigger, None) })
-        .collect();
+    let mut due: Vec<Fire> =
+        found.due.iter().filter(|trigger| !held.contains_key(trigger)).map(|trigger| (*trigger, None)).collect();
     for (trigger, scripts) in &found.ask {
         if !held.contains_key(trigger) && !asking.contains_key(trigger) {
             asking.insert(*trigger, ask(*trigger, scripts.clone()));
@@ -467,10 +447,7 @@ fn triggers_to_fire(
         };
         *standing = Asking::Answered(Instant::now() + SCRIPT_ASKED_AGAIN);
         match said {
-            Some(Ok(Some(said))) => {
-                let what = Starting::Trigger(*trigger, Some(Box::new(said)));
-                due.push(Start { since: since(trigger), what });
-            }
+            Some(Ok(Some(said))) => due.push((*trigger, Some(Box::new(said)))),
             Some(Ok(None)) => {}
             Some(Err(why)) => {
                 log::warn!("trigger {trigger} had no answer from its script: {why}");
@@ -490,72 +467,79 @@ fn triggers_to_fire(
     Ok((due, next_at.into_iter().chain(answered).min()))
 }
 
-/// **Keep since when the run limit alone has held these triggers back, and clear it on the ones it holds
-/// back no more** ([`amenbo_core::ops::automation_run::trigger_waits`]). Nothing is written where there
-/// is neither. A store that cannot take it is warned about, and the next look finds them again.
-fn keep_waiting(waiting: &[i64], no_more: &[i64]) {
-    if waiting.is_empty() && no_more.is_empty() {
+/// **Fire the triggers found on this look**, in the order found (`AMB-D-1259`): each files its task, or
+/// writes a pending start of the role it is aimed at, and joins the launch standing or opens one. None
+/// starts a run: the launches asked after give what they file or write a run, the longest waiting
+/// first ([`top_up_in_turn`]).
+///
+/// Each is fired in a write of its own, so one refused does not take the others with it, and each asks
+/// again there whether it may fire. Nobody pressed anything, so the launch it joins says nothing about
+/// who did, cannot see a window, and has asked nobody which agents this machine can start
+/// (`AMB-D-792`). The models are asked, as a press in the app asks them. A trigger refused goes into
+/// `held`, and is not asked again until `WHILE_WAITING` has passed.
+fn fire_in_turn(fires: Vec<Fire>, held: &mut HashMap<i64, Instant>) {
+    if fires.is_empty() {
         return;
     }
-    let kept = crate::commands::with_store_mut(|store| Ok(store.automation_trigger_waits(waiting, no_more)?));
-    if let Err(e) = kept {
-        log::warn!("the triggers held back by the run limit could not keep since when: {}", e.message_en);
+    let offered = crate::agent_models::offered_here();
+    let by = nobody(&offered);
+    for (trigger, said) in fires {
+        let fired =
+            crate::commands::with_store_mut(|store| Ok(store.automation_trigger_fire(trigger, &by, said.as_deref())?));
+        match fired {
+            Ok(Some(Fired::Task { task_id })) => log::info!("trigger {trigger} filed task {task_id}"),
+            Ok(Some(Fired::PendingStart(pending))) => {
+                log::info!("trigger {trigger} wrote pending start {}", pending.id)
+            }
+            Ok(None) => {}
+            Err(e) => {
+                log::warn!("trigger {trigger} could not fire: {}", e.message_en);
+                held.insert(trigger, Instant::now() + WHILE_WAITING);
+            }
+        }
     }
 }
 
-/// **Start the runs found on this look, longest waiting first** (`AMB-D-1145`) — a trigger's and a
-/// launch's alike, so neither always goes before the other where an automation is at the most runs that
-/// go at once. Two that have waited as long go in the order found, the triggers first.
+/// **Give the launches found on this look one more run each, longest waiting first** (`AMB-D-1145`,
+/// `AMB-D-1260`) — each from since when the work its run would take has waited, so where an automation
+/// is at the most runs that go at once the work that has waited longest goes first. Two that have
+/// waited as long go in the order found.
 ///
 /// Each is started in a write of its own, so one refused does not take the others with it, and each asks
 /// again there whether it may start: one that the runs started before it on this look left no room for
-/// starts nothing, and waits for the next. Nobody pressed anything, so the launch says nothing about who
-/// did, cannot see a window, and has asked nobody which agents this machine can start (`AMB-D-792`): no
+/// starts nothing, and waits for the next. A run topped up is started by whoever opened its launch: no
 /// step is judged on its agent, and the run waits for its first step to be opened as one started from a
-/// terminal does. The models are asked, as a press in the app asks them. A run topped up is started by
-/// whoever opened its launch.
-///
-/// A trigger or a launch whose run was refused goes into `held` or `refused`, and is not asked again
-/// until `WHILE_WAITING` has passed.
-fn start_in_turn(mut starts: Vec<Start>, held: &mut HashMap<i64, Instant>, refused: &mut HashMap<i64, Instant>) {
-    if starts.is_empty() {
+/// terminal does. A launch whose run was refused goes into `refused`, and is not asked again until
+/// `WHILE_WAITING` has passed.
+fn top_up_in_turn(mut due: Vec<TopUpDue>, refused: &mut HashMap<i64, Instant>) {
+    if due.is_empty() {
         return;
     }
-    starts.sort_by_key(|start| start.since);
+    due.sort_by_key(|due| due.since);
     let offered = crate::agent_models::offered_here();
-    let by = amenbo_core::ops::automation_run::Launcher {
-        default_agent: None,
-        startable: None,
-        models: &offered,
-        workspace_open: None,
-        by: None,
-    };
-    for start in starts {
-        match start.what {
-            Starting::Trigger(trigger, said) => {
-                let fired = crate::commands::with_store_mut(|store| {
-                    Ok(store.automation_trigger_fire(trigger, &by, said.as_deref())?)
-                });
-                match fired {
-                    Ok(Some(run)) => log::info!("trigger {trigger} started run {}", run.id),
-                    Ok(None) => {}
-                    Err(e) => {
-                        log::warn!("trigger {trigger} could not start a run: {}", e.message_en);
-                        held.insert(trigger, Instant::now() + WHILE_WAITING);
-                    }
-                }
-            }
-            Starting::TopUp(launch) => {
-                match crate::commands::with_store_mut(|store| Ok(store.automation_launch_top_up(launch, &by)?)) {
-                    Ok(Some(run)) => log::info!("launch {launch} had room and a task, and started run {}", run.id),
-                    Ok(None) => {}
-                    Err(e) => {
-                        log::warn!("launch {launch} could not start another run: {}", e.message_en);
-                        refused.insert(launch, Instant::now() + WHILE_WAITING);
-                    }
-                }
+    let by = nobody(&offered);
+    for TopUpDue { launch_id: launch, .. } in due {
+        match crate::commands::with_store_mut(|store| Ok(store.automation_launch_top_up(launch, &by)?)) {
+            Ok(Some(run)) => log::info!("launch {launch} had room and work waiting, and started run {}", run.id),
+            Ok(None) => {}
+            Err(e) => {
+                log::warn!("launch {launch} could not start another run: {}", e.message_en);
+                refused.insert(launch, Instant::now() + WHILE_WAITING);
             }
         }
+    }
+}
+
+/// **Who fires a trigger or tops up a launch on a look**: nobody pressed anything, so it says nothing
+/// about who did, cannot see a window, and has asked nobody which agents this machine can start
+/// (`AMB-D-792`). The models are asked, as a press in the app asks them.
+fn nobody(offered: &amenbo_core::ops::automation_run::ModelsHere) -> amenbo_core::ops::automation_run::Launcher<'_> {
+    amenbo_core::ops::automation_run::Launcher {
+        default_agent: None,
+        startable: None,
+        models: offered,
+        workspace_open: None,
+        by: None,
     }
 }
 
@@ -584,8 +568,9 @@ fn ask(trigger: i64, scripts: TriggerScripts) -> Asking {
     Asking::Running(answer)
 }
 
-/// **The running launches to give one more run on this look, where a role has a free seat and a task to
-/// take** ([`amenbo_core::ops::automation_run::top_ups_due`]), each with since when that task has waited.
+/// **The running launches to give one more run on this look, where a role has a free seat and work to
+/// take** — a task, or a pending start for a role started by a trigger
+/// ([`amenbo_core::ops::automation_run::top_ups_due`]) — each with since when that work has waited.
 ///
 /// Looked at every look, as the runs are. A launch stays running with no run going until a person stops
 /// it, and what is asked of it — for each role with a free seat, the tasks it would take read oldest
@@ -599,7 +584,7 @@ fn ask(trigger: i64, scripts: TriggerScripts) -> Asking {
 fn launches_to_top_up(
     refused: &mut HashMap<i64, Instant>,
     kept: &mut Option<KeptTopUps>,
-) -> Result<Vec<Start>, crate::error::CmdError> {
+) -> Result<Vec<TopUpDue>, crate::error::CmdError> {
     let now = Instant::now();
     refused.retain(|_, due| now < *due);
     let due = read_counted(|store, connection| {
@@ -620,7 +605,7 @@ fn launches_to_top_up(
         *kept = Some(KeptTopUps { asked, until: now + TOP_UPS_KEPT, due: due.clone() });
         Ok(due)
     })?;
-    Ok(due.into_iter().map(|due| Start { since: due.since, what: Starting::TopUp(due.launch_id) }).collect())
+    Ok(due)
 }
 
 /// **What the launches to top up were asked under**: through which connection, at which
@@ -721,7 +706,6 @@ fn give_up(run: i64) -> Result<(), crate::error::CmdError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use amenbo_core::ops::automation_run::TopUpDue;
 
     fn asked(connection: u64, data_version: i64, launches: &[i64]) -> TopUpsAsked {
         TopUpsAsked { connection, data_version, launches: launches.to_vec() }

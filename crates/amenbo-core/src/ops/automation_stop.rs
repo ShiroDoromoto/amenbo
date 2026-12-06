@@ -41,8 +41,9 @@
 //! task waits on it. Its own assignee and role are left as they were, so the run that takes it once that
 //! task is closed is the one that would have, and starts it from the first step. A run a person
 //! canceled gives the task to the human instead, with the report of the step it stopped on.
-//! **A run a trigger started is filed when it fails, task or not, and its trigger waits on the task
-//! filed** (`AMB-D-1128`): it starts no run until that task is closed.
+//! **A round that took a pending start of a role started by a trigger is filed when it fails, and the
+//! pending start waits on the task filed** (`AMB-D-1263`): no round takes it until that task is closed.
+//! The trigger that wrote it is not stopped.
 //!
 //! **A launch is paused, picked up and stopped as one** ([`pause_launch`] and the ops beside it). Each
 //! acts on every run of the launch still under way, one at a time, through the op for one run — so a
@@ -171,9 +172,8 @@ fn under_way(status: AutomationRunStatus) -> bool {
 /// nobody. It fails instead, with [`AutomationStoppedReason::LeftTaskOpen`], and the task is handed back
 /// as any failure's is.
 ///
-/// **A run a trigger started that failed is always filed** ([`file_for_the_trigger`], `AMB-D-1128`),
-/// with or without a task of its own, and names the task filed, which holds its trigger back until it is
-/// closed ([`crate::ops::automation_run::TriggerHeld::FailureOpen`]).
+/// **The pending start the run's round held is settled** ([`settle_the_start`], `AMB-D-1263`): let go
+/// where the run did not fail, and put back to wait for the failure filed for it where it did.
 ///
 /// **The launch it was started in stays open**, even where it was the last of that launch under way:
 /// a launch ends only where a person stops it ([`stop_launch`], [`cancel_launch`]).
@@ -210,7 +210,7 @@ pub fn ended(tx: &WriteTx<'_>, before: AutomationRun, ending: Ending) -> Result<
         false => None,
     };
     close_stretch(tx, stretch.as_ref(), now, incident, incident.and(seat))?;
-    let after = file_for_the_trigger(tx, after, incident, ending)?;
+    settle_the_start(tx, &after, ending, incident)?;
     // The run's last stretch is over with it: it goes to the run log (`WriteTx::record_round`), and so
     // do the steps no stretch holds (`WriteTx::record_loose`).
     if let Some(stretch) = &stretch {
@@ -224,32 +224,40 @@ pub fn ended(tx: &WriteTx<'_>, before: AutomationRun, ending: Ending) -> Result<
     Ok(Ended { run: after })
 }
 
-/// **Name the failure of a run a trigger started** (`AMB-D-1128`) — on the run
-/// ([`AutomationRun::incident_task_id`]), so its trigger starts no run until that task is closed. The
-/// failure its task was filed as where it had one ([`hand_the_task_back`]); otherwise one filed here with
-/// no task to wait on it ([`file_the_failure`]) — a run with no task of its own, or one whose task was
-/// handed back or closed before it fell. A run that did not fail, or that no trigger started, is
-/// answered as it is.
-fn file_for_the_trigger(
-    tx: &WriteTx<'_>,
-    run: AutomationRun,
-    incident: Option<i64>,
-    ending: Ending,
-) -> Result<AutomationRun> {
-    if run.trigger_id.is_none() || !matches!(ending, Ending::Failed(_)) {
-        return Ok(run);
+/// **Settle the pending start the run's round held** (`AMB-D-1263`) — what a trigger aimed at the run's
+/// role, one started by a trigger, wrote and the round took ([`crate::model::AutomationPendingStart`]).
+///
+/// - **Where the run failed**, the failure is filed in the run's project with no task to wait on it
+///   ([`file_the_failure`]) — or, where the round's task was already filed as one (`incident`), that
+///   task is the failure — and the pending start waits again, naming that task: no round takes it until
+///   the task is closed, as a failed round's task waits on the failure it was filed as. The trigger that
+///   wrote it is not stopped; an `idle`, a `tasks` or a `script` writes no other while it is left
+///   (`AMB-D-1262`), so the same start is not made over and over.
+/// - **Otherwise the round is over** — completed, or canceled by a person, whose stop says the start is
+///   not wanted — and the pending start goes with its files
+///   ([`crate::ops::automation_run::let_go_of_starts`]).
+///
+/// A run that holds none — one in a role started by a task, or one that ended before its round took
+/// one — is left as it is.
+fn settle_the_start(tx: &WriteTx<'_>, run: &AutomationRun, ending: Ending, incident: Option<i64>) -> Result<()> {
+    let held = read::automation_pending_starts_taken_by(tx.conn(), run.id)?;
+    if held.is_empty() {
+        return Ok(());
+    }
+    if !matches!(ending, Ending::Failed(_)) {
+        return crate::ops::automation_run::let_go_of_starts(tx, run.id);
     }
     let filed = match incident {
         Some(filed) => filed,
         None => {
-            let line = said(tx, &run, ending)?;
-            file_the_failure(tx, &run, None, &line, ending)?
+            let line = said(tx, run, ending)?;
+            file_the_failure(tx, run, None, &line, ending)?
         }
     };
-    let mut named = run.clone();
-    named.incident_task_id = Some(filed);
-    crate::ops::emit_update(tx, record::automation_run(&run), record::automation_run(&named))?;
-    Ok(named)
+    for pending in &held {
+        crate::ops::automation::pending_start_hold(tx, pending, None, Some(filed))?;
+    }
+    Ok(())
 }
 
 /// **Whether a stretch's task is still in progress** — reserved by the run and not closed by anything
@@ -394,9 +402,9 @@ fn hand_the_task_back(
 }
 
 /// **File a failed round** to whoever the automation sends one to ([`FailuresTo`]), and make the
-/// round's task wait on it. Answers the task filed. A run with no task (`task_id` `None`) — one a
-/// trigger started ([`file_for_the_trigger`]) — is filed in the run's project, with nothing to wait on
-/// it.
+/// round's task wait on it. Answers the task filed. A run with no task (`task_id` `None`) — one whose
+/// round took a pending start ([`settle_the_start`]) — is filed in the run's project, with nothing to
+/// wait on it: the pending start waits on it instead.
 ///
 /// - **What it says** is why the run failed and the step it got to — the line ([`said`]) as its title —
 ///   and, in its notes, everything a person or a role it reaches needs to judge what happened
@@ -2048,8 +2056,8 @@ mod tests {
         });
     }
 
-    /// A run of the picture that walked one step no round holds — the shape of a run a trigger started
-    /// that takes no task — ended as `ending`. Answers the run and that step.
+    /// A run of the picture that walked one step no round holds — the shape of a run of a role started
+    /// by a trigger, which takes no task — ended as `ending`. Answers the run and that step.
     fn loose_over(tx: &WriteTx<'_>, p: &Picture, ending: Ending) -> (AutomationRun, crate::model::AutomationRunStep) {
         let run = a_run(tx, &p.automation);
         let opening = opened(tx, &run, &p.second);

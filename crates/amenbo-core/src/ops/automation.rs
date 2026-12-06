@@ -2012,7 +2012,6 @@ fn checked_trigger(
         next_at: when.after(now),
         last_filed_at: None,
         last_refused: None,
-        waiting_since: None,
         order_key: place(sibs, &Position::Bottom)?,
         created_at: now,
         updated_at: now,
@@ -2631,6 +2630,8 @@ pub fn pending_start_add(
         title: kept(new.title.trim()),
         notes: kept(new.notes),
         data,
+        run_id: None,
+        incident_task_id: None,
         created_at: now,
         updated_at: now,
     };
@@ -2648,6 +2649,23 @@ pub fn pending_start_add(
         )?;
     }
     Ok(pending)
+}
+
+/// **Write who holds one pending start, and what it waits for** — `run_id` the run whose round takes it,
+/// `None` to let it wait again, and `incident_task_id` the task a failed round that held it was filed as
+/// (`AMB-D-1263`), `None` for none. One already so is answered as it stands, and nothing is written.
+pub(crate) fn pending_start_hold(
+    tx: &WriteTx<'_>,
+    before: &AutomationPendingStart,
+    run_id: Option<i64>,
+    incident_task_id: Option<i64>,
+) -> Result<AutomationPendingStart> {
+    if before.run_id == run_id && before.incident_task_id == incident_task_id {
+        return Ok(before.clone());
+    }
+    let after = AutomationPendingStart { run_id, incident_task_id, updated_at: Timestamp::now(), ..before.clone() };
+    crate::ops::emit_update(tx, record::automation_pending_start(before), record::automation_pending_start(&after))?;
+    Ok(after)
 }
 
 /// Delete one pending start with the files attached to it. Returns the blob hashes those attachments

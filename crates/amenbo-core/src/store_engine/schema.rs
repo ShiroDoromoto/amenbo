@@ -1341,23 +1341,18 @@ datasets! {
         // for none, and always NULL for a `file` or a `script`.
         task_data: col(OPT),
         task_files: col(OPT),
-        // The key a `fixed` hands on (`AMB-D-1137`): while a run it started straight into a role started
-        // by a trigger, with the same key, is running or paused, it starts no other there. NULL for none,
-        // and always NULL for a `file` or a `script`.
+        // The key a `fixed` hands on (`AMB-D-1261`): aimed at a role started by a trigger, it writes no
+        // pending start while a run of the role with the same key is under way or a pending start of the
+        // role with the same key is left. NULL for none, and always NULL for a `file` or a `script`.
         task_key: col(OPT),
         // The priority of the task it files, NULL for none — only where it files a task, aimed at a role
         // started by a task or at no role. Its classification is `automation_trigger_value`.
         task_priority: enum_opt("high", "medium", "low"),
         // The last time it was to start a run and could not (`AMB-D-1136`), and why, as JSON — the code
         // naming the sentence, the English, the values and the parts (`model::Refused`). Both NULL where
-        // it has not failed since it last started one; a run started clears both.
+        // it has not failed since it last started; a start clears both.
         refused_at: ts_opt,
         refused_why: col(OPT),
-        // Since when it has been held back by the most runs of its automation that go at once alone
-        // (`AMB-D-1145`): the first look that found it so. A run it starts clears it, and so does a look
-        // that finds it held back by anything else, or not due. NULL where it is not waiting so. What
-        // the looks weigh it by against the roles waiting for a seat, oldest first.
-        waiting_since: ts_opt,
     }
 
     // **The classification a failed round's task is filed with**: one value per axis, each one of the
@@ -1685,6 +1680,11 @@ datasets! {
     // `role_id` is `RESTRICT`: the rows go with the role, and with the automation, and when the role
     // comes to start by a task (`ops::automation`). `trigger_id` is `SET NULL`, as
     // `automation_run.trigger_id` is, so taking a trigger out leaves what it handed on waiting.
+    //
+    // `run_id` is the run whose round took it, NULL while it waits: the round holds it until it is over,
+    // and lets it go where it goes on or ends. Where the round fails it waits again, `run_id` NULL, and
+    // `incident_task_id` names the task the failure was filed as: no round takes it until that task is
+    // closed (`AMB-D-1263`). Both `SET NULL`, so a run or a task deleted leaves it waiting (v169).
     automation_pending_start {
         automation_id: fk("automation", "RESTRICT"),
         role_id: fk("automation_role", "RESTRICT"),
@@ -1695,6 +1695,8 @@ datasets! {
         title: col(OPT),
         notes: col(OPT),
         data: col(OPT),
+        run_id: fk_opt("automation_run", "SET NULL"),
+        incident_task_id: fk_opt("task", "SET NULL"),
     }
 
     // `acknowledged_at` is when a person said they had seen a failure. Until then the failure stays at

@@ -5176,7 +5176,8 @@ pub struct AutomationLaunchRoleStateDto {
     /// **The runs in its seats**, oldest first — one card for each of [`Self::under_way`].
     pub(crate) runs: Vec<AutomationRunCardDto>,
     /// How many of its tasks are waiting to be taken — not started, ready, and matching the filter of
-    /// the automation's "take a task" entry. None where no round of it starts there.
+    /// the automation's "take a task" entry — or, for a role started by a trigger, how many of its pending
+    /// starts are (`AMB-D-1259`). None where no round of it starts there.
     #[ts(type = "number")]
     pub(crate) waiting: usize,
     /// The first three of them, in the order the role takes them in.
@@ -5192,8 +5193,8 @@ pub struct AutomationLaunchRoleStateDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub(crate) awaits_person: Option<AutomationAwaitsPersonDto>,
-    /// **It waits for the run limit** (`AMB-D-1145`): a task waits for it and a seat of it is free, but
-    /// the launch has as many runs under way as it lets go at once.
+    /// **It waits for the run limit** (`AMB-D-1145`): a task or a pending start waits for it and a seat of
+    /// it is free, but the launch has as many runs under way as it lets go at once.
     pub(crate) at_run_limit: bool,
 }
 
@@ -5209,15 +5210,31 @@ pub struct AutomationAwaitsPersonDto {
     pub(crate) tasks: usize,
 }
 
-/// **One task waiting for a role to take it** ([`amenbo_core::ops::automation_run::WaitingTask`]).
+/// **One task, or one pending start, waiting for a role to take it**
+/// ([`amenbo_core::ops::automation_run::WaitingWork`]) — a task with [`Self::task`] and
+/// [`Self::task_ref`], a pending start of a role started by a trigger with [`Self::pending_start`] and
+/// [`Self::trigger`] (`AMB-D-1259`).
 #[derive(Serialize, TS)]
 #[ts(export, export_to = "../../src/bindings/bindings.ts")]
 #[serde(rename_all = "camelCase")]
 pub struct AutomationWaitingTaskDto {
-    #[ts(type = "number")]
-    pub(crate) task: i64,
-    /// The task's reference.
-    pub(crate) task_ref: String,
+    /// The task, by its id. Absent for a pending start.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub(crate) task: Option<i64>,
+    /// The task's reference. Absent for a pending start.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub(crate) task_ref: Option<String>,
+    /// The pending start, by its id. Absent for a task.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub(crate) pending_start: Option<i64>,
+    /// The name of the trigger that wrote the pending start. Absent for a task.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub(crate) trigger: Option<String>,
+    /// The task's title, or the title the pending start hands on — blank where it hands on none.
     pub(crate) title: String,
     /// **The role it was passed on from**, by its id. Absent where no round passed it on, and where
     /// that round had no role or the role has since been taken out.

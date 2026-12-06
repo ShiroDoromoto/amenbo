@@ -953,7 +953,8 @@ held: boolean,
 runs: Array<AutomationRunCardDto>, 
 /**
  * How many of its tasks are waiting to be taken — not started, ready, and matching the filter of
- * the automation's "take a task" entry. None where no round of it starts there.
+ * the automation's "take a task" entry — or, for a role started by a trigger, how many of its pending
+ * starts are (`AMB-D-1259`). None where no round of it starts there.
  */
 waiting: number, 
 /**
@@ -972,8 +973,8 @@ heldBack?: AutomationHeldBackDto,
  */
 awaitsPerson?: AutomationAwaitsPersonDto, 
 /**
- * **It waits for the run limit** (`AMB-D-1145`): a task waits for it and a seat of it is free, but
- * the launch has as many runs under way as it lets go at once.
+ * **It waits for the run limit** (`AMB-D-1145`): a task or a pending start waits for it and a seat of
+ * it is free, but the launch has as many runs under way as it lets go at once.
  */
 atRunLimit: boolean, };
 
@@ -1985,13 +1986,32 @@ export type AutomationTriggerTriedDto = { "kind": "condition" } | { "kind": "pro
 export type AutomationTriggerWhenDto = { "kind": "every", minutes: number, } | { "kind": "idle" } | { "kind": "tasks" } | { "kind": "script" };
 
 /**
- * **One task waiting for a role to take it** ([`amenbo_core::ops::automation_run::WaitingTask`]).
+ * **One task, or one pending start, waiting for a role to take it**
+ * ([`amenbo_core::ops::automation_run::WaitingWork`]) — a task with [`Self::task`] and
+ * [`Self::task_ref`], a pending start of a role started by a trigger with [`Self::pending_start`] and
+ * [`Self::trigger`] (`AMB-D-1259`).
  */
-export type AutomationWaitingTaskDto = { task: number, 
+export type AutomationWaitingTaskDto = { 
 /**
- * The task's reference.
+ * The task, by its id. Absent for a pending start.
  */
-taskRef: string, title: string, 
+task?: number, 
+/**
+ * The task's reference. Absent for a pending start.
+ */
+taskRef?: string, 
+/**
+ * The pending start, by its id. Absent for a task.
+ */
+pendingStart?: number, 
+/**
+ * The name of the trigger that wrote the pending start. Absent for a task.
+ */
+trigger?: string, 
+/**
+ * The task's title, or the title the pending start hands on — blank where it hands on none.
+ */
+title: string, 
 /**
  * **The role it was passed on from**, by its id. Absent where no round passed it on, and where
  * that round had no role or the role has since been taken out.

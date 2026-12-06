@@ -15,9 +15,9 @@
 //! put on a way out *that a wire joins to this input* — a name matching by accident is not a
 //! connection, and the specification says so rather than letting a rename quietly re-plumb a run.
 //! Work reaches a run as a task filed with a role before the run starts, and is the task's rather than
-//! a step's (`AMB-D-1123`). The one thing that arrives by no wire is what the trigger that started the
-//! run handed on: the step the run starts at is told it, and from there it travels on the wires like
-//! anything else (`AMB-D-1133`).
+//! a step's (`AMB-D-1123`). The one thing that arrives by no wire is what a trigger handed on to a role
+//! started by a trigger: the round takes the pending start that keeps it, the step the round starts at
+//! is told it, and from there it travels on the wires like anything else (`AMB-D-1133`, `AMB-D-1264`).
 //!
 //! **Where it ends is `Opened`.** A required input with nothing to fill it is not an error to be
 //! reported and forgotten: the run is stopped, in the same transaction, so what the store holds
@@ -100,9 +100,11 @@ pub enum Opened {
     /// ready; or one asked to pause that came to the step that takes a task with none to take yet — a
     /// step never opened never reports, so this is where the pause takes hold.
     Waiting { run: AutomationRun },
-    /// **The step takes a task, and there is none to take** (`AMB-D-969`, `AMB-D-1130`). The run
-    /// ended here, completed with the step never opened, and its seat is left for the launch to fill
-    /// once a task turns up ([`super::automation_run::end_with_no_task`]).
+    /// **The step takes a task, and there is none to take** (`AMB-D-969`, `AMB-D-1130`) — or the round
+    /// of a role started by a trigger starts here, and no pending start of the role is there to take
+    /// (`AMB-D-1259`). The run ended here, completed with the step never opened, and its seat is left for
+    /// the launch to fill once a task or a pending start turns up
+    /// ([`super::automation_run::end_with_no_task`]).
     LeftToWait { run: AutomationRun },
     /// **The step takes a task, and the run's seat is one still to go** — the headcount of its role was
     /// lowered on the launch below the runs under way in it
@@ -143,14 +145,15 @@ pub struct ScriptOpening {
     pub script: StepScript,
     /// Each input that stands ready, under the name its port was declared with.
     pub ins: Vec<(String, ScriptIn)>,
-    /// **What the trigger that started the run handed on**, at the step the run starts at
-    /// (`AMB-D-1133`) — `None` at every other step, and where the run was not started by a trigger or
-    /// was handed nothing. Its files are read by the method of the same name.
+    /// **What the trigger handed on**, at the step a round of a role started by a trigger starts at
+    /// (`AMB-D-1133`, `AMB-D-1264`) — `None` at every other step, and where the pending start the round
+    /// took was handed nothing. Its files are read by the method of the same name.
     pub start: Option<StartHanded>,
 }
 
-/// **What the trigger that started a run handed on** (`AMB-D-1133`), as the run keeps it: its title,
-/// notes and data (JSON) on the run ([`AutomationRun::start_title`]), and its files attached to the run.
+/// **What a trigger handed on to a role started by a trigger** (`AMB-D-1264`), as the pending start the
+/// round took keeps it ([`crate::model::AutomationPendingStart`]): its title, notes and data (JSON) on
+/// the pending start, and its files attached to it.
 #[derive(Clone, Debug)]
 pub struct StartHanded {
     pub title: Option<String>,
@@ -159,23 +162,23 @@ pub struct StartHanded {
     pub files: Vec<crate::model::Attachment>,
 }
 
-/// **What the step a run started by a trigger starts at is handed** of what the trigger handed on —
-/// `None` where the run was not started by a trigger, or was handed nothing.
-fn start_handed(conn: &rusqlite::Connection, run: &AutomationRun) -> Result<Option<StartHanded>> {
-    if run.start_trigger.is_none() {
-        return Ok(None);
-    }
+/// **What the step a round starts at is handed** of what the trigger that wrote `pending`, the pending
+/// start the round took, handed on — `None` where it was handed nothing.
+fn start_handed(
+    conn: &rusqlite::Connection,
+    pending: &crate::model::AutomationPendingStart,
+) -> Result<Option<StartHanded>> {
     let mut files = Vec::new();
-    for id in read::live_attachment_ids_for_target(conn, AttachmentTarget::AutomationRun, run.id)? {
+    for id in read::live_attachment_ids_for_target(conn, AttachmentTarget::AutomationPendingStart, pending.id)? {
         if let Some(file) = read::attachment(conn, id)? {
             files.push(file);
         }
     }
     let said = |text: &Option<String>| text.clone().filter(|t| !t.trim().is_empty());
     let handed = StartHanded {
-        title: said(&run.start_title),
-        notes: said(&run.start_notes),
-        data: said(&run.start_data),
+        title: said(&pending.title),
+        notes: said(&pending.notes),
+        data: said(&pending.data),
         files,
     };
     let nothing = handed.title.is_none() && handed.notes.is_none() && handed.data.is_none() && handed.files.is_empty();
@@ -379,6 +382,28 @@ fn open_as(
         let stopped = stop(tx, run)?;
         return Ok(Opened::Stopped { run: stopped.run, missing });
     }
+    // **A round of a role started by a trigger starts by taking a pending start of the role**
+    // (`AMB-D-1259`) — the one waiting longest, found before anything is written. With none, the run ends
+    // here as one that comes to the built-in that takes a task with none to take does, its seat left for
+    // the launch to fill once a trigger writes one — unless a pause was asked for, which takes hold here
+    // instead. A test run takes none: it walks a version nobody else is in.
+    let next_start = match (rehearsing, round_starts) {
+        (false, true) => match super::automation_run::trigger_role_of(conn, &run)? {
+            Some(role_id) => match super::automation_run::takeable_starts(conn, role_id)?.into_iter().next() {
+                Some(next) => Some(next),
+                None => {
+                    return Ok(match run.pause_requested {
+                        true => Opened::Waiting {
+                            run: super::automation_stop::settle(tx, run, AutomationPauseKind::EndOfAction)?.run,
+                        },
+                        false => Opened::LeftToWait { run: super::automation_run::end_with_no_task(tx, run)? },
+                    });
+                }
+            },
+            None => None,
+        },
+        _ => None,
+    };
     // Asked before anything is written, so the built-in that takes a task, with none to take, leaves
     // no execution behind it (`super::automation_builtin::waiting`). The run ends here, its seat left
     // for the launch to fill once a task turns up — unless a pause was asked for, which takes hold here
@@ -405,11 +430,13 @@ fn open_as(
         }
     }
 
-    // **The step the run starts at is handed what the trigger that started it handed on**
+    // **The round takes its pending start here**, once nothing keeps it out of the step: the one the
+    // round before held is let go, that round being over, and this one is held until the round is
+    // (`AMB-D-1264`). **The step the round starts at is handed what the trigger handed on**
     // (`AMB-D-1133`), and no step after it: it is that step's to hand on along a wire.
-    let start = match round_starts {
-        true => start_handed(conn, &run)?,
-        false => None,
+    let start = match &next_start {
+        Some(next) => start_handed(conn, &super::automation_run::take_start(tx, &run, next)?)?,
+        None => None,
     };
 
     let now = Timestamp::now();
@@ -2994,22 +3021,52 @@ mod tests {
             .collect()
     }
 
-    /// Mark `run` as started by a trigger that handed on a title, notes, data and one file, as the
-    /// trigger's firing keeps them; answers the file.
-    fn handed_by_a_trigger(tx: &WriteTx<'_>, run: &AutomationRun) -> crate::model::Attachment {
-        let handed = AutomationRun {
-            start_trigger: Some("毎朝".into()),
-            start_title: Some("issue #123".into()),
-            start_notes: Some("落ちるテストを直す".into()),
-            start_data: Some(r#"{"issue":123}"#.into()),
-            ..run.clone()
+    /// Make the role `run` sits in one started by a trigger, and write a pending start of it handed
+    /// `title`, `notes` and `data`, as a trigger's firing keeps them (`AMB-D-1264`). The round the run
+    /// starts takes it.
+    fn pending_start_for(
+        tx: &WriteTx<'_>,
+        run: &AutomationRun,
+        title: Option<&str>,
+        notes: Option<&str>,
+        data: Option<&str>,
+    ) -> crate::model::AutomationPendingStart {
+        let role = read::automation_role(tx.conn(), run.role_id.expect("a seat of a role"))
+            .expect("read")
+            .expect("the role");
+        let by_trigger = crate::model::AutomationRole { starts_by: crate::model::RoleStart::Trigger, ..role.clone() };
+        crate::ops::emit_update(tx, record::automation_role(&role), record::automation_role(&by_trigger))
+            .expect("started by a trigger");
+        let now = Timestamp::now();
+        let pending = crate::model::AutomationPendingStart {
+            id: read::next_id(tx.conn(), "automation_pending_start").expect("id"),
+            automation_id: run.automation_id,
+            role_id: role.id,
+            role_name: role.name.clone(),
+            trigger_id: None,
+            trigger_name: "毎朝".into(),
+            key: None,
+            title: title.map(str::to_string),
+            notes: notes.map(str::to_string),
+            data: data.map(str::to_string),
+            run_id: None,
+            incident_task_id: None,
+            created_at: now,
+            updated_at: now,
         };
-        crate::ops::emit_update(tx, record::automation_run(run), record::automation_run(&handed))
-            .expect("hand it what the trigger found");
+        emit_create(tx, record::automation_pending_start(&pending)).expect("a pending start");
+        pending
+    }
+
+    /// [`pending_start_for`] a trigger that handed on a title, notes, data and one file; answers the
+    /// file.
+    fn handed_by_a_trigger(tx: &WriteTx<'_>, run: &AutomationRun) -> crate::model::Attachment {
+        let pending =
+            pending_start_for(tx, run, Some("issue #123"), Some("落ちるテストを直す"), Some(r#"{"issue":123}"#));
         crate::ops::attachment::add_blob(
             tx,
-            AttachmentTarget::AutomationRun,
-            run.id,
+            AttachmentTarget::AutomationPendingStart,
+            pending.id,
             &"f".repeat(64),
             "issue.md",
             Some("text/markdown"),
@@ -3019,8 +3076,9 @@ mod tests {
         .expect("hand it a file")
     }
 
-    /// **The step the run starts at is told what the trigger handed on** (`AMB-D-1133`) — title, notes,
-    /// data and files — and the step after it is not: that one is handed what travels on a wire.
+    /// **The step a round starts at is told what the trigger handed on** (`AMB-D-1133`, `AMB-D-1264`) —
+    /// title, notes, data and files, read from the pending start the round took — and the step after it
+    /// is not: that one is handed what travels on a wire.
     #[test]
     fn the_step_the_run_starts_at_is_told_what_the_trigger_handed_on_and_the_next_is_not() {
         with_tx(|tx| {
@@ -3047,8 +3105,8 @@ mod tests {
         });
     }
 
-    /// A run no trigger started, and one whose trigger handed on nothing, tell the step they start at
-    /// nothing of it.
+    /// A run of a role started by a task, and a round whose pending start was handed nothing, tell the
+    /// step they start at nothing of it.
     #[test]
     fn a_run_handed_nothing_by_a_trigger_says_nothing_of_it() {
         with_tx(|tx| {
@@ -3060,11 +3118,37 @@ mod tests {
         with_tx(|tx| {
             let p = picture(tx, false, true);
             let run = a_run(tx, &p.automation);
-            let bare = AutomationRun { start_trigger: Some(String::new()), ..run.clone() };
-            crate::ops::emit_update(tx, record::automation_run(&run), record::automation_run(&bare))
-                .expect("started by a trigger");
+            pending_start_for(tx, &run, None, None, None);
             let first = ready(open(tx, run.id, def_of(tx, &run, &p.first).key(), None).expect("open"));
             assert!(!first.text.contains(START_HEADING), "{}", first.text);
+        });
+    }
+
+    /// **A round of a role started by a trigger takes the pending start that has waited longest**
+    /// (`AMB-D-1259`), and holds it while it is under way; **with none to take, the run ends where its
+    /// round starts** ([`Opened::LeftToWait`]), as one that finds no task does.
+    #[test]
+    fn a_round_of_a_role_started_by_a_trigger_takes_its_pending_start_or_ends_with_none() {
+        with_tx(|tx| {
+            let p = picture(tx, false, true);
+            let run = a_run(tx, &p.automation);
+            let first = pending_start_for(tx, &run, Some("first"), None, None);
+            let second = pending_start_for(tx, &run, Some("second"), None, None);
+            ready(open(tx, run.id, def_of(tx, &run, &p.first).key(), None).expect("open"));
+            let held = read::automation_pending_starts_taken_by(tx.conn(), run.id).expect("read");
+            assert_eq!(held.iter().map(|h| h.id).collect::<Vec<_>>(), vec![first.id], "the one waiting longest");
+            let waiting = crate::ops::automation_run::takeable_starts(tx.conn(), second.role_id).expect("read");
+            assert_eq!(waiting.iter().map(|w| w.id).collect::<Vec<_>>(), vec![second.id], "the other waits");
+        });
+        with_tx(|tx| {
+            let p = picture(tx, false, true);
+            let run = a_run(tx, &p.automation);
+            let pending = pending_start_for(tx, &run, None, None, None);
+            crate::ops::automation::pending_start_delete(tx, pending.id).expect("none left");
+            match open(tx, run.id, def_of(tx, &run, &p.first).key(), None).expect("open") {
+                Opened::LeftToWait { run } => assert_eq!(run.status, AutomationRunStatus::Completed),
+                other => panic!("no pending start to take ends the run, not {other:?}"),
+            }
         });
     }
 

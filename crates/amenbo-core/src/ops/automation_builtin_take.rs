@@ -2018,47 +2018,12 @@ mod tests {
         });
     }
 
-    /// **A trigger of another role held back by the run limit is work waiting too** (`AMB-D-1145`): the
-    /// run gives its seat back for it as it would for a task.
-    #[test]
-    fn at_the_run_limit_a_run_gives_its_seat_back_for_a_trigger_waiting() {
-        use crate::ops::automation_run::trigger_waits;
-        with_tx(|tx| {
-            let project = mk_project(tx, "amenbo");
-            let (automation, _, [_, reviewer], run) = a_builder_launched(tx, project, Some(1));
-            let trigger = automation::NewTrigger {
-                name: "毎朝".into(),
-                role_id: Some(reviewer),
-                when: crate::model::TriggerWhen::Every { minutes: 24 * 60 },
-                condition: None,
-                script: None,
-                task: automation::NewTriggerTask::Fixed {
-                    title: "見直す".into(),
-                    notes: String::new(),
-                    data: String::new(),
-                    files: Vec::new(),
-                    key: String::new(),
-                },
-                values: Vec::new(),
-                priority: None,
-            };
-            let trigger =
-                automation::trigger_set(tx, automation.id, Some(trigger)).expect("trigger").triggers.remove(0);
-            trigger_waits(tx, &[trigger.id], &[], trigger.next_at).expect("held back by the limit");
-
-            assert!(
-                matches!(builder_comes_round(tx, &run), Opened::LetGo { .. }),
-                "the reviewer's trigger waits, so the builder's seat goes",
-            );
-        });
-    }
-
     /// **A launch read at once names each role's tasks waiting to be taken**: how many there are, and
     /// the first of them in the order the role takes them in. The tasks the runs have taken are under
     /// way, and are not among them.
     #[test]
     fn a_launch_read_at_once_counts_each_roles_tasks_waiting_to_be_taken() {
-        use crate::ops::automation_run::{launch_headcounts, launch_state, WAITING_NAMED};
+        use crate::ops::automation_run::{launch_headcounts, launch_state, WaitingWork, WAITING_NAMED};
         with_tx(|tx| {
             let project = mk_project(tx, "amenbo");
             let automation = round_picture(tx, project);
@@ -2074,10 +2039,18 @@ mod tests {
             assert_eq!(one.headcount, launch_headcounts(tx.conn(), launch).expect("read")[0]);
             assert_eq!(one.headcount.role_id, role);
             assert_eq!(one.waiting, 4, "the two taken are under way");
-            let first: Vec<i64> = one.first_waiting.iter().map(|w| w.task_id).collect();
-            assert_eq!(first, tasks[2..2 + WAITING_NAMED].to_vec(), "the first three, oldest first");
-            assert_eq!(one.first_waiting[0].title, "c");
-            assert!(one.first_waiting.iter().all(|w| w.from_role_id.is_none()), "none was passed on");
+            let first: Vec<(i64, &str, Option<i64>)> = one
+                .first_waiting
+                .iter()
+                .map(|w| match w {
+                    WaitingWork::Task { task_id, title, from_role_id } => (*task_id, title.as_str(), *from_role_id),
+                    other => panic!("a role started by a task waits for tasks, not {other:?}"),
+                })
+                .collect();
+            let named: Vec<i64> = first.iter().map(|(id, _, _)| *id).collect();
+            assert_eq!(named, tasks[2..2 + WAITING_NAMED].to_vec(), "the first three, oldest first");
+            assert_eq!(first[0].1, "c");
+            assert!(first.iter().all(|(_, _, from)| from.is_none()), "none was passed on");
         });
     }
 

@@ -322,11 +322,49 @@ pub(crate) mod test_support {
         said: Option<&crate::ops::automation_run::ScriptsSaid>,
         from_file: Option<&crate::ops::automation_run::TriggerFileSaid>,
         files: &[crate::ops::automation_run::TriggerFileRead],
-    ) -> crate::error::Result<Option<crate::model::AutomationRun>> {
+    ) -> crate::error::Result<Option<crate::ops::automation_run::Fired>> {
         if let Some(trigger) = crate::store_engine::read::automation_trigger(tx.conn(), trigger_id).expect("read") {
             save_draft(tx, trigger.automation_id);
         }
         crate::ops::automation_run::fire(tx, trigger_id, by, now, said, from_file, files)
+    }
+
+    /// [`fire_saved`], then **the run the launch the trigger joined is given next** — what the app's look
+    /// starts once a trigger has filed a task or written a pending start
+    /// ([`crate::ops::automation_run::top_up`]). `None` where the trigger was held back, or where the
+    /// launch has no room or nothing waiting.
+    pub(crate) fn fired_run(
+        tx: &WriteTx<'_>,
+        trigger_id: i64,
+        by: &crate::ops::automation_run::Launcher<'_>,
+        now: crate::time::Timestamp,
+        said: Option<&crate::ops::automation_run::ScriptsSaid>,
+        from_file: Option<&crate::ops::automation_run::TriggerFileSaid>,
+        files: &[crate::ops::automation_run::TriggerFileRead],
+    ) -> crate::error::Result<Option<crate::model::AutomationRun>> {
+        if fire_saved(tx, trigger_id, by, now, said, from_file, files)?.is_none() {
+            return Ok(None);
+        }
+        let trigger = crate::store_engine::read::automation_trigger(tx.conn(), trigger_id)?.expect("the trigger");
+        let launch = crate::store_engine::read::automation_launch_standing(tx.conn(), trigger.automation_id)?
+            .expect("the launch it joined");
+        crate::ops::automation_run::top_up(tx, launch.id, by)
+    }
+
+    /// **Open the step `run_id` waits for**, the work outside the store and all ([`open`]) — where a run
+    /// of a role started by a trigger starts its round, the round takes its pending start here
+    /// ([`crate::ops::automation_step::open`]).
+    pub(crate) fn open_next(
+        tx: &WriteTx<'_>,
+        run_id: i64,
+        startable: Option<&[String]>,
+    ) -> crate::ops::automation_step::Opened {
+        let crate::ops::automation_run::Waiting::Step(next) =
+            crate::ops::automation_run::next_def(tx.conn(), run_id).expect("next")
+        else {
+            panic!("the run waits for a step");
+        };
+        open(tx, run_id, next.key(), startable).expect("open")
     }
 
     /// **Have the role an automation was born with start its round at `placement`** (`AMB-D-1123`), and

@@ -1898,9 +1898,10 @@ impl Store {
         )
     }
 
-    /// **Fire one trigger of an automation** — start a run, filing its task first where the trigger is
-    /// aimed at a role started by a task, or decide not to (one operation = one transaction) —
-    /// [`crate::ops::automation_run::fire`]. A launch its checks
+    /// **Fire one trigger of an automation** — file its task where the trigger is aimed at a role
+    /// started by a task, write a pending start of the role where it is aimed at one started by a
+    /// trigger, or decide not to (one operation = one transaction) — [`crate::ops::automation_run::fire`].
+    /// The run is started once there is room ([`Self::automation_launch_top_up`]). A launch its checks
     /// refuse takes the whole transaction with it, so nothing of that time is left but why (below).
     /// `said` is what the trigger's scripts said to file one, run before this write
     /// ([`crate::ops::automation_run::ask_trigger`]); `None` for a trigger with no script. A trigger
@@ -1917,13 +1918,13 @@ impl Store {
     ///
     /// **An error is kept on the trigger** before it is answered ([`Self::automation_trigger_refused`]),
     /// so its screen says why it did not start (`AMB-D-1136`) — whether it came from reading its files
-    /// or from the write that would have started the run.
+    /// or from the write that would have started.
     pub fn automation_trigger_fire(
         &mut self,
         trigger_id: i64,
         by: &crate::ops::automation_run::Launcher<'_>,
         said: Option<&crate::ops::automation_run::ScriptsSaid>,
-    ) -> Result<Option<crate::model::AutomationRun>> {
+    ) -> Result<Option<crate::ops::automation_run::Fired>> {
         let fired = self.fire_trigger(trigger_id, by, said);
         if let Err(why) = &fired {
             // Kept as well as it can be: a store that cannot take this write either has already said
@@ -1951,36 +1952,13 @@ impl Store {
         )
     }
 
-    /// **Keep since when the triggers `waiting` have been held back by the run limit alone, and clear it
-    /// on the ones `no_more`** (one operation = one transaction) — what a look found
-    /// ([`crate::ops::automation_run::TriggersDue`], [`crate::ops::automation_run::trigger_waits`]). A
-    /// trigger taken away since is passed over.
-    pub fn automation_trigger_waits(&mut self, waiting: &[i64], no_more: &[i64]) -> Result<()> {
-        let mut automations = std::collections::BTreeSet::new();
-        for &id in waiting.iter().chain(no_more) {
-            if let Some(trigger) = crate::store_engine::read::automation_trigger(self.engine.conn(), id)? {
-                automations.insert(trigger.automation_id);
-            }
-        }
-        if automations.is_empty() {
-            return Ok(());
-        }
-        let targets: Vec<WriteTarget> = automations
-            .into_iter()
-            .map(|automation_id| WriteTarget::AutomationPart(AutomationPart::Automation, automation_id))
-            .collect();
-        self.write_one(&targets, |tx| {
-            crate::ops::automation_run::trigger_waits(tx, waiting, no_more, crate::time::Timestamp::now())
-        })
-    }
-
     /// [`Self::automation_trigger_fire`], before what it answers is kept.
     fn fire_trigger(
         &mut self,
         trigger_id: i64,
         by: &crate::ops::automation_run::Launcher<'_>,
         said: Option<&crate::ops::automation_run::ScriptsSaid>,
-    ) -> Result<Option<crate::model::AutomationRun>> {
+    ) -> Result<Option<crate::ops::automation_run::Fired>> {
         let Some(trigger) = crate::store_engine::read::automation_trigger(self.engine.conn(), trigger_id)? else {
             return Ok(None);
         };

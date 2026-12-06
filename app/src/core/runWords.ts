@@ -140,8 +140,12 @@ export function runSayOf(run: AutomationRunCardDto | undefined): Say | null {
     builtin: run.builtin !== undefined,
     // A pane no step has arrived in has no step running to wait for a person.
     interactive: false,
-    // Nor anything carrying it out, or a time it has run: those are the step's, which has not arrived.
+    // Nor the agent and model carrying it out, the command, or a time it has run: those are the
+    // step's, which has not arrived.
     by: null,
+    // Who carries the step out is the run's to say, as its version reads (`stepBy`).
+    stepBy: run.stepBy ?? null,
+    cleanRoom: run.cleanRoom === true,
     command: null,
     startedAt: null,
     action: run.actionName === undefined ? null : builtinWord(run.builtin, run.actionName),

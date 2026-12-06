@@ -1218,8 +1218,6 @@ export const zhHant: Translation = {
     "auto.pic.endsHandsTo": "交給{to}",
     "auto.pic.loopBack": "↺ 從 {no} 經「{exit}」回到這裡",
     "auto.pic.actionWord": "動作 ·",
-    "auto.pic.stepScript": "腳本",
-    "auto.pic.stepBuiltin": "由 Amenbo 執行",
     "auto.pic.stepAsk": "詢問人",
     "auto.pic.stepRole": "角色預設",
     "auto.pic.stepAmenbo": "全域預設",

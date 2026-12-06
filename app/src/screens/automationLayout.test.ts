@@ -15,6 +15,7 @@ import {
   marksW,
   openWord,
   pictureOrder,
+  picStepBy,
   stepKind,
   stepKindWord,
   wordLeft,
@@ -2334,8 +2335,8 @@ describe("one role's round, as the build screen draws it", () => {
         roleId: 20,
         inputs: [port("notes", "value")],
         steps: [
-          { stepId: 1, name: "案を考える", interactive: false, script: false, builtin: false, carrier: byRole },
-          { stepId: 2, name: "設計を書く", interactive: false, script: false, builtin: false, carrier: byRole },
+          { stepId: 1, name: "案を考える", interactive: false, script: false, builtin: false, cleanRoom: false, carrier: byRole },
+          { stepId: 2, name: "設計を書く", interactive: false, script: false, builtin: false, cleanRoom: false, carrier: byRole },
         ],
       }),
       step({
@@ -2530,7 +2531,7 @@ describe("one role's round, as the build screen draws it", () => {
             id: 1,
             name: "Write the design notes",
             roleId: 20,
-            steps: [{ stepId: 1, name: "a", interactive: false, script: false, builtin: false, carrier: byRole }],
+            steps: [{ stepId: 1, name: "a", interactive: false, script: false, builtin: false, cleanRoom: false, carrier: byRole }],
             ...over,
           }),
         ],
@@ -2635,6 +2636,7 @@ describe("one role's round, as the build screen draws it", () => {
                 interactive: false,
                 script: false,
                 builtin: false,
+                cleanRoom: false,
                 carrier: byRole,
               })),
             }
@@ -2661,6 +2663,7 @@ describe("one role's round, as the build screen draws it", () => {
       interactive: false,
       script: false,
       builtin: false,
+      cleanRoom: false,
       carrier: byRole,
       ...over,
     });
@@ -2684,6 +2687,18 @@ describe("one role's round, as the build screen draws it", () => {
     expect(widths.every((w) => w <= 170)).toBe(true);
     // The cards and the two arrows between them, with the gaps, fit inside the box on one row.
     expect(widths.reduce((sum, w) => sum + w, 0) + 2 * (14 + 2 * 6)).toBeLessThanOrEqual(three.w - 18);
+
+    // Each card makes room for the badge before its name, and a clean room's lock makes more — here,
+    // a name wider than the kind under it.
+    const cardW = (over: Partial<AutomationPlacementStepDto>) =>
+      at(layOut(automationGraph(withSteps([step(1, "画面で動きを確かめる", over)]), 20)), 3).steps![0].w;
+    const plain = cardW({});
+    expect(plain).toBeGreaterThan(wordW("画面で動きを確かめる") + 18 + 5);
+    expect(cardW({ cleanRoom: true })).toBeGreaterThan(plain);
+    // A row of cards with no kind under the name — scripts only — stands lower.
+    const scripts = at(layOut(automationGraph(withSteps([step(1, "テスト", { script: true })]), 20)), 3);
+    expect(scripts.h).toBeLessThan(one.h);
+    expect(scripts.h % 2).toBe(0);
   });
 
   it("lets a kind too long for its card go on to the next line, and stands taller for it", () => {
@@ -2700,6 +2715,7 @@ describe("one role's round, as the build screen draws it", () => {
                   interactive: false,
                   script: false,
                   builtin: false,
+                  cleanRoom: false,
                   carrier: { ...byRole, chosenAt: { kind: "step" }, agent, agentByStep: true },
                 },
               ],
@@ -2755,7 +2771,7 @@ describe("one role's round, as the build screen draws it", () => {
 });
 
 describe("the kind of a step inside an action", () => {
-  const base: AutomationPlacementStepDto = { stepId: 1, name: "差分を読む", interactive: false, script: false, builtin: false };
+  const base: AutomationPlacementStepDto = { stepId: 1, name: "差分を読む", interactive: false, script: false, builtin: false, cleanRoom: false };
   const carrier = (over: Partial<AutomationCarrierDto>): AutomationCarrierDto => ({
     agent: "claude-code",
     model: "opus",
@@ -2774,6 +2790,17 @@ describe("the kind of a step inside an action", () => {
     expect(stepKind({ ...base, carrier: carrier({}) }).kind).toBe("role");
     expect(stepKind({ ...base, carrier: carrier({ chosenAt: { kind: "amenbo" } }) }).kind).toBe("amenbo");
     expect(stepKind(base).kind).toBe("unset");
+  });
+
+  it("badges a script, a built-in, and every other step as an AI's, with the lock of a clean room on an AI's alone", () => {
+    expect(picStepBy(stepKind({ ...base, script: true }))).toBe("script");
+    expect(picStepBy(stepKind({ ...base, builtin: true }))).toBe("builtin");
+    // A step that asks a person is an AI's step.
+    expect(picStepBy(stepKind({ ...base, interactive: true }))).toBe("ai");
+    expect(picStepBy(stepKind(base))).toBe("ai");
+    expect(stepKind({ ...base, cleanRoom: true })).toEqual({ name: "差分を読む", cleanRoom: true, kind: "unset" });
+    expect(stepKind({ ...base, interactive: true, cleanRoom: true }).cleanRoom).toBe(true);
+    expect(stepKind(base).cleanRoom).toBeUndefined();
   });
 
   it("says what a step chose for itself, and only what it set apart", () => {
@@ -2796,7 +2823,9 @@ describe("the kind of a step inside an action", () => {
     );
     expect(both).toContain(tf("auto.pic.stepOwnAgent", { name: "claude-code" }));
     expect(both).toContain(tf("auto.pic.stepOwnModel", { name: "opus" }));
-    expect(stepKindWord(stepKind({ ...base, script: true }))).toBe(t("auto.pic.stepScript"));
+    // A script's and a built-in's badge says all there is: no second line.
+    expect(stepKindWord(stepKind({ ...base, script: true }))).toBeNull();
+    expect(stepKindWord(stepKind({ ...base, builtin: true }))).toBeNull();
     expect(stepKindWord(stepKind(base))).toBe(t("auto.pic.stepUnset"));
   });
 });

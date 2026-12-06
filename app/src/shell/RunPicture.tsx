@@ -140,6 +140,7 @@ import { formatNumber } from "../core/i18n/format";
 import { switchesTo } from "../core/runVersion";
 import { Icon } from "../components/Icon";
 import { Menu, MenuItem } from "../components/Menu";
+import { StepBadge, type StepBy } from "../components/StepBadge";
 import { Stepper } from "../components/Stepper";
 import { RoleIcon } from "../screens/AutomationRoles";
 import { clockOf, type Say } from "../talk/nameplate";
@@ -170,6 +171,11 @@ export type Seat = {
   readonly task: string | null;
   /** The step it is on; null before the first has opened. */
   readonly step: string | null;
+  /** Who carries that step out, as its badge says it (`../components/StepBadge`); null where nothing
+   *  says so yet. */
+  readonly by: StepBy | null;
+  /** That step's agent is run in a clean room (`AMB-D-1227`). */
+  readonly cleanRoom: boolean;
   readonly state: SeatState;
   /** When its round began, in milliseconds since the epoch; null where nothing is written. */
   readonly since: number | null;
@@ -306,6 +312,8 @@ export function desksOf(launch: AutomationLaunchStateDto, front: Say | null): { 
         run: seat.run,
         task: seat.task === undefined ? null : `${seat.task.ref} ${seat.task.title}`,
         step: seat.stepName ?? null,
+        by: seat.stepBy ?? null,
+        cleanRoom: seat.cleanRoom === true,
         state: seatStateOf(seat, front),
         since: seatSince(seat),
         pausing: seat.status === "running" && seat.pauseRequested,
@@ -356,6 +364,8 @@ export function runDesks(run: Say, roles: readonly TaskRoleDto[]): { desks: Desk
     run: run.run,
     task: run.task === null ? null : `${run.task.ref} ${run.task.title}`,
     step: run.step === "" ? null : run.step,
+    by: run.stepBy,
+    cleanRoom: run.cleanRoom,
     state: status === "failed" ? "failed" : status === "paused" ? "paused" : run.interactive ? "asks" : "running",
     since: run.round?.startedAt ?? null,
     to: [],
@@ -736,7 +746,8 @@ function SeatRow({ role, n, seat, held, front, now, silence, onOpen }: {
         {/* The run's number is the same in every language, written the way a reader would type it into
             the tabs' search. */}
         <span className="runseat__run">#{seat.run}</span>
-        {seat.step !== null && `\u3000${seat.step}`}
+        {seat.step !== null && <span className="runseat__stepname">{`\u3000${seat.step}`}</span>}
+        {seat.step !== null && seat.by !== null && <StepBadge by={seat.by} cleanRoom={seat.cleanRoom} />}
       </span>
       {seat.to.map((to) => (
         <span key={to} className="runseat__hand">{tf("auto.run.roles.handsTo", { role: to })}</span>
@@ -1210,6 +1221,8 @@ function sameFront(a: Say | null, b: Say | null): boolean {
     a.automation === b.automation &&
     a.automationId === b.automationId &&
     a.step === b.step &&
+    a.stepBy === b.stepBy &&
+    a.cleanRoom === b.cleanRoom &&
     a.interactive === b.interactive &&
     a.expectedMinutes === b.expectedMinutes &&
     a.task?.ref === b.task?.ref &&
@@ -1275,7 +1288,10 @@ export function RunTermBar({ run, project, launch, byStep, onBack }: {
           <span className="runterm__task">{head}</span>
           {run.step !== "" && (
             <span className="runterm__step">
-              {run.state?.status === "failed" ? tf("auto.run.stepFailed", { step: run.step }) : run.step}
+              <span className="runterm__stepname">
+                {run.state?.status === "failed" ? tf("auto.run.stepFailed", { step: run.step }) : run.step}
+              </span>
+              {run.stepBy !== null && <StepBadge by={run.stepBy} cleanRoom={run.cleanRoom} />}
             </span>
           )}
         </span>

@@ -77,6 +77,8 @@ describe("the row above a run's pane", () => {
     builtin: false,
     interactive: false,
     by: null,
+    stepBy: null,
+    cleanRoom: false,
     command: null,
     startedAt: null,
     action: null,

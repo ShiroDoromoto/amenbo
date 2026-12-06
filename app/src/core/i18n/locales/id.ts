@@ -1217,8 +1217,6 @@ export const id: Translation = {
     "auto.pic.endsHandsTo": "teruskan ke {to}",
     "auto.pic.loopBack": "↺ kembali ke sini dari {no} lewat “{exit}”",
     "auto.pic.actionWord": "Aksi ·",
-    "auto.pic.stepScript": "Skrip",
-    "auto.pic.stepBuiltin": "Dikerjakan Amenbo",
     "auto.pic.stepAsk": "Bertanya ke orang",
     "auto.pic.stepRole": "Bawaan peran",
     "auto.pic.stepAmenbo": "Bawaan Amenbo",

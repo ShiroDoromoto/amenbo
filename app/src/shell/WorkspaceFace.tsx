@@ -496,6 +496,12 @@ export function WorkspaceFace({
       by: step !== undefined
         ? { kind: "agent", agent: step.agent, model: step.model ?? null }
         : builtin?.program !== undefined ? { kind: "script" } : null,
+      // What the step's badge says. A clean-room step comes by the built-ins' road with its agent's
+      // line for a program, and is still an agent's step: it is asked first.
+      stepBy: step !== undefined || builtin?.cleanRoom === true
+        ? "ai"
+        : builtin?.program !== undefined ? "script" : "builtin",
+      cleanRoom: builtin?.cleanRoom === true,
       command: builtin?.program === undefined
         ? null
         : [builtin.program, ...(builtin.args ?? [])].join(" "),

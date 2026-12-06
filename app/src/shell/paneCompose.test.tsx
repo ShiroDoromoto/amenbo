@@ -673,7 +673,7 @@ describe("a press that moves the pane being worked in", () => {
 describe("a run's pane turned to its roles", () => {
   const RUNNING: Say = {
     automation: "Nightly", run: 15, step: "check", automationId: 3, placement: 2, box: 2, builtin: false,
-    interactive: false, by: null, command: null, startedAt: null, action: null, task: null,
+    interactive: false, by: null, stepBy: null, cleanRoom: false, command: null, startedAt: null, action: null, task: null,
     state: { status: "running", word: "Running", pauseRequested: false, pauseBeforeNextTask: false, pausableBeforeNextTask: false, why: null, exit: null, errorExit: false, acknowledged: false },
   };
 

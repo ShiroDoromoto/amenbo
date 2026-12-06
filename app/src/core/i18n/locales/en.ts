@@ -1458,8 +1458,6 @@ const ui = {
   "auto.pic.endsHandsTo": "hand on to {to}",
   "auto.pic.loopBack": "↺ back here from {no} by “{exit}”",
   "auto.pic.actionWord": "Action ·",
-  "auto.pic.stepScript": "Script",
-  "auto.pic.stepBuiltin": "Done by Amenbo",
   "auto.pic.stepAsk": "Asks a person",
   "auto.pic.stepRole": "Role default",
   "auto.pic.stepAmenbo": "Amenbo default",

@@ -1228,8 +1228,6 @@ export const fr: Translation = {
     "auto.pic.endsHandsTo": "transmettre à {to}",
     "auto.pic.loopBack": "↺ revient ici depuis {no} par « {exit} »",
     "auto.pic.actionWord": "Action ·",
-    "auto.pic.stepScript": "Script",
-    "auto.pic.stepBuiltin": "Fait par Amenbo",
     "auto.pic.stepAsk": "Demande à une personne",
     "auto.pic.stepRole": "Par défaut du rôle",
     "auto.pic.stepAmenbo": "Par défaut d’Amenbo",

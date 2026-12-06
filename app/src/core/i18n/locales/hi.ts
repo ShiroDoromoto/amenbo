@@ -1216,8 +1216,6 @@ export const hi: Translation = {
     "auto.pic.endsHandsTo": "{to} को आगे दें",
     "auto.pic.loopBack": "↺ {no} से “{exit}” के ज़रिए यहाँ वापस",
     "auto.pic.actionWord": "एक्शन ·",
-    "auto.pic.stepScript": "स्क्रिप्ट",
-    "auto.pic.stepBuiltin": "Amenbo करता है",
     "auto.pic.stepAsk": "किसी व्यक्ति से पूछता है",
     "auto.pic.stepRole": "भूमिका का डिफ़ॉल्ट",
     "auto.pic.stepAmenbo": "Amenbo का डिफ़ॉल्ट",

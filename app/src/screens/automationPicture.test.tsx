@@ -374,7 +374,7 @@ describe("the picture of the steps", () => {
     const one = detail({
       placements: [
         step({ id: 1, name: "hollow" }),
-        step({ id: 2, name: "full", steps: [{ stepId: 5, name: "do", interactive: false, script: false, builtin: false }] }),
+        step({ id: 2, name: "full", steps: [{ stepId: 5, name: "do", interactive: false, script: false, builtin: false, cleanRoom: false }] }),
         step({ id: 3, name: "take_task", builtin: "take_task" }),
       ],
     });
@@ -648,6 +648,7 @@ describe("one role's round, as the build screen draws it", () => {
               interactive: false,
               script: false,
               builtin: false,
+              cleanRoom: false,
               carrier: { agent: "claude-code", model: "opus", chosenAt: { kind: "role", roleId: 20 }, agentByStep: false, modelByStep: false },
             },
             {
@@ -656,9 +657,10 @@ describe("one role's round, as the build screen draws it", () => {
               interactive: false,
               script: false,
               builtin: false,
+              cleanRoom: false,
               carrier: { agent: "claude-code", model: "haiku", chosenAt: { kind: "step" }, agentByStep: false, modelByStep: true },
             },
-            { stepId: 3, name: "整える", interactive: false, script: true, builtin: false },
+            { stepId: 3, name: "整える", interactive: false, script: true, builtin: false, cleanRoom: false },
           ],
         }),
         step({
@@ -823,12 +825,17 @@ describe("one role's round, as the build screen draws it", () => {
     await render({ graph: automationGraph(rounds(), 20) });
     const write = nodes()[0]!;
     expect(write.querySelector(".autopic__actionword")!.textContent).toBe(t("auto.pic.actionWord"));
-    // One card a step, its name over its kind, an arrow between two.
+    // One card a step, the badge of who carries it out before its name, an AI's step's kind under
+    // them, an arrow between two. A script's badge says all there is, and its card has no kind.
     const cards = [...write.querySelectorAll(".autopic__step")];
-    expect(cards.map((one) => [one.querySelector(".autopic__stepname")!.textContent, one.querySelector(".autopic__stepkind")!.textContent])).toEqual([
-      ["案を考える", t("auto.pic.stepRole")],
-      ["設計を書く", tf("auto.pic.stepOwn", { what: tf("auto.pic.stepOwnModel", { name: "haiku" }) })],
-      ["整える", t("auto.pic.stepScript")],
+    expect(cards.map((one) => [
+      one.querySelector(".autopic__stepname > .stepbadge")!.className,
+      one.querySelector(".autopic__stepword")!.textContent,
+      one.querySelector(".autopic__stepkind")?.textContent ?? null,
+    ])).toEqual([
+      ["stepbadge stepbadge--ai", "案を考える", t("auto.pic.stepRole")],
+      ["stepbadge stepbadge--ai", "設計を書く", tf("auto.pic.stepOwn", { what: tf("auto.pic.stepOwnModel", { name: "haiku" }) })],
+      ["stepbadge stepbadge--script", "整える", null],
     ]);
     expect(cards.map((one) => one.className)).toEqual([
       "autopic__step autopic__step--role",

@@ -1222,8 +1222,6 @@ export const ja: Translation = {
     "auto.pic.endsHandsTo": "{to}へ渡す",
     "auto.pic.loopBack": "↺ {no} の「{exit}」でここへ戻る",
     "auto.pic.actionWord": "アクション ・",
-    "auto.pic.stepScript": "スクリプト",
-    "auto.pic.stepBuiltin": "Amenbo が行う",
     "auto.pic.stepAsk": "人に聞く",
     "auto.pic.stepRole": "役割の既定",
     "auto.pic.stepAmenbo": "全体の既定",

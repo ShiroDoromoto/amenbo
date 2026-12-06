@@ -60,6 +60,7 @@
 // the panel says it whole. So is a script's command, which is the first thing the step's line gives up.
 
 import { t, tf } from "../core/i18n";
+import type { StepBy } from "../components/StepBadge";
 
 /** Which of the lamp's two faces it is showing. */
 export type Face =
@@ -132,6 +133,15 @@ export type Say = {
    *  the run's own values for the step, never what the agent says of itself (`AMB-D-858`). Null on a
    *  built-in, which its own chip says, and on a pane no step has arrived in. */
   readonly by: By | null;
+  /** **Who carries the step out, as its badge says it** (`../components/StepBadge`): an agent, a
+   *  program or Amenbo itself, read off the run's own values for the step (`AMB-D-858`). Apart from
+   *  `by` and `builtin`, because a clean-room step is an agent's step that comes by the built-ins'
+   *  road, and the row over the pane still says it the way it did. Null on a pane nothing has said
+   *  the step of. */
+  readonly stepBy: StepBy | null;
+  /** **The step's agent is run in a clean room** (`AMB-D-1227`), which its badge marks with a lock.
+   *  False on every other step, and on a pane no step has arrived in where the run does not say so. */
+  readonly cleanRoom: boolean;
   /** **The whole command a script step runs**: its program and its arguments, joined by spaces as
    *  they were written, with no shell quoting added — they are handed to the program as they are, not
    *  through a shell (`AMB-D-1016`). The row cuts it where the pane is too narrow, and the panel says

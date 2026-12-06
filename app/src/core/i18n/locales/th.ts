@@ -1217,8 +1217,6 @@ export const th: Translation = {
     "auto.pic.endsHandsTo": "ส่งต่อให้ {to}",
     "auto.pic.loopBack": "↺ กลับมาที่นี่จาก {no} ผ่าน “{exit}”",
     "auto.pic.actionWord": "แอ็กชัน ·",
-    "auto.pic.stepScript": "สคริปต์",
-    "auto.pic.stepBuiltin": "Amenbo ทำเอง",
     "auto.pic.stepAsk": "ถามคน",
     "auto.pic.stepRole": "ค่าเริ่มต้นของบทบาท",
     "auto.pic.stepAmenbo": "ค่าเริ่มต้นของ Amenbo",

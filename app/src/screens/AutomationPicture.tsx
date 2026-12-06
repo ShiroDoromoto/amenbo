@@ -88,6 +88,7 @@ import {
   layOut,
   openWord,
   pictureOrder,
+  picStepBy,
   stepKindWord,
   ACTION_BOUNDARY,
   ERROR_EXIT,
@@ -106,6 +107,7 @@ import { cardIo } from "./automationWires";
 import { RoleIcon } from "./AutomationRoles";
 import { whenLine } from "./AutomationTrigger";
 import { Icon } from "../components/Icon";
+import { StepBadge } from "../components/StepBadge";
 
 /** Under a step's name on an action's picture: what it takes in, then what it hands on — a line each,
  *  cut short where it runs out, and read in full on hover. Nothing at all where it has neither. */
@@ -846,7 +848,8 @@ export function AutomationPicture({
             </span>
             {graph?.boundary !== undefined && <CardIo words={ioWords(node.boxId)} />}
             {/* The steps inside the action, on a role's picture, in place of its library: one card
-                each, its name over its kind, with an arrow between two (`stepKind`). Else which
+                each, the badge of who carries it out before its name, and under them how an AI's
+                step's agent is chosen, with an arrow between two (`stepKind`). Else which
                 library the action standing here comes from, on an automation's picture — a
                 built-in's is Amenbo's own, though it is kept on the device's shelf. */}
             {node.steps !== undefined && node.steps.length > 0 ? (
@@ -863,10 +866,13 @@ export function AutomationPicture({
                       <span
                         className={`autopic__step autopic__step--${step.kind}`}
                         style={{ width: `${step.w}px` }}
-                        title={`${step.name}\n${kind}`}
+                        title={kind === null ? step.name : `${step.name}\n${kind}`}
                       >
-                        <span className="autopic__stepname">{step.name}</span>
-                        <span className="autopic__stepkind">{kind}</span>
+                        <span className="autopic__stepname">
+                          <StepBadge by={picStepBy(step)} cleanRoom={step.cleanRoom === true} />
+                          <span className="autopic__stepword">{step.name}</span>
+                        </span>
+                        {kind !== null && <span className="autopic__stepkind">{kind}</span>}
                       </span>
                     </Fragment>
                   );

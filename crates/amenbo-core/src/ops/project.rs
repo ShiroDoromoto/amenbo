@@ -455,6 +455,70 @@ mod tests {
         });
     }
 
+    /// A file a trigger handed on to a pending start hangs off the pending start, and goes with the
+    /// automation the project delete takes (`AMB-D-1264`).
+    #[test]
+    fn delete_sweeps_what_was_handed_to_a_pending_start() {
+        use crate::ops::automation::{self as automation, NewPendingStart, NewRole, NewTrigger, NewTriggerTask};
+        with_tx(|tx| {
+            let p = mk_project(tx, "消えるPJ");
+            let a = automation::add(tx, p, automation::NewAutomation { name: "見回り".into(), ..Default::default() })
+                .unwrap();
+            let role = automation::role_add(
+                tx,
+                a.id,
+                NewRole {
+                    name: "見回り係".into(),
+                    starts_by: Some(crate::model::RoleStart::Trigger),
+                    ..NewRole::default()
+                },
+            )
+            .unwrap();
+            let trigger = automation::trigger_add(
+                tx,
+                a.id,
+                NewTrigger {
+                    name: "毎時".into(),
+                    role_id: Some(role.id),
+                    when: crate::model::TriggerWhen::Every { minutes: 60 },
+                    condition: None,
+                    script: None,
+                    task: NewTriggerTask::Fixed {
+                        title: "見回る".into(),
+                        notes: String::new(),
+                        data: String::new(),
+                        files: Vec::new(),
+                        key: String::new(),
+                    },
+                    values: Vec::new(),
+                    priority: None,
+                },
+            )
+            .unwrap();
+            let hash = "f".repeat(64);
+            let files = [crate::ops::automation_run::TriggerFileRead {
+                path: None,
+                filename: "brief.md".into(),
+                mime: Some("text/markdown".into()),
+                blob: crate::blob::BlobRef { hash: hash.clone(), size_bytes: 12 },
+            }];
+            let new = NewPendingStart { role_id: role.id, trigger_id: trigger.id, files: &files, ..NewPendingStart::default() };
+            let pending = automation::pending_start_add(tx, &new, crate::model::ActorKind::Ai).unwrap();
+
+            let orphaned = delete(tx, p, crate::model::ActorKind::Ai).unwrap();
+
+            assert!(read::automation_pending_start(tx.conn(), pending.id).unwrap().is_none());
+            let left = read::attachments_for_target(
+                tx.conn(),
+                crate::model::AttachmentTarget::AutomationPendingStart,
+                pending.id,
+            )
+            .unwrap();
+            assert!(left.is_empty());
+            assert!(orphaned.contains(&hash), "the blob it pointed at comes back as a candidate");
+        });
+    }
+
     /// A slug is derived from the name at creation time and is unique on the device (a collision escapes
     /// through a numeric suffix).
     #[test]

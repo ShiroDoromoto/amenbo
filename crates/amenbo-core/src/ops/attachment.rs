@@ -241,6 +241,7 @@ mod tests {
             AttachmentTarget::DecisionComment,
             AttachmentTarget::AutomationRunStep,
             AttachmentTarget::AutomationRun,
+            AttachmentTarget::AutomationPendingStart,
         ] {
             assert_eq!(AttachmentTarget::parse(t.as_str()), Some(t));
         }

@@ -7843,6 +7843,43 @@ pub fn automation_launch_ids_in_project(conn: &Connection, project_id: i64) -> R
     select_ids(conn, L.id, Some(&Pred::eq(L.project_id, project_id)))
 }
 
+/// The `automation_pending_start` record with this id.
+pub fn automation_pending_start(
+    conn: &Connection,
+    id: i64,
+) -> Result<Option<crate::model::AutomationPendingStart>> {
+    super::hydrate::row_by_id(conn, "automation_pending_start", id, super::hydrate::automation_pending_start_row)
+}
+
+/// **The pending starts of one role** ([`crate::model::AutomationPendingStart`]), the one waiting longest
+/// first — `created_at`, then `id` (`AMB-D-1260`).
+pub fn automation_pending_starts_of_role(
+    conn: &Connection,
+    role_id: i64,
+) -> Result<Vec<crate::model::AutomationPendingStart>> {
+    const P: col::automation_pending_start::Cols = col::automation_pending_start::ALL;
+    automation_rows(
+        conn,
+        P.table,
+        &Pred::eq(P.role_id, role_id),
+        &[Sort::by(P.created_at), Sort::by(P.id)],
+        super::hydrate::automation_pending_start_row,
+    )
+}
+
+/// The pending starts of one automation, whatever their role, for the automation delete's walk.
+pub fn automation_pending_start_ids(conn: &Connection, automation_id: i64) -> Result<Vec<i64>> {
+    const P: col::automation_pending_start::Cols = col::automation_pending_start::ALL;
+    select_ids(conn, P.id, Some(&Pred::eq(P.automation_id, automation_id)))
+}
+
+/// The pending starts of one role, for the role delete's walk and for a role that comes to start by a
+/// task.
+pub fn automation_pending_start_ids_of_role(conn: &Connection, role_id: i64) -> Result<Vec<i64>> {
+    const P: col::automation_pending_start::Cols = col::automation_pending_start::ALL;
+    select_ids(conn, P.id, Some(&Pred::eq(P.role_id, role_id)))
+}
+
 /// **How many are in each role for one launch** ([`crate::model::AutomationLaunchRole`]), one row a
 /// role, in the order they were written.
 pub fn automation_launch_roles(

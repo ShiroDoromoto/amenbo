@@ -1321,6 +1321,9 @@ pub enum AttachmentTarget {
     /// Attached to a run as a whole (`automation_run`) — a file the trigger that started it handed on
     /// ([`TriggerTask`]), read from its path when the run started.
     AutomationRun,
+    /// Attached to a pending start of a role started by a trigger (`automation_pending_start`) — a file
+    /// the trigger handed on, kept until a round takes it ([`AutomationPendingStart`], `AMB-D-1264`).
+    AutomationPendingStart,
 }
 
 impl AttachmentTarget {
@@ -1332,6 +1335,7 @@ impl AttachmentTarget {
             AttachmentTarget::DecisionComment => "decision_comment",
             AttachmentTarget::AutomationRunStep => "automation_run_step",
             AttachmentTarget::AutomationRun => "automation_run",
+            AttachmentTarget::AutomationPendingStart => "automation_pending_start",
         }
     }
 
@@ -1343,6 +1347,7 @@ impl AttachmentTarget {
             "decision_comment" => Some(AttachmentTarget::DecisionComment),
             "automation_run_step" => Some(AttachmentTarget::AutomationRunStep),
             "automation_run" => Some(AttachmentTarget::AutomationRun),
+            "automation_pending_start" => Some(AttachmentTarget::AutomationPendingStart),
             _ => None,
         }
     }
@@ -1352,16 +1357,18 @@ impl AttachmentTarget {
     /// the one place the column's values line up with [`crate::idref::RefKind`]; everything that has to
     /// name a target quotes it through here rather than spelling the cases again.
     ///
-    /// `None` for a run and a step execution: a step execution is named by the run it sits in, and a
-    /// run by its number, not by a ref a person types back, so there is no ref space to render either in
-    /// ([`Self::target_ref`] says what is quoted instead).
+    /// `None` for a run, a step execution and a pending start: a step execution is named by the run it
+    /// sits in, and a run and a pending start by their numbers, not by a ref a person types back, so there
+    /// is no ref space to render any of them in ([`Self::target_ref`] says what is quoted instead).
     pub const fn ref_kind(self) -> Option<crate::idref::RefKind> {
         match self {
             AttachmentTarget::Task => Some(crate::idref::RefKind::Task),
             AttachmentTarget::Decision => Some(crate::idref::RefKind::Decision),
             AttachmentTarget::TaskComment => Some(crate::idref::RefKind::TaskComment),
             AttachmentTarget::DecisionComment => Some(crate::idref::RefKind::DecisionComment),
-            AttachmentTarget::AutomationRunStep | AttachmentTarget::AutomationRun => None,
+            AttachmentTarget::AutomationRunStep
+            | AttachmentTarget::AutomationRun
+            | AttachmentTarget::AutomationPendingStart => None,
         }
     }
 
@@ -2972,6 +2979,44 @@ pub struct AutomationLaunchRole {
     /// it was: taken up again, the role fills its seats back up to it.
     #[serde(default)]
     pub held: bool,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+/// **One pending start of a role started by a trigger** (`AMB-D-1259`) — written each time a trigger aimed
+/// at the role says to start, whether or not a seat is free or the run limit is reached, and taken by a
+/// round of a run in one of the role's seats. Waiting is counted from [`Self::created_at`]
+/// (`AMB-D-1260`).
+///
+/// It keeps what the trigger handed on until a round takes it (`AMB-D-1264`): the title, notes, data and
+/// key here, and the files attached to it ([`AttachmentTarget::AutomationPendingStart`]). It goes with
+/// its role and its automation, and when the role comes to start by a task
+/// ([`crate::ops::automation::pending_start_delete`]).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct AutomationPendingStart {
+    pub id: i64,
+    pub automation_id: i64,
+    /// The role it is a start of, one started by a trigger ([`RoleStart::Trigger`]).
+    pub role_id: i64,
+    /// The role's name as it was when the pending start was written ('' for blank).
+    pub role_name: String,
+    /// The trigger that wrote it. `None` where the trigger has since been taken out.
+    #[serde(default)]
+    pub trigger_id: Option<i64>,
+    /// The trigger's name as it was when the pending start was written ('' for blank).
+    pub trigger_name: String,
+    /// The key the trigger handed on (`AMB-D-1261`), `None` for none.
+    #[serde(default)]
+    pub key: Option<String>,
+    /// The title the trigger handed on, `None` for none.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// The notes the trigger handed on, `None` for none.
+    #[serde(default)]
+    pub notes: Option<String>,
+    /// The data the trigger handed on, as JSON text of at most [`MAX_TRIGGER_DATA_BYTES`], `None` for none.
+    #[serde(default)]
+    pub data: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

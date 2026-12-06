@@ -1812,7 +1812,82 @@ pub const STEPS: &[Step] = &[
         // keys in each saved version are rewritten by the same rule. No `updated_at` is moved.
         apply: Apply::Custom(rewrite_the_order_keys),
     },
+    Step {
+        to: 168,
+        name: "add automation_pending_start, a role started by a trigger's pending starts, and let a file hang off one",
+        // `AMB-D-1259`, `AMB-D-1264`. Nothing is seeded: no trigger has written a pending start yet. No
+        // task is touched.
+        apply: Apply::Custom(keep_a_roles_pending_starts),
+    },
 ];
+
+/// v168: **the `automation_pending_start` table** — one row for each time a trigger aimed at a role
+/// started by a trigger says to start, kept whether or not a seat is free (`AMB-D-1259`) — and the files
+/// the trigger handed on hanging off the row, a seventh kind `attachment.target_type` admits
+/// (`AMB-D-1264`).
+///
+/// **Nothing is seeded.** No trigger before this one wrote a pending start, so the table is empty and no
+/// attachment hangs off one.
+///
+/// **Two writes, one step, because they are one meaning**: a row whose files have nowhere to hang is
+/// half of what the trigger hands on. The table is `CREATE TABLE IF NOT EXISTS` over frozen text, for
+/// v50's reason, and the `CHECK` is rewritten in place by v50's procedure, copied rather than called.
+fn keep_a_roles_pending_starts(ctx: &Ctx<'_>) -> Result<()> {
+    const TS: &str = "'[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z'";
+    /// The `target_type` set as every store from v77 to v167 declares it — frozen text.
+    const NARROW: &str = "CHECK(target_type IN ('', 'task', 'decision', 'task_comment', \
+         'decision_comment', 'automation_run_step', 'automation_run'))";
+    /// The same set with the pending start a handed file hangs off.
+    const WIDE: &str = "CHECK(target_type IN ('', 'task', 'decision', 'task_comment', \
+         'decision_comment', 'automation_run_step', 'automation_run', 'automation_pending_start'))";
+
+    let tx = ctx.tx;
+    tx.execute_batch(&format!(
+        "CREATE TABLE IF NOT EXISTS automation_pending_start (
+    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+    automation_id BIGINT NOT NULL DEFAULT 0 REFERENCES automation(id) ON DELETE RESTRICT ON UPDATE CASCADE DEFERRABLE INITIALLY DEFERRED,
+    role_id BIGINT NOT NULL DEFAULT 0 REFERENCES automation_role(id) ON DELETE RESTRICT ON UPDATE CASCADE DEFERRABLE INITIALLY DEFERRED,
+    role_name TEXT NOT NULL DEFAULT '',
+    trigger_id BIGINT REFERENCES automation_trigger(id) ON DELETE SET NULL ON UPDATE CASCADE DEFERRABLE INITIALLY DEFERRED,
+    trigger_name TEXT NOT NULL DEFAULT '',
+    key TEXT,
+    title TEXT,
+    notes TEXT,
+    data TEXT,
+    created_at TEXT NOT NULL DEFAULT '' CHECK(created_at = '' OR created_at GLOB {TS}),
+    updated_at TEXT NOT NULL DEFAULT '' CHECK(updated_at = '' OR updated_at GLOB {TS})
+);"
+    ))?;
+
+    let declared: String = tx.query_row(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'attachment'",
+        [],
+        |r| r.get(0),
+    )?;
+    if declared.contains(WIDE) {
+        return Ok(());
+    }
+    if !declared.contains(NARROW) {
+        return Err(super::StoreEngineError::UnrecognisedDdl { table: "attachment", expected: NARROW });
+    }
+    let widened = declared.replace(NARROW, WIDE);
+
+    let before = column_names(tx, "attachment")?;
+    tx.execute_batch("PRAGMA writable_schema = ON;")?;
+    let wrote = tx.execute(
+        "UPDATE sqlite_master SET sql = ?1 WHERE type = 'table' AND name = 'attachment'",
+        [&widened],
+    );
+    // `RESET` both shuts the door and drops the connection's parsed schema, so the next statement sees
+    // the widened `CHECK` instead of the one this connection read at open.
+    tx.execute_batch("PRAGMA writable_schema = RESET;")?;
+    wrote?;
+    let after = column_names(tx, "attachment")?;
+    if before != after {
+        return Err(super::StoreEngineError::UnrecognisedDdl { table: "attachment", expected: NARROW });
+    }
+    Ok(())
+}
 
 /// The name the built-in that splits by an axis was written under before v161.
 const V161_SPLIT_BY_DIM_BEFORE: &str = "分類で分ける";
@@ -19235,6 +19310,42 @@ mod tests {
             })
             .unwrap();
         assert_eq!(untouched, (String::new(), String::new()), "a column with no rows is left as it was");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// v168 in full, on the store shape v167 left behind: a role started by a trigger with nowhere to keep
+    /// a pending start. The table comes out empty, a pending start can be written in it, and a file can
+    /// then hang off one — the `CHECK` admits the new kind.
+    #[test]
+    fn a_pending_start_can_be_kept_and_a_file_can_hang_off_one_at_v168() {
+        let dir = scratch("pending-start");
+        let engine = store_at(&dir, 167);
+        engine
+            .conn()
+            .execute_batch(
+                "INSERT INTO project (id, name) VALUES (1, 'A');
+                 INSERT INTO automation (id, project_id, name) VALUES (1, 1, 'A');
+                 INSERT INTO automation_role (id, automation_id, name, starts_by) VALUES (1, 1, '係', 'trigger');
+                 INSERT INTO automation_trigger (id, automation_id, enabled, name, role_id, when_kind, task_kind, next_at, order_key)
+                     VALUES (1, 1, 1, '毎時', 1, 'every', 'fixed', '2026-01-01T00:00:00Z', 'na');",
+            )
+            .unwrap();
+
+        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+
+        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        let held: i64 =
+            engine.conn().query_row("SELECT COUNT(*) FROM automation_pending_start", [], |r| r.get(0)).unwrap();
+        assert_eq!(held, 0, "nothing is seeded");
+        engine
+            .conn()
+            .execute_batch(
+                "INSERT INTO automation_pending_start (id, automation_id, role_id, role_name, trigger_id, trigger_name, key, data)
+                     VALUES (1, 1, 1, '係', 1, '毎時', 'k', '{}');
+                 INSERT INTO attachment (id, target_type, target_id, kind, url, order_key)
+                     VALUES (1, 'automation_pending_start', 1, 'url', 'https://example.com', 'na');",
+            )
+            .expect("the table is there, and the widened CHECK admits a file on a pending start");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -47,7 +47,8 @@ use crate::model::{
     AutomationCfgKind,
     AutomationCfgOwner, AutomationEdge, AutomationEnds, AutomationExit,
     AutomationOwner, AutomationPictureOwner, AutomationPlacement, AutomationPlacementStep,
-    AutomationPort, AutomationPortDirection, AutomationPortFill, AutomationPortKind, AutomationPortOwner, AutomationRewrite, AutomationRole,
+    AutomationPendingStart, AutomationPort, AutomationPortDirection, AutomationPortFill, AutomationPortKind, AutomationPortOwner,
+    AutomationRewrite, AutomationRole,
     AutomationStep, AutomationStepFile, AutomationStepMcp, AutomationVersion, AutomationWire, StepScript, ACTION_BOUNDARY,
     DEFAULT_MAX_TIMES, DEFAULT_ROLE_HEADCOUNT, DEFAULT_SCRIPT_TIMEOUT_MINUTES, DONE_EXIT,
     ERROR_EXIT, FailuresTo, MAX_EXPECTED_MINUTES, MAX_ROLE_HEADCOUNT, MAX_RUN_LIMIT, MAX_SCRIPT_TIMEOUT_MINUTES,
@@ -2481,11 +2482,11 @@ pub fn version_add(tx: &WriteTx<'_>, automation_id: i64) -> Result<AutomationVer
     Ok(saved)
 }
 
-/// Delete an automation and everything built onto it — wires, edges, the roles defined in it, the
-/// placements with the answers written on them, and the versions saved of it. The library actions
-/// those placements stood on are left where they are: the library outlives any one picture. Returns
-/// the blob hashes of the attachments that went with its runs, for the caller to reclaim once the
-/// transaction commits.
+/// Delete an automation and everything built onto it — wires, edges, the roles defined in it with their
+/// pending starts, the placements with the answers written on them, and the versions saved of it. The
+/// library actions those placements stood on are left where they are: the library outlives any one
+/// picture. Returns the blob hashes of the attachments that went with its runs and its pending starts,
+/// for the caller to reclaim once the transaction commits.
 ///
 /// **One that is not archived is refused while a run stands behind it**, naming how many
 /// (`invalid_automation_has_runs`). The run is filed under the automation it was launched from, and
@@ -2536,6 +2537,10 @@ pub fn delete(tx: &WriteTx<'_>, id: i64) -> Result<Vec<String>> {
     for edge in read::automation_edge_ids(tx.conn(), AutomationPictureOwner::Automation, id)? {
         tx.delete_record("automation_edge", edge)?;
     }
+    // A pending start points at its role, so it goes before the roles do, with the files on it.
+    for pending in read::automation_pending_start_ids(tx.conn(), id)? {
+        orphaned.extend(pending_start_delete(tx, pending)?);
+    }
     // The triggers point at the automation and at its roles, so they go before either.
     for trigger in &automation.triggers {
         delete_trigger(tx, trigger)?;
@@ -2563,6 +2568,105 @@ pub fn delete(tx: &WriteTx<'_>, id: i64) -> Result<Vec<String>> {
     }
     tx.delete_record("automation", id)?;
     Ok(orphaned)
+}
+
+/// What a trigger aimed at a role started by a trigger hands on, kept as one pending start of the role
+/// ([`pending_start_add`], `AMB-D-1264`).
+#[derive(Clone, Debug, Default)]
+pub struct NewPendingStart<'a> {
+    /// The role it is a start of — one started by a trigger.
+    pub role_id: i64,
+    /// The trigger that says to start, one of the same automation's own.
+    pub trigger_id: i64,
+    /// The key it hands on (`AMB-D-1261`), blank for none.
+    pub key: &'a str,
+    /// The title and notes it hands on, blank for none.
+    pub title: &'a str,
+    pub notes: &'a str,
+    /// The data it hands on as JSON text of at most [`MAX_TRIGGER_DATA_BYTES`], blank for none.
+    pub data: &'a str,
+    /// The files it hands on, their bytes already in the blob store, in the order it names them.
+    pub files: &'a [automation_run::TriggerFileRead],
+}
+
+/// **Keep one pending start of a role started by a trigger** (`AMB-D-1259`) — what the trigger hands on
+/// in the row (blank kept as none), the role's and the trigger's names as they are now, and each file
+/// attached to it ([`AttachmentTarget::AutomationPendingStart`]) as `created_by` attached it. Written
+/// whether or not a seat is free or the run limit is reached: those make it wait, not go unwritten
+/// (`AMB-D-1260`).
+///
+/// Refused where the role does not start by a trigger, where the trigger is not one of the role's
+/// automation, and where the data is not JSON or is over [`MAX_TRIGGER_DATA_BYTES`]. The files are held
+/// to the limit every attachment is, where they were taken into the blob store.
+pub fn pending_start_add(
+    tx: &WriteTx<'_>,
+    new: &NewPendingStart<'_>,
+    created_by: crate::model::ActorKind,
+) -> Result<AutomationPendingStart> {
+    let role = live_role(tx, new.role_id)?;
+    if role.starts_by != RoleStart::Trigger {
+        return Err(Error::invalid(format!(
+            "role '{}' starts by a task, so a trigger aimed at it files a task rather than a pending start",
+            role.name
+        )));
+    }
+    let trigger = live_trigger(tx, new.trigger_id)?;
+    if trigger.automation_id != role.automation_id {
+        return Err(Error::invalid(format!(
+            "trigger '{}' is not one of the automation role '{}' is in",
+            new.trigger_id, role.name
+        )));
+    }
+    let data = checked_trigger_data(new.data)?;
+    let kept = |text: &str| (!text.trim().is_empty()).then(|| text.to_string());
+    let now = Timestamp::now();
+    let pending = AutomationPendingStart {
+        id: read::next_id(tx.conn(), "automation_pending_start")?,
+        automation_id: role.automation_id,
+        role_id: role.id,
+        role_name: role.name.clone(),
+        trigger_id: Some(trigger.id),
+        trigger_name: trigger.name.clone(),
+        key: checked_trigger_key(new.key),
+        title: kept(new.title.trim()),
+        notes: kept(new.notes),
+        data,
+        created_at: now,
+        updated_at: now,
+    };
+    emit_create(tx, record::automation_pending_start(&pending))?;
+    for file in new.files {
+        crate::ops::attachment::add_blob(
+            tx,
+            AttachmentTarget::AutomationPendingStart,
+            pending.id,
+            &file.blob.hash,
+            &file.filename,
+            file.mime.as_deref(),
+            i64::try_from(file.blob.size_bytes).unwrap_or(i64::MAX),
+            created_by,
+        )?;
+    }
+    Ok(pending)
+}
+
+/// Delete one pending start with the files attached to it. Returns the blob hashes those attachments
+/// pointed at, for the caller to reclaim once the transaction commits.
+pub fn pending_start_delete(tx: &WriteTx<'_>, id: i64) -> Result<Vec<String>> {
+    let orphaned = crate::ops::sweep_polymorphic(tx, AttachmentTarget::AutomationPendingStart, id)?;
+    tx.delete_record("automation_pending_start", id)?;
+    Ok(orphaned)
+}
+
+/// Delete every pending start of one role, with their files, and let go of the blobs they pointed at
+/// once the transaction commits ([`WriteTx::let_blobs_go`]).
+fn drop_pending_starts_of(tx: &WriteTx<'_>, role_id: i64) -> Result<()> {
+    let mut orphaned = Vec::new();
+    for pending in read::automation_pending_start_ids_of_role(tx.conn(), role_id)? {
+        orphaned.extend(pending_start_delete(tx, pending)?);
+    }
+    tx.let_blobs_go(orphaned);
+    Ok(())
 }
 
 /// Delete one launch, with how many were in each role for it, which names it. Its runs have to be gone
@@ -3407,7 +3511,8 @@ pub fn role_add(tx: &WriteTx<'_>, automation_id: i64, new: NewRole) -> Result<Au
 /// **Changing how its round starts takes away where it starts** (`AMB-D-1142`), unless the same change
 /// names a start: what a round may start at is not the same for the two ways (`AMB-D-1132`). What is
 /// placed stays on the picture, and the launch check names whatever no longer fits. A role failed rounds
-/// are filed to cannot be made to start by a trigger, which takes no task.
+/// are filed to cannot be made to start by a trigger, which takes no task. A role made to start by a task
+/// lets its pending starts go, with their files: nothing takes them any more.
 pub fn role_update(tx: &WriteTx<'_>, id: i64, change: RoleChange) -> Result<AutomationRole> {
     let before = live_role(tx, id)?;
     rewritable(tx, Def::Automation(before.automation_id))?;
@@ -3431,6 +3536,9 @@ pub fn role_update(tx: &WriteTx<'_>, id: i64, change: RoleChange) -> Result<Auto
                     before.name
                 )));
             }
+        }
+        if starts_by == RoleStart::Task {
+            drop_pending_starts_of(tx, id)?;
         }
         after.starts_by = starts_by;
         after.entry_placement_id = None;
@@ -3557,9 +3665,9 @@ pub fn role_move(tx: &WriteTx<'_>, id: i64, pos: Position) -> Result<AutomationR
     Ok(after)
 }
 
-/// Take a role out of its automation. The placement its round started at stays on the picture, and the
-/// tasks worked under it are left with no role, and so are the runs that are seats of it
-/// (`automation_run.role_id` is `SET NULL`) — one still under way then takes what its copies start, as a
+/// Take a role out of its automation, with its pending starts and their files. The placement its round
+/// started at stays on the picture, and the tasks worked under it are left with no role, and so are the
+/// runs that are seats of it (`automation_run.role_id` is `SET NULL`) — one still under way then takes what its copies start, as a
 /// run with no role does ([`crate::ops::automation_run::roles_started`]). Where failed rounds were filed to it, the automation is
 /// left with nobody to file them to, which the launch check refuses until somebody says again.
 ///
@@ -3583,6 +3691,7 @@ pub fn role_delete(tx: &WriteTx<'_>, id: i64) -> Result<()> {
     take_role_off_tasks(tx, id)?;
     stop_filing_failures_to(tx, &role)?;
     take_role_off_triggers(tx, &role)?;
+    drop_pending_starts_of(tx, id)?;
     tx.delete_record("automation_role", id)?;
     Ok(())
 }
@@ -11175,6 +11284,184 @@ mod rewritten_under_a_run {
                 automation_stop::resume(tx, run.id, Some(&startable), nothing_asked(), None).expect("pick it up");
             assert_eq!(picked.run.automation_version, Some(2), "it goes by the version saved without it");
             action_delete(tx, second_action.id).expect("the version the run goes by does not use it");
+        });
+    }
+}
+
+/// **A pending start keeps what a trigger handed on** (`AMB-D-1264`), and goes with its files where the
+/// role or the automation goes, or where the role comes to start by a task.
+#[cfg(test)]
+mod pending_starts {
+    use super::*;
+    use crate::ops::automation_run::TriggerFileRead;
+    use crate::ops::test_support::{mk_project, with_tx};
+
+    /// An automation, a role a trigger starts beside the one it is born with, and a trigger aimed at it.
+    fn mk_aimed(tx: &WriteTx<'_>) -> (Automation, AutomationRole, AutomationTrigger) {
+        let project = mk_project(tx, "amenbo");
+        let automation = add(tx, project, NewAutomation { name: "見回り".into(), ..Default::default() })
+            .expect("add automation");
+        let role = role_add(
+            tx,
+            automation.id,
+            NewRole { name: "見回り係".into(), starts_by: Some(RoleStart::Trigger), ..NewRole::default() },
+        )
+        .expect("a role a trigger starts");
+        let trigger = trigger_add(
+            tx,
+            automation.id,
+            NewTrigger {
+                name: "毎時".into(),
+                role_id: Some(role.id),
+                when: TriggerWhen::Every { minutes: 60 },
+                condition: None,
+                script: None,
+                task: NewTriggerTask::Fixed {
+                    title: "見回る".into(),
+                    notes: String::new(),
+                    data: String::new(),
+                    files: Vec::new(),
+                    key: String::new(),
+                },
+                values: Vec::new(),
+                priority: None,
+            },
+        )
+        .expect("a trigger aimed at it");
+        (automation, role, trigger)
+    }
+
+    /// A file already in the blob store, as a trigger hands it on.
+    fn file(hash: &str) -> TriggerFileRead {
+        TriggerFileRead {
+            path: None,
+            filename: "brief.md".into(),
+            mime: Some("text/markdown".into()),
+            blob: crate::blob::BlobRef { hash: hash.into(), size_bytes: 12 },
+        }
+    }
+
+    /// One pending start of `role`, written by `trigger`, with one file whose bytes are `hash`.
+    fn mk_pending(tx: &WriteTx<'_>, role: &AutomationRole, trigger: &AutomationTrigger, hash: &str) -> AutomationPendingStart {
+        let files = [file(hash)];
+        let new = NewPendingStart { role_id: role.id, trigger_id: trigger.id, files: &files, ..NewPendingStart::default() };
+        pending_start_add(tx, &new, crate::model::ActorKind::Ai).expect("a pending start")
+    }
+
+    fn files_on(tx: &WriteTx<'_>, pending: i64) -> usize {
+        read::attachments_for_target(tx.conn(), AttachmentTarget::AutomationPendingStart, pending)
+            .expect("read")
+            .len()
+    }
+
+    /// What the trigger handed on is kept as it was handed — blank as none, the data and key trimmed —
+    /// with the role's and the trigger's names, and its files hang off the row.
+    #[test]
+    fn a_pending_start_keeps_what_the_trigger_handed_on() {
+        with_tx(|tx| {
+            let (automation, role, trigger) = mk_aimed(tx);
+            let files = [file(&"a".repeat(64))];
+            let new = NewPendingStart {
+                role_id: role.id,
+                trigger_id: trigger.id,
+                key: " issue-7 ",
+                title: " 見回る ",
+                notes: "  ",
+                data: " {\"stage\": 5} ",
+                files: &files,
+            };
+            let kept = pending_start_add(tx, &new, crate::model::ActorKind::Ai).expect("kept");
+            let read_back = read::automation_pending_start(tx.conn(), kept.id).expect("read").expect("there");
+            assert_eq!(read_back.automation_id, automation.id);
+            assert_eq!((read_back.role_id, read_back.role_name.as_str()), (role.id, "見回り係"));
+            assert_eq!((read_back.trigger_id, read_back.trigger_name.as_str()), (Some(trigger.id), "毎時"));
+            assert_eq!(read_back.key.as_deref(), Some("issue-7"));
+            assert_eq!(read_back.title.as_deref(), Some("見回る"));
+            assert_eq!(read_back.notes, None, "blank is none");
+            assert_eq!(read_back.data.as_deref(), Some("{\"stage\": 5}"));
+            assert_eq!(files_on(tx, kept.id), 1, "the file hangs off it");
+            let listed = read::automation_pending_starts_of_role(tx.conn(), role.id).expect("read");
+            assert_eq!(listed.iter().map(|p| p.id).collect::<Vec<_>>(), [kept.id]);
+        });
+    }
+
+    /// Data over the limit, or not JSON, is refused, and so is a pending start of a role started by a
+    /// task: a trigger aimed at one files a task.
+    #[test]
+    fn a_pending_start_is_refused_its_data_over_the_limit_and_a_role_started_by_a_task() {
+        with_tx(|tx| {
+            let (automation, role, trigger) = mk_aimed(tx);
+            let over = format!("\"{}\"", "a".repeat(MAX_TRIGGER_DATA_BYTES));
+            for data in [over.as_str(), "not json"] {
+                let new = NewPendingStart { role_id: role.id, trigger_id: trigger.id, data, ..NewPendingStart::default() };
+                let refused = pending_start_add(tx, &new, crate::model::ActorKind::Ai);
+                assert!(matches!(refused, Err(Error::Invalid(_))), "{refused:?}");
+            }
+            let at_most = format!("\"{}\"", "a".repeat(MAX_TRIGGER_DATA_BYTES - 2));
+            let new = NewPendingStart { role_id: role.id, trigger_id: trigger.id, data: &at_most, ..NewPendingStart::default() };
+            pending_start_add(tx, &new, crate::model::ActorKind::Ai).expect("at the limit");
+
+            let by_task = read::automation_roles_of(tx.conn(), automation.id).expect("read").remove(0);
+            assert_eq!(by_task.starts_by, RoleStart::Task);
+            let new = NewPendingStart { role_id: by_task.id, trigger_id: trigger.id, ..NewPendingStart::default() };
+            let refused = pending_start_add(tx, &new, crate::model::ActorKind::Ai);
+            assert!(matches!(refused, Err(Error::Invalid(_))), "{refused:?}");
+        });
+    }
+
+    /// Taking the role out takes its pending starts with it, and lets go of the files' blobs.
+    #[test]
+    fn a_role_taken_out_takes_its_pending_starts_and_their_files() {
+        with_tx(|tx| {
+            let (_, role, trigger) = mk_aimed(tx);
+            let hash = "b".repeat(64);
+            let pending = mk_pending(tx, &role, &trigger, &hash);
+
+            role_delete(tx, role.id).expect("take the role out");
+
+            assert!(read::automation_pending_start(tx.conn(), pending.id).expect("read").is_none());
+            assert_eq!(files_on(tx, pending.id), 0);
+            assert!(tx.take_blobs_let_go().contains(&hash), "the blob is let go of");
+        });
+    }
+
+    /// A role made to start by a task lets its pending starts go, with their files: nothing takes them.
+    /// A change that leaves how it starts alone keeps them.
+    #[test]
+    fn a_role_made_to_start_by_a_task_lets_its_pending_starts_go() {
+        with_tx(|tx| {
+            let (_, role, trigger) = mk_aimed(tx);
+            let hash = "c".repeat(64);
+            let pending = mk_pending(tx, &role, &trigger, &hash);
+
+            role_update(tx, role.id, RoleChange { name: Some("さくら".into()), ..RoleChange::default() })
+                .expect("rename");
+            let same = RoleChange { starts_by: Some(RoleStart::Trigger), ..RoleChange::default() };
+            role_update(tx, role.id, same).expect("the way it already starts");
+            assert!(read::automation_pending_start(tx.conn(), pending.id).expect("read").is_some(), "kept");
+
+            let by_task = RoleChange { starts_by: Some(RoleStart::Task), ..RoleChange::default() };
+            role_update(tx, role.id, by_task).expect("to start by a task");
+
+            assert!(read::automation_pending_start(tx.conn(), pending.id).expect("read").is_none());
+            assert_eq!(files_on(tx, pending.id), 0);
+            assert!(tx.take_blobs_let_go().contains(&hash), "the blob is let go of");
+        });
+    }
+
+    /// Deleting the automation takes its pending starts with it, and hands back the files' blobs.
+    #[test]
+    fn an_automation_deleted_takes_its_pending_starts_and_their_files() {
+        with_tx(|tx| {
+            let (automation, role, trigger) = mk_aimed(tx);
+            let hash = "d".repeat(64);
+            let pending = mk_pending(tx, &role, &trigger, &hash);
+
+            let orphaned = delete(tx, automation.id).expect("delete the automation");
+
+            assert!(read::automation_pending_start(tx.conn(), pending.id).expect("read").is_none());
+            assert_eq!(files_on(tx, pending.id), 0);
+            assert!(orphaned.contains(&hash), "the blob it pointed at comes back as a candidate");
         });
     }
 }

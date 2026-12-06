@@ -900,7 +900,9 @@ datasets! {
         // The fifth kind is not a record a person wrote: it is one step of one automation run, and what
         // hangs off it is the file that step produced (`automation_run_value.attachment_id`). Without
         // it there is nowhere in the store for those bytes to live. The sixth is the run as a whole:
-        // a file the trigger that started it handed on (`AMB-D-1133`).
+        // a file the trigger that started it handed on (`AMB-D-1133`). The seventh is a pending start of
+        // a role started by a trigger: a file the trigger handed on, kept until a round takes it
+        // (`AMB-D-1264`).
         target_type: enum_col(
             "task",
             "decision",
@@ -908,6 +910,7 @@ datasets! {
             "decision_comment",
             "automation_run_step",
             "automation_run",
+            "automation_pending_start",
         ),
         // Polymorphic — no `REFERENCES` can branch on a sibling `target_type` column.
         target_id: col(KEY_REF),
@@ -1668,6 +1671,31 @@ datasets! {
         headcount: col(HEADCOUNT),
         held: bool_col,
     } => "UNIQUE (launch_id, role_id)"
+
+    // **One pending start of a role started by a trigger** (`AMB-D-1259`) — one row each time a trigger
+    // aimed at the role says to start, written whether or not a seat is free or the run limit is
+    // reached, and taken by a round of a run in one of the role's seats. Waiting is counted from
+    // `created_at` (`AMB-D-1260`).
+    //
+    // What the trigger handed on is kept here until a round takes it (`AMB-D-1264`): the title, notes
+    // and data (JSON, at most 64 KiB) — each NULL where it handed none — and the key (`AMB-D-1261`).
+    // Its files are attached to the row (`attachment.target_type = 'automation_pending_start'`). The
+    // role's and the trigger's names are kept as they were then ('' for blank).
+    //
+    // `role_id` is `RESTRICT`: the rows go with the role, and with the automation, and when the role
+    // comes to start by a task (`ops::automation`). `trigger_id` is `SET NULL`, as
+    // `automation_run.trigger_id` is, so taking a trigger out leaves what it handed on waiting.
+    automation_pending_start {
+        automation_id: fk("automation", "RESTRICT"),
+        role_id: fk("automation_role", "RESTRICT"),
+        role_name: col(REQ),
+        trigger_id: fk_opt("automation_trigger", "SET NULL"),
+        trigger_name: col(REQ),
+        key: col(OPT),
+        title: col(OPT),
+        notes: col(OPT),
+        data: col(OPT),
+    }
 
     // `acknowledged_at` is when a person said they had seen a failure. Until then the failure stays at
     // the top of the runs tab, because the task it handed back is one nobody is carrying.

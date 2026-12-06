@@ -66,9 +66,10 @@ pub const RECORDS_PER_WRITE: usize = 500;
 /// The tables the Viewer is never sent, on top of what [`crate::export::WITHHELD_ON_THE_WAY_OUT`] keeps on
 /// this machine for every road out.
 ///
-/// **They are an automation's working rows**: a launch and the headcount it holds for each role, and a
-/// run — the run, the tasks it carried, its passes, its steps and the values they handed on. The phone
-/// shows none of them, and they are written on every launch and every step of every run — sent, they are
+/// **They are an automation's working rows**: a launch and the headcount it holds for each role, a
+/// pending start a trigger wrote for a role, and a run — the run, the tasks it carried, its passes, its
+/// steps and the values they handed on. The phone shows none of them, and they are written on every
+/// launch, every start a trigger says to make and every step of every run — sent, they are
 /// what fills the feed this carrier reads and the server it writes to. They stay on the export's road,
 /// which is why this is a list of its own rather than more lines on that one.
 ///
@@ -77,6 +78,7 @@ pub const RECORDS_PER_WRITE: usize = 500;
 pub(super) const WITHHELD_FROM_THE_VIEWER: &[&str] = &[
     "automation_launch",
     "automation_launch_role",
+    "automation_pending_start",
     "automation_run",
     "automation_run_pass",
     "automation_run_step",
@@ -1515,15 +1517,15 @@ mod tests {
     }
 
     /// **An automation's working rows are not sent to the Viewer**, and the list that says so is the
-    /// registry's own `automation_launch*` and `automation_run*` tables, no more and no fewer — a table
-    /// added beside them is one this list has to be told about.
+    /// registry's own `automation_launch*`, `automation_pending_start*` and `automation_run*` tables, no
+    /// more and no fewer — a table added beside them is one this list has to be told about.
     #[test]
     fn the_viewer_is_sent_none_of_an_automations_working_rows() {
         let in_the_schema: Vec<&str> = crate::store_engine::schema::DATASETS
             .iter()
             .map(|d| d.name)
             .filter(|name| {
-                ["automation_launch", "automation_run"]
+                ["automation_launch", "automation_pending_start", "automation_run"]
                     .iter()
                     .any(|family| *name == *family || name.starts_with(&format!("{family}_")))
             })

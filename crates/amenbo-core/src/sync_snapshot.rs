@@ -225,6 +225,9 @@ fn project_predicate(dataset: &Dataset) -> Option<&'static str> {
             " (SELECT id FROM automation_run WHERE project_id = ?1)))",
             " OR (target_type = 'automation_run'",
             " AND target_id IN (SELECT id FROM automation_run WHERE project_id = ?1))",
+            " OR (target_type = 'automation_pending_start' AND target_id IN (SELECT id FROM",
+            " automation_pending_start WHERE automation_id IN",
+            " (SELECT id FROM automation WHERE project_id = ?1)))",
         ),
 
         // ── automation ──
@@ -246,7 +249,11 @@ fn project_predicate(dataset: &Dataset) -> Option<&'static str> {
         "automation_launch" => "project_id = ?1",
         "automation_launch_role" => "launch_id IN (SELECT id FROM automation_launch WHERE project_id = ?1)",
 
-        "automation_placement" | "automation_version" | "automation_role" | "automation_trigger" => {
+        "automation_placement"
+        | "automation_version"
+        | "automation_role"
+        | "automation_trigger"
+        | "automation_pending_start" => {
             "automation_id IN (SELECT id FROM automation WHERE project_id = ?1)"
         }
         // The classification a failed round's task is filed with, closed by its three ends as a task's
@@ -1238,6 +1245,21 @@ mod tests {
                  (target_type, target_id, kind, url, created_by_kind, order_key, created_at, updated_at) \
              VALUES ('automation_run', ?1, 'url', 'https://example.com/issue', 'human', 'a0', ?2, ?2)",
             rusqlite::params![run, at],
+        );
+        // A pending start a trigger wrote for a role, and the file it handed on hanging off it
+        // (`AMB-D-1264`).
+        let pending = put(
+            "INSERT INTO automation_pending_start \
+                 (automation_id, role_id, role_name, trigger_id, trigger_name, key, title, notes, data, \
+                  created_at, updated_at) \
+             VALUES (?1, ?2, 'レビュー', ?3, '毎時', 'k', '見回る', '', '{}', ?4, ?4)",
+            rusqlite::params![automation, role, trigger, at],
+        );
+        put(
+            "INSERT INTO attachment \
+                 (target_type, target_id, kind, url, created_by_kind, order_key, created_at, updated_at) \
+             VALUES ('automation_pending_start', ?1, 'url', 'https://example.com/pending', 'ai', 'a0', ?2, ?2)",
+            rusqlite::params![pending, at],
         );
         let run_task = put(
             "INSERT INTO automation_run_task \

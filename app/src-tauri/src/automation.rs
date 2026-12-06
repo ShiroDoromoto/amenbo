@@ -55,7 +55,7 @@ use amenbo_core::ops::Position;
 use amenbo_core::ops::automation_builtin;
 use amenbo_core::ops::automation_builtin_split::SPLIT_BY_VALUE;
 use amenbo_core::ops::automation_rehearse::Cut;
-use amenbo_core::ops::automation_run::{self, Carrier, ReadsFrom, Unmet};
+use amenbo_core::ops::automation_run::{self, Carrier, ReadsFrom, Unmet, WaitingWork};
 use amenbo_core::ops::automation_stop::Ending;
 use amenbo_core::ops::automation_stop::Ended;
 use amenbo_core::ops::automation_step::Opened;
@@ -2584,11 +2584,23 @@ pub fn automation_launch_state(launch_id: i64) -> Result<AutomationLaunchStateDt
             first_waiting: role
                 .first_waiting
                 .into_iter()
-                .map(|task| AutomationWaitingTaskDto {
-                    task: task.task_id,
-                    task_ref: amenbo_core::idref::task(task.task_id),
-                    title: task.title,
-                    from_role: task.from_role_id,
+                .map(|work| match work {
+                    WaitingWork::Task { task_id, title, from_role_id } => AutomationWaitingTaskDto {
+                        task: Some(task_id),
+                        task_ref: Some(amenbo_core::idref::task(task_id)),
+                        pending_start: None,
+                        trigger: None,
+                        title,
+                        from_role: from_role_id,
+                    },
+                    WaitingWork::PendingStart { pending_start_id, trigger_name, title } => AutomationWaitingTaskDto {
+                        task: None,
+                        task_ref: None,
+                        pending_start: Some(pending_start_id),
+                        trigger: Some(trigger_name),
+                        title: title.unwrap_or_default(),
+                        from_role: None,
+                    },
                 })
                 .collect(),
             held_back: role.held_back.map(|held| held_back_dto(state.launch.project_id, held)),
@@ -5392,7 +5404,6 @@ mod tests {
             next_at,
             last_filed_at: None,
             last_refused: None,
-            waiting_since: None,
             order_key: "a0".into(),
             created_at: next_at,
             updated_at: next_at,

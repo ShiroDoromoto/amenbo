@@ -623,7 +623,6 @@ pub(super) fn automation_trigger_row(r: &Row) -> rusqlite::Result<AutomationTrig
             }),
             (at, why) => return Err(bad(format!("bad trigger refusal at {at:?} why {why:?}"))),
         },
-        waiting_since: ts_opt(r, C.waiting_since)?,
         order_key: get(r, C.order_key)?,
         created_at,
         updated_at,
@@ -983,6 +982,8 @@ pub(super) fn automation_pending_start_row(r: &Row) -> rusqlite::Result<Automati
         title: get(r, C.title)?,
         notes: get(r, C.notes)?,
         data: get(r, C.data)?,
+        run_id: get(r, C.run_id)?,
+        incident_task_id: get(r, C.incident_task_id)?,
         created_at,
         updated_at,
     })

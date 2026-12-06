@@ -72,7 +72,9 @@
 // another role says "→ role" under its step. Where the role is held — by itself, or the whole launch
 // paused — each seat at work says it stops after this task. **A free seat has no row**: the squares in
 // the head say how many there are. **The tasks waiting** for the role are counted under the seats, with
-// the first three of them by reference and title; one passed on from another role says which. **The
+// the first three of them by reference and title; one passed on from another role says which. A role
+// started by a trigger counts its pending starts instead, each by the trigger that wrote it and the title
+// it hands on. **The
 // tasks stopped** until the task their round's failure was filed as closes are counted under those, each
 // by reference and title, and the desk's border is in the stop colour.
 //
@@ -182,10 +184,13 @@ export type Seat = {
   readonly next: number | null;
 };
 
-/** One task waiting for a role to take it. */
+/** One task, or one pending start of a role started by a trigger, waiting for a role to take it. */
 export type Waiting = {
-  readonly task: number;
+  /** What tells it from the others: the task's id, or the pending start's. */
+  readonly key: string;
+  /** The task's reference, or the name of the trigger that wrote the pending start. */
   readonly ref: string;
+  /** Its title — blank for a pending start that hands on none. */
   readonly title: string;
   /** The role it was passed on from, by name; null where none passed it on. */
   readonly from: string | null;
@@ -316,11 +321,11 @@ export function desksOf(launch: AutomationLaunchStateDto, front: Say | null): { 
         }))],
       })),
       waiting: role.waiting,
-      first: role.firstWaiting.map((task) => ({
-        task: task.task,
-        ref: task.taskRef,
-        title: task.title,
-        from: nameOf(task.fromRole) ?? null,
+      first: role.firstWaiting.map((work) => ({
+        key: work.task === undefined ? `start-${work.pendingStart}` : `task-${work.task}`,
+        ref: work.taskRef ?? work.trigger ?? "",
+        title: work.title,
+        from: nameOf(work.fromRole) ?? null,
       })),
       stopped,
       awaits,
@@ -1044,10 +1049,10 @@ function DeskView({ desk, front, now, silenceAt, onOpen, menuAt, onMenu }: {
           )}
           {desk.waiting > 0 && desk.first.map((task) => (
             <span
-              key={task.task}
+              key={task.key}
               className="runroles__waiting"
               data-from={task.from === null ? undefined : true}
-              title={`${task.ref} ${task.title}`}
+              title={`${task.ref} ${task.title}`.trim()}
             >
               {task.ref} {task.title}
               {task.from !== null && `\u3000${tf("auto.run.roles.from", { role: task.from })}`}

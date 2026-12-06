@@ -2064,30 +2064,30 @@ pub const MIN_TRIGGER_EVERY_MINUTES: u32 = 1;
 /// **One of an automation's triggers** ([`Automation::triggers`]) — what starts a run with nobody pressing
 /// start, in three parts: [`TriggerWhen`], with its [`TriggerCondition`] and its script if it has them,
 /// answers whether to start one now, [`TriggerTask`] says what it hands on, and the run is the
-/// automation's own — started on a task filed with what it hands on where it is aimed at a role started
-/// by a task, and started directly, with nothing filed, where it is aimed at a role started by a trigger
-/// (`AMB-D-1127`). Either way the run keeps what it was handed. No agent works on the first two; the
-/// third is a run like any other.
+/// automation's own. Aimed at a role started by a task, it files a task with what it hands on; aimed at
+/// a role started by a trigger, it writes a pending start of the role holding what it hands on
+/// ([`AutomationPendingStart`], `AMB-D-1259`). Either way it does so whether or not a seat is free or
+/// the run limit is reached: those make the run wait, not the start (`AMB-D-1260`). No agent works on
+/// the first two; the third is a run like any other.
 ///
-/// A time it answers no leaves nothing behind — no task, no run, no record — so the only things it
-/// keeps are `next_at` and `last_filed_at`, which move on only when a task is filed, `last_refused`,
-/// written only when it was to start one and could not, and `waiting_since`, while the run limit alone
-/// holds it back. A time it files one leaves a line in that
-/// task's timeline naming it by `name` ([`crate::activity_log::event::task_filed_by_trigger`]). Each
-/// trigger of an automation keeps its own: one filing a task moves no other one's on.
+/// A time it answers no leaves nothing behind — no task, no pending start, no record — so the only
+/// things it keeps are `next_at` and `last_filed_at`, which move on only when it starts, and
+/// `last_refused`, written only when it was to start and could not. A time it files a task leaves a
+/// line in that task's timeline naming it by `name` ([`crate::activity_log::event::task_filed_by_trigger`]).
+/// Each trigger of an automation keeps its own: one starting moves no other one's on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AutomationTrigger {
     pub id: i64,
     pub automation_id: i64,
     /// Is it asked? One that is not files nothing, and its `next_at` stays where it was.
     pub enabled: bool,
-    /// What it is called, as the timeline of a task it filed names it, and as a run it started keeps it
-    /// ([`AutomationRun::start_trigger`]). May be blank.
+    /// What it is called, as the timeline of a task it filed names it, and as a pending start it wrote
+    /// keeps it ([`AutomationPendingStart::trigger_name`]). May be blank.
     #[serde(default)]
     pub name: String,
     /// The role the task it files is worked under — one of the same automation's own
-    /// ([`AutomationRole`]) — or `None` for the automation's first role. Whether it has room to file one
-    /// is asked of that role's seats (`AMB-D-1123`).
+    /// ([`AutomationRole`]) — or `None` for the automation's first role. An `idle` asks that role's
+    /// seats whether any is taken (`AMB-D-1123`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role_id: Option<i64>,
     pub when: TriggerWhen,
@@ -2115,25 +2115,18 @@ pub struct AutomationTrigger {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<Priority>,
     /// When it is next asked whether to file a task (for an `idle`, a `tasks` or a `script`, the soonest
-    /// it may file one): set when the trigger is written, and moved on each time it files one.
+    /// it may start): set when the trigger is written, and moved on each time it starts.
     pub next_at: Timestamp,
-    /// When it last filed a task, or `None` where it has filed none since it was written.
+    /// When it last started — filed a task or wrote a pending start — or `None` where it has not since
+    /// it was written.
     #[serde(default)]
     pub last_filed_at: Option<Timestamp>,
     /// **The last time it was to start a run and could not, and why** (`AMB-D-1136`) — a file it reads
     /// or hands on not there (`AMB-D-1135`), a task it could not file, its programs giving no answer.
-    /// `None` where it has not failed since it last started one: a run started clears it. A time it
-    /// decides no, or waits for a seat, writes nothing here.
+    /// `None` where it has not failed since it last started: a start clears it. A time it decides no
+    /// writes nothing here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_refused: Option<TriggerRefusal>,
-    /// **Since when it has been held back by the most runs of its automation that go at once alone**
-    /// (`AMB-D-1145`) — the first look that found it due, its condition holding and its role's seats
-    /// leaving it room, with the automation at its limit. `None` where it is not waiting so: a run it
-    /// starts clears it, and so does a look that finds it held back by anything else or not due. The
-    /// looks weigh it by this against the roles whose tasks wait for a seat, longest waiting first
-    /// ([`crate::ops::automation_run::triggers_due`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub waiting_since: Option<Timestamp>,
     /// The order the automation's triggers are written in.
     pub order_key: String,
     pub created_at: Timestamp,
@@ -2208,21 +2201,25 @@ pub struct AutomationTriggerValue {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TriggerWhen {
-    /// Every `minutes` minutes, counted from when the trigger was written and then from each task it
-    /// filed.
+    /// Every `minutes` minutes, counted from when the trigger was written and then from each time it
+    /// started — a pending start written each time, whether or not one it wrote before is left
+    /// (`AMB-D-1262`).
     Every { minutes: u32 },
     /// Whenever no seat of the trigger's role is taken by a run under way (`running` or `paused`) —
     /// counted over every run in those seats, whoever started it (`AMB-D-1123`). It still waits
-    /// [`MIN_TRIGGER_EVERY_MINUTES`] after it is written and after each task it files, so a run that
-    /// ends at once is not followed by another on every look.
+    /// [`MIN_TRIGGER_EVERY_MINUTES`] after it is written and after each time it starts, so a run that
+    /// ends at once is not followed by another on every look. Nor does it start while a pending start
+    /// it wrote is left (`AMB-D-1262`).
     Idle,
-    /// Whenever its [`TriggerCondition`] holds, with nothing else to wait for — but, like an `every`,
-    /// not while every seat of the trigger's role is taken. It waits [`MIN_TRIGGER_EVERY_MINUTES`]
-    /// after it is written and after each task it files, as an `idle` does.
+    /// Whenever its [`TriggerCondition`] holds, with nothing else to wait for — whatever the seats of
+    /// its role and the run limit, which make the run wait rather than the start (`AMB-D-1260`). It
+    /// waits [`MIN_TRIGGER_EVERY_MINUTES`] after it is written and after each time it starts, as an
+    /// `idle` does, and does not start while a pending start it wrote is left (`AMB-D-1262`).
     Tasks,
-    /// Whenever its script says to, with nothing else to wait for — held back, like a `tasks`, only by
-    /// every seat of the trigger's role being taken, and waiting [`MIN_TRIGGER_EVERY_MINUTES`] after it
-    /// is written and after each task it files.
+    /// Whenever its script says to, with nothing else to wait for — held back, like a `tasks`, neither
+    /// by the seats of its role nor by the run limit, waiting [`MIN_TRIGGER_EVERY_MINUTES`] after it is
+    /// written and after each time it starts, and not starting while a pending start it wrote is left
+    /// (`AMB-D-1262`).
     Script,
 }
 
@@ -2269,8 +2266,9 @@ pub struct TriggerCondition {
 pub const MAX_TRIGGER_DATA_BYTES: usize = 64 * 1024;
 
 /// **What a trigger hands on** — the second part of [`AutomationTrigger`]: a title, notes, data as JSON,
-/// files and a key, handed to the run it starts and kept on that run ([`AutomationRun::start_title`] and the
-/// files attached to it as [`AttachmentTarget::AutomationRun`]). Where it files a task — aimed at a role
+/// files and a key. Aimed at a role started by a trigger, they are kept on the pending start it writes
+/// ([`AutomationPendingStart`], the files attached to it as [`AttachmentTarget::AutomationPendingStart`]),
+/// and the round that takes it reads them from there (`AMB-D-1264`). Where it files a task — aimed at a role
 /// started by a task, or at no role — the title, notes, data and files are also the task's (`AMB-D-1136`):
 /// the title and notes are its own, the data closes its notes as a JSON code block, and the files are
 /// attached to it; the key is not used there (`AMB-D-1142`). A time it cannot say anything — the file not
@@ -2282,10 +2280,10 @@ pub enum TriggerTask {
     /// The same every time, as written on the trigger. The title may be blank only where the trigger is
     /// aimed at a role started by a trigger, which files no task. `data` is JSON of at most
     /// [`MAX_TRIGGER_DATA_BYTES`], `None` for none. `files` are named by their full paths and read
-    /// afresh each time it starts a run, never when it is written; one not there then starts nothing.
-    /// `key` is matched against the runs under way only where the trigger starts a run straight into a
-    /// role started by a trigger (`AMB-D-1137`), and passed over where it files a task (`AMB-D-1142`);
-    /// `None` for none.
+    /// afresh each time it starts, never when it is written; one not there then starts nothing. `key` is
+    /// matched against the runs under way and the pending starts of the role only where the trigger is
+    /// aimed at a role started by a trigger (`AMB-D-1261`), and passed over where it files a task
+    /// (`AMB-D-1142`); `None` for none.
     Fixed {
         title: String,
         notes: String,
@@ -2989,9 +2987,11 @@ pub struct AutomationLaunchRole {
 /// (`AMB-D-1260`).
 ///
 /// It keeps what the trigger handed on until a round takes it (`AMB-D-1264`): the title, notes, data and
-/// key here, and the files attached to it ([`AttachmentTarget::AutomationPendingStart`]). It goes with
-/// its role and its automation, and when the role comes to start by a task
-/// ([`crate::ops::automation::pending_start_delete`]).
+/// key here, and the files attached to it ([`AttachmentTarget::AutomationPendingStart`]). The round that
+/// takes it holds it ([`Self::run_id`]) until it is over: one that goes on to its next round or ends
+/// lets it go, and one that fails puts it back to wait for the task the failure was filed as
+/// ([`Self::incident_task_id`], `AMB-D-1263`). It goes with its role and its automation, and when the
+/// role comes to start by a task ([`crate::ops::automation::pending_start_delete`]).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct AutomationPendingStart {
     pub id: i64,
@@ -3017,6 +3017,15 @@ pub struct AutomationPendingStart {
     /// The data the trigger handed on, as JSON text of at most [`MAX_TRIGGER_DATA_BYTES`], `None` for none.
     #[serde(default)]
     pub data: Option<String>,
+    /// **The run whose round took it** — `None` while it waits. A round under way holds it, so its key
+    /// counts as that run's (`AMB-D-1261`); `SET NULL` puts it back to wait where the run is deleted.
+    #[serde(default)]
+    pub run_id: Option<i64>,
+    /// **The task filed where the round that took it failed** (`AMB-D-1263`) — it waits again, and no
+    /// round takes it until that task is closed. `None` where no round that took it failed, and where
+    /// that task has since been deleted (`SET NULL`).
+    #[serde(default)]
+    pub incident_task_id: Option<i64>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -3230,14 +3239,15 @@ pub struct AutomationRun {
     #[serde(default)]
     pub role_id: Option<i64>,
     /// **The name of the trigger that started the run** ([`AutomationTrigger::name`]), as it was then —
-    /// blank where the trigger had none. `None` for a run a trigger did not start. Kept as the name
-    /// rather than the trigger's id, so it still says which one once the trigger is rewritten or taken
-    /// away.
+    /// blank where the trigger had none. `None` for a run a trigger did not start, and for every run
+    /// started from v169 on: what a trigger hands on is kept on its pending start, and a round reads it
+    /// from there ([`AutomationPendingStart`], `AMB-D-1264`).
     #[serde(default)]
     pub start_trigger: Option<String>,
     /// **What the trigger that started the run handed on** ([`TriggerTask`]): its title, notes and data
     /// (JSON), each `None` where it handed none. Its files are attached to the run
-    /// ([`AttachmentTarget::AutomationRun`]). All `None` on a run a trigger did not start.
+    /// ([`AttachmentTarget::AutomationRun`]). All `None` on a run a trigger did not start, and on every
+    /// run started from v169 on, as [`Self::start_trigger`] is.
     #[serde(default)]
     pub start_title: Option<String>,
     /// The notes the trigger handed on, as [`Self::start_title`] is kept.
@@ -3247,20 +3257,21 @@ pub struct AutomationRun {
     #[serde(default)]
     pub start_data: Option<String>,
     /// **The key the trigger handed on** (`AMB-D-1137`), kept only on a run a trigger started straight
-    /// into a role started by a trigger — `None` on every other run, and where it handed none. While
-    /// this run is running or paused, the trigger starts no other run of the same role with the same key
-    /// ([`crate::ops::automation_run::fire`]).
+    /// into a role started by a trigger before v169 — `None` on every other run, and where it handed
+    /// none. While this run is running or paused, a trigger writes no pending start of the same role
+    /// with the same key ([`crate::ops::automation_run::fire`]); from v169 on, the key is the pending
+    /// start's ([`AutomationPendingStart::key`], `AMB-D-1261`).
     #[serde(default)]
     pub start_key: Option<String>,
     /// **The trigger that started the run in a role started by a trigger** ([`AutomationTrigger`],
-    /// `AMB-D-1127`) — set at launch. `None` for a run started any other way — a trigger aimed at a role
-    /// started by a task files a task, and the run is the task's — for one started before v140, and
-    /// where the trigger has since been taken out (`SET NULL`).
+    /// `AMB-D-1127`) — set at launch, on runs started from v140 until v169. `None` for a run started
+    /// any other way, and for every run started since: a run in a role started by a trigger takes the
+    /// role's pending starts ([`AutomationPendingStart`]), each written by a trigger of its own.
     #[serde(default)]
     pub trigger_id: Option<i64>,
-    /// **The task filed where this run, started by a trigger, failed** (`AMB-D-1128`). Until it is
-    /// closed, the trigger starts no run
-    /// ([`crate::ops::automation_run::TriggerHeld::FailureOpen`]). `None` for every other run.
+    /// **The task filed where this run, started by a trigger before v169, failed** (`AMB-D-1128`).
+    /// `None` for every other run: since v169 the task is filed on the pending start the round took
+    /// ([`AutomationPendingStart::incident_task_id`], `AMB-D-1263`).
     #[serde(default)]
     pub incident_task_id: Option<i64>,
     /// **The saved version of the automation the run reads** ([`AutomationVersion::version`],

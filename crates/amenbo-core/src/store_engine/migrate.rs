@@ -1819,7 +1819,51 @@ pub const STEPS: &[Step] = &[
         // task is touched.
         apply: Apply::Custom(keep_a_roles_pending_starts),
     },
+    Step {
+        to: 169,
+        name: "drop automation_trigger.waiting_since, and add automation_pending_start.run_id and incident_task_id",
+        // `AMB-D-1260`, `AMB-D-1263`. A trigger is no longer held back by the run limit: it writes a
+        // pending start or files a task, and the run waits for room instead, weighed from when the
+        // pending start was written. The pending starts already there wait, taken by no round. No task
+        // is touched.
+        apply: Apply::Custom(let_a_pending_start_wait_in_place_of_its_trigger),
+    },
 ];
+
+/// v169: **`automation_trigger.waiting_since` is dropped**, and **`automation_pending_start` gains
+/// `run_id` and `incident_task_id`** — one meaning: what waits for room is the pending start, not the
+/// trigger (`AMB-D-1260`). A trigger writes a pending start whatever the seats and the run limit, and the
+/// role's runs take it as room comes; the round that takes one holds it (`run_id`), and where that round
+/// fails it waits again for the task the failure was filed as (`incident_task_id`, `AMB-D-1263`).
+///
+/// **Nothing is seeded.** Every pending start already there is waiting, taken by no round and held back
+/// by no failure, so both new columns are NULL on it; a trigger that was waiting simply starts on the
+/// next look.
+///
+/// **Dropped and added only where needed**, v68's guard and for v53's reason. `waiting_since` is a plain
+/// column, named by no foreign key or index, its `CHECK` its own, so it is dropped as it is. The new
+/// columns are nullable with no default but NULL, so `ALTER TABLE` adds them with their `REFERENCES` as
+/// they stand.
+fn let_a_pending_start_wait_in_place_of_its_trigger(ctx: &Ctx<'_>) -> Result<()> {
+    let tx = ctx.tx;
+    if column_names(tx, "automation_trigger")?.iter().any(|c| c == "waiting_since") {
+        tx.execute_batch("ALTER TABLE automation_trigger DROP COLUMN waiting_since;")?;
+    }
+    let there = column_names(tx, "automation_pending_start")?;
+    if !there.iter().any(|c| c == "run_id") {
+        tx.execute_batch(
+            "ALTER TABLE automation_pending_start ADD COLUMN run_id BIGINT REFERENCES automation_run(id) \
+             ON DELETE SET NULL ON UPDATE CASCADE DEFERRABLE INITIALLY DEFERRED;",
+        )?;
+    }
+    if !there.iter().any(|c| c == "incident_task_id") {
+        tx.execute_batch(
+            "ALTER TABLE automation_pending_start ADD COLUMN incident_task_id BIGINT REFERENCES task(id) \
+             ON DELETE SET NULL ON UPDATE CASCADE DEFERRABLE INITIALLY DEFERRED;",
+        )?;
+    }
+    Ok(())
+}
 
 /// v168: **the `automation_pending_start` table** — one row for each time a trigger aimed at a role
 /// started by a trigger says to start, kept whether or not a seat is free (`AMB-D-1259`) — and the files
@@ -16742,8 +16786,8 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// v146: a trigger written at v145 is not waiting, and one written then keeps since when it waits,
-    /// read back through the registry.
+    /// v146: a trigger written at v145 is not waiting, and one written then keeps since when it waits.
+    /// Read as SQL: the registry let the column go at v169.
     #[test]
     fn a_trigger_written_before_v146_is_not_waiting() {
         let dir = scratch("trigger-waiting");
@@ -16763,11 +16807,17 @@ mod tests {
         run(&engine, &dir, steps_through(146), &mut crate::progress::ignore).unwrap();
 
         assert_eq!(engine.format_version().unwrap(), 146);
-        let read = || crate::store_engine::read::automation_trigger(engine.conn(), 1).unwrap().expect("the trigger");
-        let before = read();
-        assert_eq!((before.name.as_str(), before.waiting_since), ("毎朝", None), "no trigger was waiting before");
+        let read = || {
+            engine
+                .conn()
+                .query_row("SELECT name, waiting_since FROM automation_trigger WHERE id = 1", [], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+                })
+                .unwrap()
+        };
+        assert_eq!(read(), ("毎朝".to_string(), None), "no trigger was waiting before");
         engine.conn().execute("UPDATE automation_trigger SET waiting_since = ?1 WHERE id = 1", [at]).unwrap();
-        assert_eq!(read().waiting_since.map(|since| since.to_rfc3339_z()).as_deref(), Some(at));
+        assert_eq!(read().1.as_deref(), Some(at));
         assert!(
             engine.conn().execute("UPDATE automation_trigger SET waiting_since = 'yesterday' WHERE id = 1", []).is_err(),
             "an instant, as every time is",
@@ -19346,6 +19396,45 @@ mod tests {
                      VALUES (1, 'automation_pending_start', 1, 'url', 'https://example.com', 'na');",
             )
             .expect("the table is there, and the widened CHECK admits a file on a pending start");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// v169 in full, on the store shape v168 left behind: a trigger that was waiting for the run limit
+    /// and a pending start already written. The trigger is read back through the registry with nothing
+    /// of the wait left on it, and the pending start waits, taken by no round and held back by no failure.
+    #[test]
+    fn a_pending_start_waits_in_place_of_its_trigger_at_v169() {
+        let dir = scratch("pending-start-waits");
+        let engine = store_at(&dir, 168);
+        engine
+            .conn()
+            .execute_batch(
+                "INSERT INTO project (id, name) VALUES (1, 'A');
+                 INSERT INTO automation (id, project_id, name) VALUES (1, 1, 'A');
+                 INSERT INTO automation_role (id, automation_id, name, starts_by) VALUES (1, 1, '係', 'trigger');
+                 INSERT INTO automation_trigger (id, automation_id, enabled, name, role_id, when_kind, every_minutes, task_kind, next_at, order_key, waiting_since, created_at, updated_at)
+                     VALUES (1, 1, 1, '毎時', 1, 'every', 60, 'fixed', '2026-01-01T00:00:00Z', 'na', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+                 INSERT INTO automation_pending_start (id, automation_id, role_id, role_name, trigger_id, trigger_name, key, created_at, updated_at)
+                     VALUES (1, 1, 1, '係', 1, '毎時', 'k', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');",
+            )
+            .unwrap();
+
+        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+
+        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        let dropped: i64 = engine
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('automation_trigger') WHERE name = 'waiting_since'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(dropped, 0, "the trigger keeps no time it waited");
+        let trigger = crate::store_engine::read::automation_trigger(engine.conn(), 1).unwrap().expect("the trigger");
+        assert_eq!(trigger.name, "毎時");
+        let pending = crate::store_engine::read::automation_pending_start(engine.conn(), 1).unwrap().expect("kept");
+        assert_eq!((pending.key.as_deref(), pending.run_id, pending.incident_task_id), (Some("k"), None, None));
         std::fs::remove_dir_all(&dir).ok();
     }
 }

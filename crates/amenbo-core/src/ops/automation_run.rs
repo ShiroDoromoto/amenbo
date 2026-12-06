@@ -48,8 +48,9 @@
 //! app's look starts one more where one has ([`top_up`]), so one that ends makes room for the next. The
 //! launch copies each role's headcount from the definition as it opens, and it is changed on the launch
 //! alone from then on ([`launch_headcount_set`]): raised, the seats added take tasks at once; lowered, a
-//! run past it ends as it comes to take its next task. A run a trigger starts ([`fire`]) joins the
-//! launch standing, and opens one where none is. A test run belongs to none.
+//! run past it ends as it comes to take its next task. A trigger ([`fire`]) files a task, or writes a
+//! pending start of a role started by a trigger, which the role's runs take as the tasks are taken
+//! (`AMB-D-1259`); it joins the launch standing, and opens one where none is. A test run belongs to none.
 //!
 //! **A run sits in a seat of one role** ([`AutomationRun::role_id`]). An automation's roles each name the
 //! placement their round starts at, and the run reads that off its version ([`AutomationRunDef::roles`]).
@@ -67,7 +68,8 @@ use serde::Serialize;
 use crate::error::{Error, ErrorCode, Msg, Result};
 use crate::model::{
     ActorKind, Automation, AutomationCfg, AutomationCfgOwner, AutomationEnds, AutomationExit,
-    AutomationLaunch, AutomationLaunchRole, AutomationLaunchStatus, AutomationOwner, AutomationPictureOwner,
+    AutomationLaunch, AutomationLaunchRole, AutomationLaunchStatus, AutomationOwner, AutomationPendingStart,
+    AutomationPictureOwner,
     AutomationPlacement,
     AutomationRole,
     AutomationPort, AutomationPortDirection,
@@ -646,8 +648,8 @@ pub struct Launcher<'a> {
 /// **What a trigger or a test run hands over with a run** — a task, **filed before the run starts**
 /// under a role of the automation, rather than handed to its entry (`AMB-D-1123`): work is handed to an
 /// automation as a task with a role, and each role starts from the tasks of its own waiting to be taken.
-/// The run is then started like any other, in a free seat — the seat of that role where it has one free
-/// ([`file_handed`]).
+/// A test run is then started like any other, in a seat of that role ([`file_handed`]); a trigger's task
+/// waits for a run to take it once there is room ([`fire`], [`top_up`]).
 ///
 /// A trigger hands the title, notes, data and files it says, with the classification and the priority
 /// written on it, the role the task is worked under and its own name for the line the task's timeline
@@ -2300,7 +2302,8 @@ pub enum Started {
     /// **Every role with a seat open would start its round waiting for a task with none to take**, so
     /// no run was made (`AMB-D-1126`). The launch stands open, and a run is started into it once a task
     /// of a role with a free seat turns up ([`top_up`]). Nothing is marked on the automation. So too
-    /// where every role is started by a trigger: a run of it starts once one fires ([`fire`]).
+    /// where every role is started by a trigger: a run of it starts once a trigger aimed at one writes a
+    /// pending start ([`fire`], [`top_up`]).
     Waits(Box<Automation>),
 }
 
@@ -2328,9 +2331,9 @@ impl Started {
 /// `AMB-D-1126`). A run made then would only stand where its round starts, counted among the runs under
 /// way and doing nothing.
 ///
-/// **A role started by a trigger is not one a person's start sits a run in** (`AMB-D-1127`): only a
-/// trigger aimed at it starts its runs ([`fire`]). An automation whose every role is started by a
-/// trigger opens its launch and makes no run ([`Started::Waits`]).
+/// **A role started by a trigger is not one a person's start sits a run in** (`AMB-D-1127`): its runs
+/// start for the pending starts a trigger aimed at it writes ([`fire`], [`top_up`]). An automation whose
+/// every role is started by a trigger opens its launch and makes no run ([`Started::Waits`]).
 pub fn start(
     tx: &WriteTx<'_>,
     automation_id: i64,
@@ -2536,12 +2539,13 @@ fn about_to_take(conn: &Connection, seats: &Seats) -> Result<bool> {
 }
 
 /// **Of these seats, the one whose work has waited longest** (`AMB-D-1145`) — of the sets with work of
-/// their role waiting where their round starts on `pic` ([`RoleWaits`]) and no run of them standing
-/// about to take it ([`about_to_take`]), the one whose work has waited since the earliest
-/// ([`RoleWaits::since`]), with that time. Weighed this way rather than by the order the roles are
-/// defined in, so a role late in a line of work is not left behind the ones before it. Seats whose work
-/// came to wait at the same time go in the order given. `None` where none has work waiting, or where
-/// none of them waits for any.
+/// their role waiting where their round starts on `pic` ([`RoleWaits`]), a task to take or a pending
+/// start, and no run of them standing about to take it ([`about_to_take`]), the one whose work has waited
+/// since the earliest ([`RoleWaits::since`]), with that time. Weighed this way rather than by the order
+/// the roles are defined in, so a role late in a line of work is not left behind the ones before it, and
+/// a role started by a task and one started by a trigger are weighed alike (`AMB-D-1260`). Seats whose
+/// work came to wait at the same time go in the order given. `None` where none has work waiting, or
+/// where none of them waits for any.
 fn with_a_task<'s>(
     conn: &Connection,
     project_id: i64,
@@ -2562,12 +2566,15 @@ fn with_a_task<'s>(
 
 /// **What the seats of one role wait for where its round starts** — the one place a role's waiting is
 /// read: since when it has waited, by [`with_a_task`] and through it [`seat`], [`tops_up`] and
-/// [`yields_at_run_limit`], and what is waiting, by [`launch_state`]. For now that is only the tasks
-/// of the role, for a role whose round starts at the built-in that takes one.
+/// [`yields_at_run_limit`], and what is waiting, by [`launch_state`]. The tasks of a role whose round
+/// starts at the built-in that takes one, and the pending starts of a role started by a trigger.
 enum RoleWaits {
     /// **Its tasks to take** — its round starts at the built-in that takes a task ([`StartBuiltin`]),
     /// for a seat taking tasks of `roles` ([`Seats::roles`]).
     Tasks { roles: Vec<i64>, start: StartBuiltin },
+    /// **Its pending starts** — a role started by a trigger (`AMB-D-1259`), whose round starts by taking
+    /// the one that has waited longest ([`takeable_starts`]).
+    Starts { role_id: i64 },
 }
 
 /// **What is waiting for one role**, as a launch's pane draws it ([`LaunchRoleState`]).
@@ -2575,7 +2582,7 @@ struct RoleWaiting {
     /// [`LaunchRoleState::waiting`].
     waiting: usize,
     /// [`LaunchRoleState::first_waiting`].
-    first_waiting: Vec<WaitingTask>,
+    first_waiting: Vec<WaitingWork>,
     /// [`LaunchRoleState::held_back`].
     held_back: Option<crate::ops::automation_builtin::HeldBack>,
     /// [`LaunchRoleState::awaits_person`].
@@ -2583,10 +2590,14 @@ struct RoleWaiting {
 }
 
 impl RoleWaits {
-    /// **What the seats of `role_id` wait for** where their round starts on `pic` — `None` where it
-    /// starts nowhere on `pic`, or at anything but the built-in that takes a task. The seats of no role
-    /// (`None`) take tasks of no role in particular.
+    /// **What the seats of `role_id` wait for** where their round starts on `pic` — its pending starts
+    /// where it is started by a trigger, its tasks where its round starts at the built-in that takes one,
+    /// and `None` where it starts nowhere on `pic`, or at anything else. The seats of no role (`None`)
+    /// take tasks of no role in particular.
     fn at(conn: &Connection, pic: &Picture, role_id: Option<i64>) -> Result<Option<Self>> {
+        if let Some(role_id) = role_id.filter(|&role| started_by_trigger(pic, Some(role))) {
+            return Ok(start_of(pic, Some(role_id)).map(|_| Self::Starts { role_id }));
+        }
         let Some(start) = start_builtin(conn, pic, role_id)?.filter(StartBuiltin::takes_a_task) else {
             return Ok(None);
         };
@@ -2594,8 +2605,9 @@ impl RoleWaits {
     }
 
     /// **Since when something has waited** in `project_id` (`AMB-D-1145`) — for tasks, the earliest any
-    /// of them came to be takeable ([`crate::ops::automation_builtin::takeable_since`]). `None` where
-    /// nothing waits now.
+    /// of them came to be takeable ([`crate::ops::automation_builtin::takeable_since`]); for pending
+    /// starts, when the oldest a round may take was written (`AMB-D-1260`). `None` where nothing waits
+    /// now.
     fn since(&self, conn: &Connection, project_id: i64) -> Result<Option<Timestamp>> {
         match self {
             Self::Tasks { roles, start } => crate::ops::automation_builtin::takeable_since(
@@ -2605,12 +2617,14 @@ impl RoleWaits {
                 start.builtin.as_deref(),
                 &start.cfg,
             ),
+            Self::Starts { role_id } => Ok(takeable_starts(conn, *role_id)?.first().map(|p| p.created_at)),
         }
     }
 
     /// **What is waiting** in `project_id` for `role_id`, the role a launch's pane draws ([`RoleWaiting`])
-    /// — how many, the first `first` of them in the order the role takes them in (`order`), and, for
-    /// tasks, what keeps the rest from being taken.
+    /// — how many, the first `first` of them in the order the role takes them in (`order` for tasks; the
+    /// one waiting longest first for pending starts), and, for tasks, what keeps the rest from being
+    /// taken.
     fn waiting(
         &self,
         conn: &Connection,
@@ -2631,7 +2645,7 @@ impl RoleWaits {
                 )?;
                 let mut first_waiting = Vec::with_capacity(found.tasks.len());
                 for task in found.tasks {
-                    first_waiting.push(WaitingTask {
+                    first_waiting.push(WaitingWork::Task {
                         from_role_id: passed_from(conn, task.id, role_id)?,
                         task_id: task.id,
                         title: task.title,
@@ -2653,8 +2667,74 @@ impl RoleWaits {
                 let held_back = held.filter(|_| found.total_matched == 0);
                 Ok(RoleWaiting { waiting: found.total_matched, first_waiting, held_back, awaits_person })
             }
+            Self::Starts { role_id } => {
+                let takeable = takeable_starts(conn, *role_id)?;
+                let first_waiting = takeable
+                    .iter()
+                    .take(first)
+                    .map(|pending| WaitingWork::PendingStart {
+                        pending_start_id: pending.id,
+                        trigger_name: pending.trigger_name.clone(),
+                        title: pending.title.clone(),
+                    })
+                    .collect();
+                Ok(RoleWaiting { waiting: takeable.len(), first_waiting, held_back: None, awaits_person: None })
+            }
         }
     }
+}
+
+/// **The pending starts of a role a round may take now** (`AMB-D-1259`), the one waiting longest first —
+/// taken by no round, and not waiting for the task a failed round that held it was filed as until that
+/// task is closed (`AMB-D-1263`). What a run in a seat of the role takes where its round starts
+/// ([`take_start`]).
+pub(crate) fn takeable_starts(conn: &Connection, role_id: i64) -> Result<Vec<AutomationPendingStart>> {
+    let mut found = Vec::new();
+    for pending in read::automation_pending_starts_of_role(conn, role_id)? {
+        if pending.run_id.is_some() {
+            continue;
+        }
+        if let Some(task_id) = pending.incident_task_id {
+            if read::task_status(conn, task_id)?.is_some_and(|status| !status.is_closed()) {
+                continue;
+            }
+        }
+        found.push(pending);
+    }
+    Ok(found)
+}
+
+/// **The role started by a trigger a run sits in** (`AMB-D-1259`) — the role of its seat, as it stands
+/// now, where it is started by a trigger; `None` for a run in the seat of a role started by a task, or of
+/// no role. Its rounds start by taking a pending start of the role ([`take_start`]).
+pub(crate) fn trigger_role_of(conn: &Connection, run: &AutomationRun) -> Result<Option<i64>> {
+    let Some(role_id) = run.role_id else { return Ok(None) };
+    let role = read::automation_role(conn, role_id)?;
+    Ok(role.filter(|role| role.starts_by == RoleStart::Trigger).map(|role| role.id))
+}
+
+/// **Take the pending start a run's next round starts with** (`AMB-D-1264`) — `next`, found waiting
+/// ([`takeable_starts`]). The one the round before held is let go with its files, that round being over
+/// ([`let_go_of_starts`]), and `next` is held by the run from now on, waiting for no failure.
+pub(crate) fn take_start(
+    tx: &WriteTx<'_>,
+    run: &AutomationRun,
+    next: &AutomationPendingStart,
+) -> Result<AutomationPendingStart> {
+    let_go_of_starts(tx, run.id)?;
+    crate::ops::automation::pending_start_hold(tx, next, Some(run.id), None)
+}
+
+/// **Let go of the pending starts a run's round holds**, with their files — the round over, gone on to
+/// the next or ended without failing ([`crate::ops::automation_stop::ended`]). The blobs the files pointed
+/// at go once the transaction commits.
+pub(crate) fn let_go_of_starts(tx: &WriteTx<'_>, run_id: i64) -> Result<()> {
+    let mut orphaned = Vec::new();
+    for held in read::automation_pending_starts_taken_by(tx.conn(), run_id)? {
+        orphaned.extend(crate::ops::automation::pending_start_delete(tx, held.id)?);
+    }
+    tx.let_blobs_go(orphaned);
+    Ok(())
 }
 
 /// **The picture `reads` names, and the saved version it is** — `None` for the draft. An automation
@@ -2683,8 +2763,8 @@ fn never_saved(automation: &Automation) -> Error {
     not_ready("launch", &automation.name, &[Unmet::NeverSaved])
 }
 
-/// [`launch`], with what a trigger or a test run handed over along with it ([`HandedAtLaunch`]). What
-/// was handed is filed as a task before the run is written ([`file_handed`]).
+/// [`launch`], with what was handed over along with it ([`HandedAtLaunch`]). What was handed is filed as
+/// a task before the run is written ([`file_handed`]).
 pub fn launch_handing(
     tx: &WriteTx<'_>,
     automation_id: i64,
@@ -2722,28 +2802,16 @@ pub(crate) fn launch_in_seat_past_the_limit(
 }
 
 /// **What the triggers say on one look** ([`triggers_due`]): the triggers due now, the ones due but for
-/// what their scripts say, since when each of those has waited, the ones held back by the run limit alone,
-/// and when the soonest of the rest is. Each is named by its own id — an automation may have several, and
-/// each is asked and fired on its own.
+/// what their scripts say, and when the soonest of the rest is. Each is named by its own id — an
+/// automation may have several, and each is asked and fired on its own.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TriggersDue {
     /// The triggers to [`fire`], oldest automation first and then in their order.
     pub due: Vec<i64>,
     /// The triggers due but for their scripts, in the same order, each with them: run them outside any
-    /// write ([`ask_trigger`]), and [`fire`] the trigger only where they said to file a task, handing it
-    /// what they said.
+    /// write ([`ask_trigger`]), and [`fire`] the trigger only where they said to start, handing it what
+    /// they said.
     pub ask: Vec<(i64, TriggerScripts)>,
-    /// **Since when each trigger of `due` and `ask` has waited** (`AMB-D-1145`) — since the run limit
-    /// alone first held it back ([`crate::model::AutomationTrigger::waiting_since`]), or `now` where it did
-    /// not. A look starts the runs of the triggers and of the launches with a task waiting
-    /// ([`TopUpDue::since`]) longest waiting first, so neither always goes before the other.
-    pub since: BTreeMap<i64, Timestamp>,
-    /// **The triggers held back by the run limit alone with no time kept yet** ([`TriggerHeld::AtRunLimit`])
-    /// — keep `now` on them ([`trigger_waits`]), so they are weighed from it once there is room.
-    pub waiting: Vec<i64>,
-    /// **The triggers keeping a time they waited that are waiting no more** — not due, or held back by
-    /// anything else than the run limit: clear it ([`trigger_waits`]).
-    pub waiting_no_more: Vec<i64>,
     /// When the next trigger not yet due is, or `None` where there is none — so a look can sleep no
     /// longer than that.
     pub next_at: Option<Timestamp>,
@@ -2751,121 +2819,95 @@ pub struct TriggersDue {
 
 /// **Which triggers are due at `now`** — the first part of each, asked of every enabled trigger of an
 /// automation that may be started by one ([`read::automations_triggered`]), which leaves out a stopped
-/// one. One nobody has saved starts no run, so the triggers of it that are due are passed over. One held
-/// back ([`TriggerHeld`]) — by its role stopped, by a failure it filed still open, by the runs
-/// under way in its role's seats or in the whole automation, or by its condition — is not due: it would
-/// decide not to start, so a look need not open a write to hear it say so. One with a script — one that asks
-/// whether to start, or one that writes what it says — is put in `ask` rather than `due`: its program may run
-/// for hours, so it is not run here. It writes nothing: [`fire`] asks all of it again, in the transaction it
-/// writes in.
-///
-/// **One held back by the run limit alone is waiting** (`AMB-D-1145`): it would start but for the runs of
-/// the whole automation under way. Since when is kept on it ([`TriggersDue::waiting`]), and cleared once it
-/// is waiting so no more ([`TriggersDue::waiting_no_more`]) — whatever automation it is of, a stopped one
-/// among them.
+/// one. One nobody has saved starts nothing, so the triggers of it that are due are passed over. One held
+/// back ([`TriggerHeld`]) — by its role stopped, by a pending start it wrote still left, by the runs in
+/// its role's seats where it is an `idle`, or by its condition — is not due: it would decide not to
+/// start, so a look need not open a write to hear it say so. Neither its role's free seats nor the most
+/// runs that go at once hold it back (`AMB-D-1260`): they make the run wait, not the start. One with a
+/// script — one that asks whether to start, or one that writes what it says — is put in `ask` rather
+/// than `due`: its program may run for hours, so it is not run here. It writes nothing: [`fire`] asks
+/// all of it again, in the transaction it writes in.
 pub fn triggers_due(conn: &Connection, now: Timestamp) -> Result<TriggersDue> {
     let mut found = TriggersDue::default();
-    let mut waits = BTreeSet::new();
     for automation in read::automations_triggered(conn)? {
         let enabled = || automation.triggers.iter().filter(|t| t.enabled);
         let (seats, paused) = if enabled().any(|t| t.next_at <= now) {
-            // One nobody has saved starts no run, so it is passed over rather than stopping the look.
+            // One nobody has saved starts nothing, so it is passed over rather than stopping the look.
             let Some((pic, _)) = newest_saved(conn, &automation)? else { continue };
-            let total = run_total(conn, automation.id, &pic)?;
-            (Some((seats_of(conn, automation.id, &pic)?, total, pic)), launch_paused(conn, automation.id)?)
+            (Some((seats_of(conn, automation.id, &pic)?, pic)), launch_paused(conn, automation.id)?)
         } else {
             (None, false)
         };
         for trigger in enabled() {
-            if let (true, Some((seats, total, pic))) = (trigger.next_at <= now, &seats) {
-                let room = room_of(seats, total, trigger_role(pic, trigger));
-                let failure = open_failure(conn, trigger.id)?;
-                // Its tasks are counted only once nothing else holds it back but the run limit, which is
-                // weighed last. A condition that no longer reads (an axis it names gone since) is left for
-                // `fire` to refuse, as a launch refused is, rather than stopping every other trigger on
-                // this look.
-                let held_by = |condition: Option<&ConditionCount>| {
-                    held(&automation, trigger, room, paused, failure, condition, now)
-                };
+            if let (true, Some((seats, pic))) = (trigger.next_at <= now, &seats) {
+                let room = room_of(seats, trigger_role(pic, trigger));
+                let left = pending_left(conn, trigger)?;
+                // Its tasks are counted only once nothing cheaper holds it back. A condition that no
+                // longer reads (an axis it names gone since) is left for `fire` to refuse, as a launch
+                // refused is, rather than stopping every other trigger on this look.
+                let held_by =
+                    |condition: Option<&ConditionCount>| held(&automation, trigger, room, paused, left, condition, now);
                 let holds = match held_by(None) {
-                    None | Some(TriggerHeld::AtRunLimit { .. }) => {
-                        match condition_count(conn, automation.project_id, trigger) {
-                            Ok(condition) => held_by(condition.as_ref()),
-                            Err(_) => held_by(None),
-                        }
-                    }
+                    None => match condition_count(conn, automation.project_id, trigger) {
+                        Ok(condition) => held_by(condition.as_ref()),
+                        Err(_) => None,
+                    },
                     other => other,
                 };
-                match holds {
-                    None => {
-                        match TriggerScripts::of(trigger) {
-                            Some(scripts) => found.ask.push((trigger.id, scripts)),
-                            None => found.due.push(trigger.id),
-                        }
-                        found.since.insert(trigger.id, trigger.waiting_since.unwrap_or(now));
-                        waits.insert(trigger.id);
+                if holds.is_none() {
+                    match TriggerScripts::of(trigger) {
+                        Some(scripts) => found.ask.push((trigger.id, scripts)),
+                        None => found.due.push(trigger.id),
                     }
-                    Some(TriggerHeld::AtRunLimit { .. }) => {
-                        if trigger.waiting_since.is_none() {
-                            found.waiting.push(trigger.id);
-                        }
-                        waits.insert(trigger.id);
-                    }
-                    Some(_) => {}
                 }
             } else if found.next_at.is_none_or(|soonest| trigger.next_at < soonest) {
                 found.next_at = Some(trigger.next_at);
             }
         }
     }
-    found.waiting_no_more =
-        read::automation_trigger_ids_waiting(conn)?.into_iter().filter(|id| !waits.contains(id)).collect();
     Ok(found)
 }
 
-/// **Keep `now` on the triggers `waiting`, and clear the time kept on the ones `no_more`**
-/// ([`crate::model::AutomationTrigger::waiting_since`], [`TriggersDue`]) — what a look found of the run
-/// limit holding them back. One `waiting` that keeps a time already keeps it, and one taken away since
-/// writes nothing. Nothing else of a trigger moves.
-pub fn trigger_waits(tx: &WriteTx<'_>, waiting: &[i64], no_more: &[i64], now: Timestamp) -> Result<()> {
-    let marks = waiting.iter().map(|&id| (id, Some(now))).chain(no_more.iter().map(|&id| (id, None)));
-    for (id, since) in marks {
-        let Some(trigger) = read::automation_trigger(tx.conn(), id)? else { continue };
-        if since.is_some() == trigger.waiting_since.is_some() {
-            continue;
-        }
-        let after = crate::model::AutomationTrigger { waiting_since: since, ..trigger.clone() };
-        crate::ops::emit_update(tx, record::automation_trigger(&trigger), record::automation_trigger(&after))?;
-    }
-    Ok(())
+/// **What a trigger did where it started** ([`fire`]).
+#[derive(Clone, Debug)]
+pub enum Fired {
+    /// **It filed this task** for the role it is aimed at, one started by a task, or for the automation's
+    /// first role where it names none (`AMB-D-1142`). A run takes it once a seat of the role is free and
+    /// the run limit leaves room ([`top_up`]).
+    Task { task_id: i64 },
+    /// **It wrote this pending start** of the role it is aimed at, one started by a trigger
+    /// (`AMB-D-1259`). A run in a seat of the role takes it once one is free and the run limit leaves
+    /// room ([`top_up`]).
+    PendingStart(Box<AutomationPendingStart>),
 }
 
-/// **Fire one trigger of an automation** at `now`: decide whether to start, write what it says, and
-/// start a run of the automation — `Some(run)` when it did, `None` when it decided not to.
+/// **Fire one trigger of an automation** at `now`: decide whether to start, and write what it says — a
+/// task filed or a pending start written ([`Fired`]), `None` when it decided not to. It starts no run
+/// itself: whether or not a seat of its role is free, and whether or not the automation is at the most
+/// runs that go at once, it starts the same way (`AMB-D-1259`, `AMB-D-1260`), and the run waits for room
+/// instead — started by the launch standing, which it opens where none is ([`join_launch`], [`top_up`]).
 ///
 /// **A trigger aimed at a role started by a trigger files no task** (`AMB-D-1127`,
-/// [`started_by_trigger`]): the run is started straight into a seat of that role, and walks from where
-/// its round starts with no task. One aimed at a role started by a task, or at no role, files a task
-/// for the run to take (`AMB-D-1142`), as below.
+/// [`started_by_trigger`]): it writes a pending start of the role, which a round of a run in one of the
+/// role's seats takes. One aimed at a role started by a task, or at no role, files a task for a run to
+/// take (`AMB-D-1142`), as below.
 ///
 /// 1. **Whether to start.** Not while anything holds it back ([`TriggerHeld`]): not before the
 ///    trigger's `next_at`, not while the launch standing is paused, not while its role is stopped
-///    taking tasks for the launch, not while a failure filed for a run it started is open
-///    (`AMB-D-1128`, [`open_failure`]), and not while the seats of its role say no (`AMB-D-1123`,
-///    [`room_of`]): an `every` or a `tasks` waits while every seat of the role is
-///    taken, where a task filed would have no run to go to, and an `idle` waits until none of them is.
-///    Nor while the automation has as many runs under way as the most that go at once (`AMB-D-1145`,
-///    [`RunTotal`]), whatever its role's seats. Nor while its condition does not hold. One with a script
-///    files one only where `said` was heard from those very scripts — the ones [`ask_trigger`] ran outside
-///    this write — so one rewritten since they were asked files nothing. A trigger not enabled files none,
-///    nor does one of an archived automation, a stopped one or one kept for export only, nor one taken away
+///    taking tasks for the launch, not while a pending start it wrote is left where it is an `idle`, a
+///    `tasks` or a `script` (`AMB-D-1262`, [`pending_left`]), and, for an `idle`, not while a seat of its
+///    role is taken ([`has_room`]). Nor while its condition does not hold. One with a script starts only
+///    where `said` was heard from those very scripts — the ones [`ask_trigger`] ran outside this write —
+///    so one rewritten since they were asked starts nothing. A trigger not enabled starts nothing, nor
+///    does one of an archived automation, a stopped one or one kept for export only, nor one taken away
 ///    since it was found due.
 ///    One whose file or files were read for another trigger than the one that stands now — `from_file`
 ///    read from another path than it names, `files` naming other paths than it hands on, or other files
 ///    than its program left — starts nothing either. Nor, aimed at a role started by a trigger, while a
-///    run of that role started with the same key as the one it hands on is running or paused
-///    (`AMB-D-1137`) — matched here, in the write that would start the run. One that hands on no key is
-///    not held by it, nor one that files a task, which passes its key over (`AMB-D-1142`).
+///    run of that role started with the same key as the one it hands on is running or paused, or a
+///    pending start of the role with the same key is left (`AMB-D-1261`) — matched here, in the write
+///    that would write it. One that hands on no key is not held by it, nor one that files a task, which
+///    passes its key over (`AMB-D-1142`).
 /// 2. **What it hands on** ([`crate::model::TriggerTask`]): the title, notes, data, key and files
 ///    written on the trigger, the ones its file said as [`read_trigger_file`] read it outside this
 ///    write, into `from_file`, or the title, notes, data and key its program wrote in `said`
@@ -2873,31 +2915,27 @@ pub fn trigger_waits(tx: &WriteTx<'_>, waiting: &[i64], no_more: &[i64], now: Ti
 ///    the files that program left, as [`take_in_program_files`] took them in. The files named by their paths are read by
 ///    [`read_trigger_files`] outside this write (`AMB-D-1134`); all of them come in `files`. One that
 ///    files a task with a blank title is an error ([`untitled`]), as a launch refused is.
-/// 3. **The task, then the run.** For a role started by a trigger, no task. Otherwise the task is filed
-///    before the run, waiting under the trigger's role
-///    to be taken — the automation's first role where the trigger names none — and given to the AI, with
-///    a line in its timeline naming the trigger ([`crate::activity_log::event::task_filed_by_trigger`]).
-///    It carries what the trigger hands on (`AMB-D-1136`): the data at the end of its notes in a JSON
-///    code block, the files attached to it, and the classification and priority written on the trigger.
-///    An axis the project requires that the classification leaves with no value is an error
-///    ([`crate::ops::automation::trigger_axis_empty`]), and so files nothing; the key its program wrote is
-///    not used (`AMB-D-1142`).
-///    The run is a launch like any other ([`launch_handing`]), joining the launch standing, of the newest
-///    saved version, sitting in the seat of the task's role ([`file_handed`]) — or of the trigger's role
-///    where it is started by a trigger, the run then naming the trigger
-///    ([`AutomationRun::trigger_id`]). What `by` says is passed on as it stands.
-/// 4. **What it handed on, kept on the run** (`AMB-D-1133`, [`keep_what_was_handed`]): the trigger's
-///    name, the title, notes and data in the run's own columns, and the files attached to the run —
-///    whichever way the run was started — and the key, only where the run was started straight into a
-///    role started by a trigger.
+/// 3. **The launch checks, then the task or the pending start.** The automation is asked what a launch
+///    of it is asked ([`launchable_now`]), so a picture that could not be launched files nothing. For a
+///    role started by a trigger, the pending start keeps all it hands on — the title, notes, data and
+///    key in its row, the files attached to it — and the round that takes it reads them from there
+///    (`AMB-D-1264`, [`crate::ops::automation::pending_start_add`]). Otherwise the task is filed waiting
+///    under the trigger's role to be taken — the automation's first role where the trigger names none —
+///    and given to the AI, with a line in its timeline naming the trigger
+///    ([`crate::activity_log::event::task_filed_by_trigger`]). It carries what the trigger hands on
+///    (`AMB-D-1136`): the data at the end of its notes in a JSON code block, the files attached to it,
+///    and the classification and priority written on the trigger. An axis the project requires that the
+///    classification leaves with no value is an error ([`crate::ops::automation::trigger_axis_empty`]),
+///    and so files nothing; the key its program wrote is not used (`AMB-D-1142`). Either way, in the
+///    same write, the launch standing is joined, or opened by `by` where none is ([`join_launch`]), so the
+///    look tops it up once there is room.
 ///
-/// **A time it decides no leaves nothing**: no task, no run, and `next_at` where it was, so the next
-/// look asks again. A launch refused by its checks is an error, and the transaction it is written in
-/// takes nothing with it either. Only a run started moves this trigger's `next_at` on, counted from
-/// `now` rather than from when it was due, so an app that was closed for a day files one task when it
-/// comes back rather than a day's worth, sets its `last_filed_at` to `now`, and clears the last time
-/// it could not start one ([`refused`]) and since when it waited ([`trigger_waits`]). The automation's
-/// other triggers are left as they were.
+/// **A time it decides no leaves nothing**: no task, no pending start, and `next_at` where it was, so the
+/// next look asks again. A launch refused by its checks is an error, and the transaction it is written in
+/// takes nothing with it either. Only a time it starts moves this trigger's `next_at` on, counted from
+/// `now` rather than from when it was due, so an app that was closed for a day starts once when it comes
+/// back rather than a day's worth, sets its `last_filed_at` to `now`, and clears the last time it could
+/// not start ([`refused`]). The automation's other triggers are left as they were.
 pub fn fire(
     tx: &WriteTx<'_>,
     trigger_id: i64,
@@ -2906,23 +2944,22 @@ pub fn fire(
     said: Option<&ScriptsSaid>,
     from_file: Option<&TriggerFileSaid>,
     files: &[TriggerFileRead],
-) -> Result<Option<AutomationRun>> {
+) -> Result<Option<Fired>> {
     let Some(trigger) = read::automation_trigger(tx.conn(), trigger_id)? else { return Ok(None) };
     let automation_id = trigger.automation_id;
     let automation =
         read::automation(tx.conn(), automation_id)?.ok_or_else(|| not_found("automation", automation_id))?;
     let (pic, _) = definition(tx.conn(), &automation, ReadsFrom::Saved)?;
-    let total = run_total(tx.conn(), automation_id, &pic)?;
-    let room = room_of(&seats_of(tx.conn(), automation_id, &pic)?, &total, trigger_role(&pic, &trigger));
+    let room = room_of(&seats_of(tx.conn(), automation_id, &pic)?, trigger_role(&pic, &trigger));
     let paused = launch_paused(tx.conn(), automation_id)?;
-    let failure = open_failure(tx.conn(), trigger.id)?;
-    if held(&automation, &trigger, room, paused, failure, None, now).is_some() {
+    let left = pending_left(tx.conn(), &trigger)?;
+    if held(&automation, &trigger, room, paused, left, None, now).is_some() {
         return Ok(None);
     }
     let condition = condition_count(tx.conn(), automation.project_id, &trigger)?;
     let program_wrote = said.and_then(|said| said.handed(&trigger.task));
     let program_files = program_wrote.into_iter().flat_map(|wrote| wrote.files.iter().map(|(name, _)| name));
-    if held(&automation, &trigger, room, paused, failure, condition.as_ref(), now).is_some()
+    if held(&automation, &trigger, room, paused, left, condition.as_ref(), now).is_some()
         || TriggerScripts::of(&trigger).is_some_and(|scripts| said.map(|said| &said.scripts) != Some(&scripts))
         || !files.iter().filter_map(|f| f.path.as_ref()).eq(trigger_files(&trigger.task, from_file))
         || !files.iter().filter(|f| f.path.is_none()).map(|f| &f.filename).eq(program_files)
@@ -2949,29 +2986,30 @@ pub fn fire(
         return Err(untitled(&trigger.task));
     }
     let started_into = trigger.role_id.filter(|&role| started_by_trigger(&pic, Some(role)));
-    // The key counts only where the run is started straight into the role; one filing a task passes it
-    // over (`AMB-D-1142`).
-    let key = key.filter(|_| started_into.is_some());
+    // The key counts only where a pending start is written; one filing a task passes it over
+    // (`AMB-D-1142`).
+    let key = key.as_deref().and_then(crate::ops::automation::checked_trigger_key).filter(|_| started_into.is_some());
     if let (Some(role), Some(key)) = (started_into, key.as_deref()) {
-        if !read::automation_run_ids_under_way_with_key(tx.conn(), automation_id, role, key)?.is_empty() {
+        if !read::automation_run_ids_under_way_with_key(tx.conn(), automation_id, role, key)?.is_empty()
+            || !read::automation_pending_start_ids_with_key(tx.conn(), role, key)?.is_empty()
+        {
             return Ok(None);
         }
     }
-    let run = match started_into {
+    let (automation, pic, _) = launchable_now(tx, automation_id, by, |_| true)?;
+    let fired = match started_into {
         Some(role) => {
-            let started = launch_asking(
-                tx,
-                automation_id,
-                by,
-                &HandedAtLaunch::default(),
-                Sit::Role(role),
-                false,
-                |_| true,
-            )?
-            .run()?;
-            let named = AutomationRun { trigger_id: Some(trigger.id), ..started.clone() };
-            crate::ops::emit_update(tx, record::automation_run(&started), record::automation_run(&named))?;
-            named
+            let new = crate::ops::automation::NewPendingStart {
+                role_id: role,
+                trigger_id: trigger.id,
+                key: key.as_deref().unwrap_or_default(),
+                title: &title,
+                notes: &notes,
+                data: data.as_deref().unwrap_or_default(),
+                files,
+            };
+            let created_by = by.by.unwrap_or(ActorKind::Ai);
+            Fired::PendingStart(Box::new(crate::ops::automation::pending_start_add(tx, &new, created_by)?))
         }
         None => {
             let handed = HandedAtLaunch {
@@ -2985,35 +3023,28 @@ pub fn fire(
                 role_id: trigger.role_id,
                 trigger: Some(trigger.name.clone()),
             };
-            launch_handing(tx, automation_id, by, &handed)?
+            let filed = file_handed(tx, &automation, &pic, by, &handed)?;
+            let task_id = filed.map(|filed| filed.task_id).ok_or_else(|| untitled(&trigger.task))?;
+            Fired::Task { task_id }
         }
     };
-    let handed = Handed {
-        trigger: &trigger.name,
-        title: &title,
-        notes: &notes,
-        data: data.as_deref(),
-        key: key.as_deref(),
-        files,
-    };
-    let run = keep_what_was_handed(tx, run.id, &handed, by.by.unwrap_or(ActorKind::Ai))?;
+    join_launch(tx, &automation, &pic, by.by)?;
     let after = crate::model::AutomationTrigger {
         next_at: trigger.when.after(now),
         last_filed_at: Some(now),
         last_refused: None,
-        waiting_since: None,
         updated_at: now,
         ..trigger.clone()
     };
     crate::ops::emit_update(tx, record::automation_trigger(&trigger), record::automation_trigger(&after))?;
-    Ok(Some(run))
+    Ok(Some(fired))
 }
 
-/// **Keep on trigger `trigger_id` that it was to start a run at `now` and could not, and why**
+/// **Keep on trigger `trigger_id` that it was to start at `now` and could not, and why**
 /// (`AMB-D-1136`) — what `why` says ([`crate::model::Refused::of`]), in place of the last time it could
-/// not. Written in a write of its own, as the one that would have started the run takes everything it
-/// wrote with it. Nothing else of the trigger moves: its `next_at` stays where it was, so it is asked
-/// again. A trigger taken away since writes nothing.
+/// not. Written in a write of its own, as the one that would have started takes everything it wrote with
+/// it. Nothing else of the trigger moves: its `next_at` stays where it was, so it is asked again. A
+/// trigger taken away since writes nothing.
 pub fn refused(tx: &WriteTx<'_>, trigger_id: i64, why: &Error, now: Timestamp) -> Result<()> {
     let Some(trigger) = read::automation_trigger(tx.conn(), trigger_id)? else { return Ok(()) };
     let after = crate::model::AutomationTrigger {
@@ -3022,55 +3053,6 @@ pub fn refused(tx: &WriteTx<'_>, trigger_id: i64, why: &Error, now: Timestamp) -
         ..trigger.clone()
     };
     crate::ops::emit_update(tx, record::automation_trigger(&trigger), record::automation_trigger(&after))
-}
-
-/// **What a trigger handed on to the run it started** ([`fire`]) — its name, and the title, notes, data,
-/// key and files it handed. The key is `None` where the run is not started straight into a role started
-/// by a trigger (`AMB-D-1142`).
-struct Handed<'a> {
-    trigger: &'a str,
-    title: &'a str,
-    notes: &'a str,
-    data: Option<&'a str>,
-    key: Option<&'a str>,
-    files: &'a [TriggerFileRead],
-}
-
-/// **Keep on run `run_id` what the trigger that started it handed on** (`AMB-D-1133`) — the trigger's
-/// name in [`AutomationRun::start_trigger`], the title, notes, data and key in the run's own columns
-/// (blank kept as none), and each file attached to the run
-/// ([`crate::model::AttachmentTarget::AutomationRun`]) in the order the trigger names them, as
-/// `created_by` attached it. Answers the run as it then stands.
-fn keep_what_was_handed(
-    tx: &WriteTx<'_>,
-    run_id: i64,
-    handed: &Handed<'_>,
-    created_by: ActorKind,
-) -> Result<AutomationRun> {
-    let before = read::automation_run(tx.conn(), run_id)?.ok_or_else(|| not_found("automation run", run_id))?;
-    let kept = |text: &str| (!text.trim().is_empty()).then(|| text.to_string());
-    let after = AutomationRun {
-        start_trigger: Some(handed.trigger.to_string()),
-        start_title: kept(handed.title.trim()),
-        start_notes: kept(handed.notes),
-        start_data: handed.data.and_then(kept),
-        start_key: handed.key.and_then(kept),
-        ..before.clone()
-    };
-    crate::ops::emit_update(tx, record::automation_run(&before), record::automation_run(&after))?;
-    for file in handed.files {
-        crate::ops::attachment::add_blob(
-            tx,
-            crate::model::AttachmentTarget::AutomationRun,
-            run_id,
-            &file.blob.hash,
-            &file.filename,
-            file.mime.as_deref(),
-            i64::try_from(file.blob.size_bytes).unwrap_or(i64::MAX),
-            created_by,
-        )?;
-    }
-    Ok(after)
 }
 
 /// **Where a run in the seats of `role_id` starts its rounds on `pic`** (`AMB-D-1123`) — the placement
@@ -3082,8 +3064,8 @@ fn start_of(pic: &Picture, role_id: Option<i64>) -> Option<&AutomationPlacement>
 }
 
 /// **Whether the seats of `role_id` are a role started by a trigger on `pic`** ([`RoleStart::Trigger`],
-/// `AMB-D-1127`) — only a trigger aimed at it starts a run there ([`fire`]), never a person's start nor
-/// [`top_up`]. The seats of no role are not.
+/// `AMB-D-1127`) — a run sits there only for a pending start a trigger aimed at it wrote ([`fire`]),
+/// started by [`top_up`], never by a person's start. The seats of no role are not.
 fn started_by_trigger(pic: &Picture, role_id: Option<i64>) -> bool {
     pic.roles().iter().any(|r| Some(r.id) == role_id && r.starts_by == RoleStart::Trigger)
 }
@@ -3132,8 +3114,8 @@ fn seat_roles(pic: &Picture) -> Vec<Option<i64>> {
 }
 
 /// **The role a run launched from `pic` sits in** ([`AutomationRun::role_id`]) — of the seats it may
-/// take (`open`, in the order the roles are defined in), the one whose task to take where its round
-/// starts has waited longest ([`with_a_task`]), or the first of them where none has one. `None` for the
+/// take (`open`, in the order the roles are defined in), the one whose work to take where its round
+/// starts has waited longest ([`with_a_task`]), or the first of them where none has any. `None` for the
 /// seats of no role. `open` is never empty.
 fn seat(conn: &Connection, project_id: i64, pic: &Picture, open: &[&Seats]) -> Result<Option<i64>> {
     let Some(first) = open.first() else { return Ok(None) };
@@ -3164,12 +3146,13 @@ fn waits_at_every_start(conn: &Connection, project_id: i64, pic: &Picture, open:
 }
 
 /// **End a run that came to the built-in that takes a task with none to take, as one that found
-/// nothing to do** (`AMB-D-1126`, `AMB-D-1130`) — where the run came back to where its round starts.
+/// nothing to do** (`AMB-D-1126`, `AMB-D-1130`) — where the run came back to where its round starts —
+/// and so a run of a role started by a trigger with no pending start to take there (`AMB-D-1259`).
 ///
 /// **The run completes** there, its step never opened: it found nothing to do. It holds no task, so
 /// there is none to hand back. Nothing is marked on the automation: the run's seat is free again, and
-/// the launch standing fills it once a task of that role turns up ([`top_up`]). So waiting leaves no
-/// run standing, counted among those under way, and no step or stretch.
+/// the launch standing fills it once a task or a pending start of that role turns up ([`top_up`]). So
+/// waiting leaves no run standing, counted among those under way, and no step or stretch.
 pub(crate) fn end_with_no_task(tx: &WriteTx<'_>, run: AutomationRun) -> Result<AutomationRun> {
     let ended = crate::ops::automation_stop::ended(tx, run, crate::ops::automation_stop::Ending::Completed)?;
     Ok(ended.run)
@@ -3243,9 +3226,10 @@ pub(crate) fn launches_to_top_up(conn: &Connection, launches: &[i64]) -> Result<
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TopUpDue {
     pub launch_id: i64,
-    /// Since when the task the run would take has stood takeable — that of the role that has waited
-    /// longest ([`with_a_task`]). What a look weighs it by against the triggers waiting for the same
-    /// room ([`TriggersDue::since`]), longest waiting first (`AMB-D-1145`).
+    /// Since when the work the run would take has waited — the task of the role that has waited longest
+    /// since it stood takeable, or the pending start since it was written ([`with_a_task`]). What a look
+    /// weighs it by against the other launches waiting for room, longest waiting first (`AMB-D-1145`,
+    /// `AMB-D-1260`).
     pub since: Timestamp,
 }
 
@@ -3265,14 +3249,16 @@ pub fn top_ups_due(conn: &Connection, launches: &[i64]) -> Result<Vec<TopUpDue>>
 
 /// **Whether a launch may be given one more run now, and since when that run has waited.** It is
 /// running, and its automation is neither archived, stopped nor kept for export only. And one of the
-/// automation's roles has a free seat ([`seats`]), its round starting, in the newest saved version, at the
-/// built-in that takes a task — a role starting anywhere else is never topped up, its run walking the
-/// picture once — a task of its own to take there, and no run of it standing about to take one, which
-/// would take the task found here ([`with_a_task`]). Where several have, the one whose task has waited
-/// longest is the one answered. The seats are as many as the launch holds for each role ([`seats`]), so a
-/// headcount raised on the launch takes hold at once ([`launch_headcount_set`]). Nor while the
-/// automation has as many runs under way as the most that go at once (`AMB-D-1145`, [`RunTotal`]),
-/// whatever seats are free: nothing is written of it, and the next look asks again.
+/// automation's roles has a free seat ([`seats`]), work of its own waiting where its round starts in the
+/// newest saved version — a task to take at the built-in that takes one, or, for a role started by a
+/// trigger, a pending start (`AMB-D-1259`); a role starting anywhere else is never topped up, its run
+/// walking the picture once — and no run of it standing about to take it, which would take the work found
+/// here ([`with_a_task`]). Where several have, the one whose work has waited longest is the one answered,
+/// a task and a pending start weighed alike (`AMB-D-1260`). The seats are as many as the launch holds for
+/// each role ([`seats`]), so a headcount raised on the launch takes hold at once
+/// ([`launch_headcount_set`]). Nor while the automation has as many runs under way as the most that go at
+/// once (`AMB-D-1145`, [`RunTotal`]), whatever seats are free: nothing is written of it, and the next look
+/// asks again.
 fn tops_up(conn: &Connection, launch_id: i64) -> Result<Option<Timestamp>> {
     let Some(launch) = read::automation_launch(conn, launch_id)? else { return Ok(None) };
     if launch.status != AutomationLaunchStatus::Running {
@@ -3291,13 +3277,14 @@ fn tops_up(conn: &Connection, launch_id: i64) -> Result<Option<Timestamp>> {
     Ok(with_a_task(conn, automation.project_id, &pic, &free)?.map(|(_, since)| since))
 }
 
-/// **Start one more run in a running launch**, where a role has a free seat and a task to take
-/// ([`tops_up`]) — the run sitting in that role's seat ([`seat`]), never in a role started by a
-/// trigger, `Some(run)` where it did, `None` where there was nothing to start, and nothing is
-/// written then. This is how one launch keeps its runs going side by side, and how a run that ended
-/// makes room for the next.
+/// **Start one more run in a running launch**, where a role has a free seat and work to take
+/// ([`tops_up`]) — a task, or a pending start of a role started by a trigger — the run sitting in the
+/// seat of the role whose work has waited longest ([`seat`]), `Some(run)` where it did, `None` where
+/// there was nothing to start, and nothing is written then. This is how one launch keeps its runs going
+/// side by side, how a run that ended makes room for the next, and how a trigger's start comes to a
+/// run (`AMB-D-1259`). The run takes its work where its round starts.
 ///
-/// The run is a launch like any other ([`launch_handing`]) of the newest saved version, with nothing
+/// The run is a launch like any other ([`launch_asking`]) of the newest saved version, with nothing
 /// handed to it, joining this launch, and started by whoever opened the launch: it is the same press. A
 /// launch its checks refuse is an error, and the transaction takes nothing with it.
 pub fn top_up(tx: &WriteTx<'_>, launch_id: i64, by: &Launcher<'_>) -> Result<Option<AutomationRun>> {
@@ -3306,7 +3293,9 @@ pub fn top_up(tx: &WriteTx<'_>, launch_id: i64, by: &Launcher<'_>) -> Result<Opt
     }
     let launch = read::automation_launch(tx.conn(), launch_id)?.ok_or_else(|| not_found("launch", launch_id))?;
     let by = Launcher { by: launch.started_by_kind, ..*by };
-    launch_handing(tx, launch.automation_id, &by, &HandedAtLaunch::default()).map(Some)
+    launch_asking(tx, launch.automation_id, &by, &HandedAtLaunch::default(), Sit::Waiting, false, |_| true)?
+        .run()
+        .map(Some)
 }
 
 /// **How many are in one role for one launch, beside its definition** ([`launch_headcounts`]) — what the
@@ -3403,7 +3392,8 @@ pub fn launch_limit(conn: &Connection, launch_id: i64) -> Result<LaunchLimit> {
     })
 }
 
-/// **How many of a role's tasks waiting to be taken a launch's pane names** — the rest it counts.
+/// **How many of a role's tasks or pending starts waiting to be taken a launch's pane names** — the rest
+/// it counts.
 pub const WAITING_NAMED: usize = 3;
 
 /// **One launch as its pane draws it, read at once** ([`launch_state`]): the launch, the automation it
@@ -3430,21 +3420,24 @@ pub struct LaunchState {
     pub attention: Vec<LaunchAttention>,
 }
 
-/// **One role of a launch** — what it is, how many are in it ([`RoleHeadcount`]), and the tasks waiting
-/// for it to take.
+/// **One role of a launch** — what it is, how many are in it ([`RoleHeadcount`]), and the tasks or the
+/// pending starts waiting for it to take.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct LaunchRoleState {
     pub name: String,
     /// The icon it is drawn with, by the name the GUI knows it under. `None` for none chosen.
     pub icon: Option<String>,
     pub headcount: RoleHeadcount,
-    /// **How many of its tasks are waiting to be taken** — the ones a seat of it would take where its
-    /// round starts now ([`start_of`]): not started, ready, and matching the filter the "take a task"
-    /// built-in placed there is answered with. A task a seat has taken is under way, and not among them.
-    /// None for a role no round starts at, and where its round starts at no "take a task".
+    /// **How many of its tasks or pending starts are waiting to be taken** — the ones a seat of it would
+    /// take where its round starts now ([`start_of`]). For a role started by a task, its tasks not
+    /// started, ready, and matching the filter the "take a task" built-in placed there is answered with;
+    /// for a role started by a trigger, its pending starts taken by no round and waiting for no failure
+    /// ([`takeable_starts`], `AMB-D-1259`). One a seat has taken is under way, and not among them. None
+    /// for a role no round starts at, and where a role started by a task starts at no "take a task".
     pub waiting: usize,
-    /// The first [`WAITING_NAMED`] of them, in the order the role takes them in.
-    pub first_waiting: Vec<WaitingTask>,
+    /// The first [`WAITING_NAMED`] of them, in the order the role takes them in — tasks for a role
+    /// started by a task, pending starts for one started by a trigger.
+    pub first_waiting: Vec<WaitingWork>,
     /// **What keeps its tasks from being taken** (`AMB-D-999`) — read only where none is waiting to be
     /// taken, from the same filter, and counted by what stops them. `None` where one is waiting, where
     /// no task is held back either, and where its round starts at no "take a task".
@@ -3452,8 +3445,8 @@ pub struct LaunchRoleState {
     /// **How many of its tasks wait for a person's hand** (`AMB-D-1144`), read whether or not one is
     /// waiting to be taken. `None` where none does.
     pub awaits_person: Option<AwaitsPerson>,
-    /// **It waits for the run limit** (`AMB-D-1145`): a task is waiting for it to take and a seat of it
-    /// is free, but the launch has as many runs under way as it lets go at once
+    /// **It waits for the run limit** (`AMB-D-1145`): a task or a pending start is waiting for it to take
+    /// and a seat of it is free, but the launch has as many runs under way as it lets go at once
     /// ([`LaunchState::limit`]). False for a role stopped taking tasks, and in a launch paused or ended.
     pub at_run_limit: bool,
 }
@@ -3480,20 +3473,34 @@ impl AwaitsPerson {
     }
 }
 
-/// **One task waiting for a role to take it** ([`LaunchRoleState::first_waiting`]).
+/// **One piece of work waiting for a role to take it** ([`LaunchRoleState::first_waiting`]) — a task of a
+/// role started by a task, or a pending start of one started by a trigger.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct WaitingTask {
-    pub task_id: i64,
-    pub title: String,
-    /// **The role it was passed on from** — the role of the round that last filed it for this role
-    /// ([`crate::model::AutomationRunPass`]). `None` where no round passed it on, and where that round
-    /// had no role or the role has since been taken out.
-    pub from_role_id: Option<i64>,
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WaitingWork {
+    /// A task waiting to be taken where the role's round starts.
+    Task {
+        task_id: i64,
+        title: String,
+        /// **The role it was passed on from** — the role of the round that last filed it for this role
+        /// ([`crate::model::AutomationRunPass`]). `None` where no round passed it on, and where that
+        /// round had no role or the role has since been taken out.
+        from_role_id: Option<i64>,
+    },
+    /// A pending start waiting for a round of the role to take it ([`AutomationPendingStart`]).
+    PendingStart {
+        pending_start_id: i64,
+        /// The name of the trigger that wrote it, as it was then ('' for blank).
+        trigger_name: String,
+        /// The title the trigger handed on, `None` for none.
+        title: Option<String>,
+    },
 }
 
 /// **One launch as its pane draws it** ([`LaunchState`]) — the number of its automation's newest saved
 /// version ([`LaunchState::version`]), its headcounts as [`launch_headcounts`] reads them, each role's
-/// tasks waiting to be taken, and what keeps them from being taken where none is
+/// tasks or pending starts waiting to be taken ([`RoleWaits`]), and what keeps the tasks from being taken
+/// where none is
 /// ([`LaunchRoleState::held_back`]), how many of them wait for a person's hand
 /// ([`LaunchRoleState::awaits_person`]), and what needs a person's hand ([`attention_in_launch`]). The tasks
 /// are listed as the built-in that takes one lists them for a seat of the role, in the order the role
@@ -3551,7 +3558,7 @@ pub fn launch_state(conn: &Connection, launch_id: i64) -> Result<LaunchState> {
     Ok(LaunchState { launch, automation_name: automation.name, version, roles, limit, under_way, attention })
 }
 
-/// **The role a task was last passed on to `role_id` from** ([`WaitingTask::from_role_id`]).
+/// **The role a task was last passed on to `role_id` from** ([`WaitingWork::Task`]).
 pub(crate) fn passed_from(conn: &Connection, task_id: i64, role_id: i64) -> Result<Option<i64>> {
     let passes = read::automation_run_passes_of_task(conn, task_id)?;
     let Some(pass) = passes.iter().find(|p| p.to_role_id == Some(role_id)) else { return Ok(None) };
@@ -3746,17 +3753,19 @@ pub(crate) fn over_run_limit(conn: &Connection, run: &AutomationRun) -> Result<b
 }
 
 /// **Whether a run gives its seat back for another role's work** (`AMB-D-1145`) — the automation at the
-/// most runs that go at once, and another role with work waiting: a task of its own to take where its
-/// round starts, in a free seat of it ([`with_a_task`], as [`tops_up`] finds one), or a trigger aimed at it
-/// held back by the run limit alone ([`crate::model::AutomationTrigger::waiting_since`]). Asked as the run
-/// comes to the step that takes its next task, once it has finished one: such a run ends there without
-/// taking another ([`crate::ops::automation_step::Opened::LetGo`]), so the seat goes to whatever has
-/// waited longest instead of the run keeping it round after round. A run that has taken no task yet keeps
-/// its seat, and so does a run in the seats of no role, there being no other role to give it to. Nothing
-/// is recorded of it: work taken by another run before then leaves the run in its seat.
+/// most runs that go at once, and another role with work waiting in a free seat of it: a task of its own
+/// to take where its round starts, or a pending start of a role started by a trigger ([`with_a_task`], as
+/// [`tops_up`] finds one). Asked as the run comes to where its round starts, once it has finished a
+/// round: such a run ends there without starting another ([`crate::ops::automation_step::Opened::LetGo`]),
+/// so the seat goes to whatever has waited longest instead of the run keeping it round after round. A
+/// run that has taken no task and holds no pending start yet keeps its seat, and so does a run in the
+/// seats of no role, there being no other role to give it to. Nothing is recorded of it: work taken by
+/// another run before then leaves the run in its seat.
 pub(crate) fn yields_at_run_limit(conn: &Connection, run: &AutomationRun) -> Result<bool> {
     let Some(role_id) = run.role_id else { return Ok(false) };
-    if read::automation_run_task_last(conn, run.id)?.is_none() {
+    if read::automation_run_task_last(conn, run.id)?.is_none()
+        && read::automation_pending_starts_taken_by(conn, run.id)?.is_empty()
+    {
         return Ok(false);
     }
     let automation =
@@ -3768,29 +3777,23 @@ pub(crate) fn yields_at_run_limit(conn: &Connection, run: &AutomationRun) -> Res
     }
     let seats = seats_of(conn, automation.id, &pic)?;
     let others: Vec<&Seats> = seats.iter().filter(|s| s.role_id != Some(role_id) && s.free()).collect();
-    if with_a_task(conn, automation.project_id, &pic, &others)?.is_some() {
-        return Ok(true);
-    }
-    Ok(automation
-        .triggers
-        .iter()
-        .any(|t| t.enabled && t.waiting_since.is_some() && trigger_role(&pic, t) != Some(role_id)))
+    Ok(with_a_task(conn, automation.project_id, &pic, &others)?.is_some())
 }
 
-/// **Whether the seats of a trigger's role leave it room to start a run** ([`room_of`]) — `under_way`
-/// being the runs `running` or `paused` in them, and `max` how many there are. An `every`, a `tasks`
-/// or a `script` starts one while a seat is free; an `idle` only once none of them is taken. With no
-/// seat at all, none starts one: no run would sit there.
+/// **Whether the seats of a trigger's role leave it room to start** ([`room_of`]) — `under_way` being the
+/// runs `running` or `paused` in them, and `max` how many there are. Only an `idle` asks: it starts once
+/// none of them is taken, and with no seat at all, never — no run would sit there. An `every`, a `tasks`
+/// or a `script` starts whatever the seats: they make the run wait, not the start (`AMB-D-1260`).
 fn has_room(when: &crate::model::TriggerWhen, under_way: usize, max: u32) -> bool {
     match when {
+        crate::model::TriggerWhen::Idle => under_way == 0 && max > 0,
         crate::model::TriggerWhen::Every { .. }
         | crate::model::TriggerWhen::Tasks
-        | crate::model::TriggerWhen::Script => under_way < max as usize,
-        crate::model::TriggerWhen::Idle => under_way == 0 && max > 0,
+        | crate::model::TriggerWhen::Script => true,
     }
 }
 
-/// **The seats a trigger starts a run in, as they stand** ([`room_of`]).
+/// **The seats of a trigger's role, as they stand** ([`room_of`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Room {
     /// The runs `running` or `paused` in them.
@@ -3799,30 +3802,29 @@ struct Room {
     max: u32,
     /// The role is stopped taking tasks for the launch standing ([`Seats::held`]).
     held: bool,
-    /// The runs of the whole automation under way, in any role ([`RunTotal::under_way`]).
-    total: usize,
-    /// The most runs of the automation that go at once ([`RunTotal::limit`]). `None` is no limit.
-    limit: Option<u32>,
 }
 
-impl Room {
-    /// The limit, where the automation is at it ([`RunTotal::at_limit`]).
-    fn at_limit(&self) -> Option<u32> {
-        self.limit.filter(|&limit| self.total >= limit as usize)
-    }
-}
-
-/// **The seats a trigger starts a run in** ([`Room`]) — those of `role`, the role it is aimed at
+/// **The seats of a trigger's role** ([`Room`]) — those of `role`, the role it is aimed at
 /// (`AMB-D-1123`, [`trigger_role`]). Where no role names where its round starts, the one set of seats
-/// of the automation ([`seats_of`]); where `role` names none while others do, no seat. Beside them, the
-/// runs of the whole automation and the most that go at once (`total`).
-fn room_of(seats: &[Seats], total: &RunTotal, role: Option<i64>) -> Room {
+/// of the automation ([`seats_of`]); where `role` names none while others do, no seat.
+fn room_of(seats: &[Seats], role: Option<i64>) -> Room {
     let (under_way, max, held) = seats
         .iter()
         .find(|s| s.role_id.is_some() && s.role_id == role)
         .or_else(|| seats.iter().find(|s| s.role_id.is_none()))
         .map_or((0, 0, false), |s| (s.under_way.len(), s.headcount, s.held));
-    Room { under_way, max, held, total: total.under_way.len(), limit: total.limit }
+    Room { under_way, max, held }
+}
+
+/// **A pending start `trigger` wrote that is left** (`AMB-D-1262`) — waiting, held by a round under way,
+/// or waiting for the task a failed round was filed as — for an `idle`, a `tasks` or a `script`, which
+/// look again at the same state each minute: one written on each look would pile up while the run
+/// waits. `None` for an `every`, which starts anew each time it comes round, and where none is left.
+fn pending_left(conn: &Connection, trigger: &crate::model::AutomationTrigger) -> Result<Option<i64>> {
+    if matches!(trigger.when, crate::model::TriggerWhen::Every { .. }) {
+        return Ok(None);
+    }
+    Ok(read::automation_pending_start_ids_of_trigger(conn, trigger.id)?.first().copied())
 }
 
 /// **The role a trigger is aimed at** — its own, or the first of `pic` where it names none, as
@@ -3849,9 +3851,10 @@ impl ConditionCount {
     }
 }
 
-/// **Why a trigger files no task now** ([`TriggerCheck::held`]) — the first of these, in this order,
+/// **Why a trigger does not start now** ([`TriggerCheck::held`]) — the first of these, in this order,
 /// that holds it back. None of them is written down anywhere: a time a trigger decides no leaves
-/// nothing ([`fire`]).
+/// nothing ([`fire`]). The seats of its role and the most runs that go at once are not among them but
+/// for an `idle`'s seats: they make the run wait, not the start (`AMB-D-1260`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TriggerHeld {
@@ -3861,36 +3864,35 @@ pub enum TriggerHeld {
     NotStartable,
     /// The automation's launch standing is paused.
     Paused,
-    /// Its role is stopped taking tasks for the launch standing ([`Seats::held`]): a run started now
-    /// would have no seat to sit in.
+    /// Its role is stopped taking tasks for the launch standing ([`Seats::held`]): what it starts would
+    /// have no seat to be taken in.
     RoleHeld,
-    /// A run it started failed, and the task filed for it, `task_id`, is not closed yet
-    /// (`AMB-D-1128`, [`open_failure`]): a run started now would most likely fall the same way.
-    FailureOpen { task_id: i64 },
+    /// A pending start it wrote, `pending_start_id`, is left (`AMB-D-1262`, [`pending_left`]) — waiting,
+    /// taken by a round under way, or waiting for the task a failed round was filed as: an `idle`, a
+    /// `tasks` or a `script` writes no other until it is gone. An `every` is never held so.
+    PendingLeft { pending_start_id: i64 },
     /// Its condition does not hold: as many tasks as it says, or more, match.
     Condition,
-    /// It is not asked again before `next_at` — a minute after it was written or last filed one, or
-    /// for an `every`, its minutes.
+    /// It is not asked again before `next_at` — a minute after it was written or last started, or for
+    /// an `every`, its minutes.
     NotYet { next_at: Timestamp },
-    /// The seats of its role leave it no room ([`has_room`]): an `idle` waits until none is taken, the
-    /// others while `under_way`, the runs in them, is as many as `max`, how many seats there are.
+    /// An `idle` waits until no seat of its role is taken ([`has_room`]): `under_way` is the runs in
+    /// them, and `max` how many seats there are.
     NoRoom { under_way: usize, max: u32 },
-    /// The automation has as many runs under way as the most that go at once (`AMB-D-1145`,
-    /// [`RunTotal`]), whatever its role's seats: `under_way`, its runs in every role, is `limit` or more.
-    AtRunLimit { under_way: usize, limit: u32 },
 }
 
 /// **The first thing that holds `trigger` back at `now`** ([`TriggerHeld`]), or `None` where nothing
-/// does — `room` being its role's seats and the automation's runs beside its limit ([`room_of`]), `paused`
-/// whether its launch standing is paused, and `failure` the task filed for a run it started that is still
-/// open ([`open_failure`]). Its condition is weighed only where it is handed counted: `None` leaves it out,
-/// for a reader that counts the tasks only once nothing cheaper has said no.
+/// does — `room` being its role's seats ([`room_of`]), `paused` whether its launch standing is paused,
+/// and `left` a pending start it wrote that is left ([`pending_left`]). Neither a free seat nor the run
+/// limit is asked, but an `idle`'s seats: what it starts waits for room (`AMB-D-1260`). Its condition is
+/// weighed only where it is handed counted: `None` leaves it out, for a reader that counts the tasks only
+/// once nothing cheaper has said no.
 fn held(
     automation: &Automation,
     trigger: &crate::model::AutomationTrigger,
     room: Room,
     paused: bool,
-    failure: Option<i64>,
+    left: Option<i64>,
     condition: Option<&ConditionCount>,
     now: Timestamp,
 ) -> Option<TriggerHeld> {
@@ -3902,8 +3904,8 @@ fn held(
         Some(TriggerHeld::Paused)
     } else if room.held {
         Some(TriggerHeld::RoleHeld)
-    } else if let Some(task_id) = failure {
-        Some(TriggerHeld::FailureOpen { task_id })
+    } else if let Some(pending_start_id) = left {
+        Some(TriggerHeld::PendingLeft { pending_start_id })
     } else if condition.is_some_and(|condition| !condition.holds()) {
         Some(TriggerHeld::Condition)
     } else if now < trigger.next_at {
@@ -3911,20 +3913,8 @@ fn held(
     } else if !has_room(&trigger.when, room.under_way, room.max) {
         Some(TriggerHeld::NoRoom { under_way: room.under_way, max: room.max })
     } else {
-        room.at_limit().map(|limit| TriggerHeld::AtRunLimit { under_way: room.total, limit })
+        None
     }
-}
-
-/// **The task filed for a failed run of this trigger that is not closed yet** (`AMB-D-1128`) — the newest
-/// such run's, or `None` where none is open. The trigger starts no run while one is: closing it lets the
-/// trigger look at its condition again, and reopening it holds the trigger back again.
-fn open_failure(conn: &Connection, trigger_id: i64) -> Result<Option<i64>> {
-    for task_id in read::automation_trigger_incidents(conn, trigger_id)? {
-        if read::task_status(conn, task_id)?.is_some_and(|status| !status.is_closed()) {
-            return Ok(Some(task_id));
-        }
-    }
-    Ok(None)
 }
 
 /// **Count the tasks a trigger's condition looks at** (`project_id` being its automation's) — `None`
@@ -3978,34 +3968,32 @@ pub struct TriggerCheck {
     pub trigger_id: i64,
     /// The tasks its condition counts now — `None` where it has no condition.
     pub condition: Option<ConditionCount>,
-    /// What holds it back now — `None` where nothing does, and it would file a task on the next look,
-    /// its programs saying so where it has any.
+    /// What holds it back now — `None` where nothing does, and it would start on the next look, its
+    /// programs saying so where it has any.
     pub held: Option<TriggerHeld>,
     /// Whether it runs programs before it files one ([`TriggerScripts::of`]) — which this does not run.
     pub runs_programs: bool,
-    /// Whether it files a task when it starts a run ([`files_a_task`]), so what it hands on needs a title.
+    /// Whether it files a task when it fires ([`files_a_task`]), so what it hands on needs a title.
     pub files_a_task: bool,
 }
 
-/// **Ask one trigger whether it would file a task at `now`, writing nothing** — every part [`fire`]
-/// asks but its programs: whether it is enabled, whether its automation starts a run, whether the
-/// launch standing is paused, whether its role is stopped, whether a failure it filed is open, how many
-/// tasks its condition counts, whether it is due, whether the seats of its role leave it room, and
-/// whether the automation is at the most runs that go at once. Its programs may run for hours, so they
-/// are left to [`trigger_try`].
+/// **Ask one trigger whether it would start at `now`, writing nothing** — every part [`fire`] asks but
+/// its programs and its key: whether it is enabled, whether its automation starts a run, whether the
+/// launch standing is paused, whether its role is stopped, whether a pending start it wrote is left, how
+/// many tasks its condition counts, whether it is due, and, for an `idle`, whether a seat of its role is
+/// taken. Its programs may run for hours, so they are left to [`trigger_try`].
 pub fn trigger_check(conn: &Connection, trigger_id: i64, now: Timestamp) -> Result<TriggerCheck> {
     let trigger = read::automation_trigger(conn, trigger_id)?.ok_or_else(|| not_found("automation trigger", trigger_id))?;
     let automation =
         read::automation(conn, trigger.automation_id)?.ok_or_else(|| not_found("automation", trigger.automation_id))?;
     let (pic, _) = definition(conn, &automation, ReadsFrom::Saved)?;
-    let total = run_total(conn, automation.id, &pic)?;
-    let room = room_of(&seats_of(conn, automation.id, &pic)?, &total, trigger_role(&pic, &trigger));
+    let room = room_of(&seats_of(conn, automation.id, &pic)?, trigger_role(&pic, &trigger));
     let paused = launch_paused(conn, automation.id)?;
-    let failure = open_failure(conn, trigger.id)?;
+    let left = pending_left(conn, &trigger)?;
     let condition = condition_count(conn, automation.project_id, &trigger)?;
     Ok(TriggerCheck {
         trigger_id,
-        held: held(&automation, &trigger, room, paused, failure, condition.as_ref(), now),
+        held: held(&automation, &trigger, room, paused, left, condition.as_ref(), now),
         condition,
         runs_programs: TriggerScripts::of(&trigger).is_some(),
         files_a_task: files_a_task(&pic, &trigger),
@@ -4023,7 +4011,7 @@ pub enum TriggerTried {
     /// It could say nothing that can be filed — a program said neither, the file could not be read, a
     /// file it hands on is not there, or it gives no title for the task it files — `why` in a sentence.
     SaidNothing { why: String },
-    /// It would start a run handing on this — and, where it files a task, file one saying this: the
+    /// It would fire handing on this — and, where it files a task, file one saying this: the
     /// title, the notes, the data as JSON (`None` for none), the key (never where it files a task,
     /// `AMB-D-1142`), and the names the files it hands on would be attached by, in order.
     Files { title: String, notes: String, data: Option<String>, key: Option<String>, files: Vec<String> },
@@ -4052,7 +4040,7 @@ pub struct TriggerDraft {
     pub trigger: crate::model::AutomationTrigger,
     /// The tasks its condition counts now — `None` where it has no condition.
     pub condition: Option<ConditionCount>,
-    /// Whether it files a task when it starts a run ([`files_a_task`]).
+    /// Whether it files a task when it fires ([`files_a_task`]).
     pub files_a_task: bool,
 }
 
@@ -4191,7 +4179,7 @@ pub struct ScriptWrote {
     pub files: Vec<(String, Vec<u8>)>,
 }
 
-/// **What a trigger's programs said** ([`ask_trigger`]) — that it is to start a run, and handed to
+/// **What a trigger's programs said** ([`ask_trigger`]) — that it is to fire, and handed to
 /// [`fire`] with the programs that said so.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScriptsSaid {
@@ -4239,7 +4227,7 @@ pub fn ask_trigger(
     Ok(Some(ScriptsSaid { scripts: scripts.clone(), asked, wrote }))
 }
 
-/// **Ask a trigger's script whether to start a run** — run it once ([`automation_script::run`]), with
+/// **Ask a trigger's script whether to fire** — run it once ([`automation_script::run`]), with
 /// no inputs, stopping it at its timeout or once `stop` answers `true`, and read its answer. It writes
 /// nothing to the store and may run for hours, so it is run outside any write, and what it said is
 /// handed to [`fire`].
@@ -4508,17 +4496,16 @@ pub struct TriggerSaid {
     pub notes: String,
     /// JSON of at most [`crate::model::MAX_TRIGGER_DATA_BYTES`], `None` for none.
     pub data: Option<String>,
-    /// The files it hands on, by their full paths — read only when it starts a run
-    /// ([`read_trigger_files`]).
+    /// The files it hands on, by their full paths — read only when it fires ([`read_trigger_files`]).
     pub files: Vec<String>,
-    /// The key, trimmed, `None` for none — matched only where the trigger starts a run straight into a
-    /// role started by a trigger ([`fire`], `AMB-D-1137`).
+    /// The key, trimmed, `None` for none — matched only where the trigger writes a pending start of a
+    /// role started by a trigger ([`fire`], `AMB-D-1137`, `AMB-D-1262`).
     pub key: Option<String>,
 }
 
-/// **What the file of a [`crate::model::TriggerTask::File`] said, read outside the write that starts
-/// the run** ([`read_trigger_file`]) and handed to [`fire`] — with the path it was read from, so what was
-/// read for a trigger rewritten since starts nothing.
+/// **What the file of a [`crate::model::TriggerTask::File`] said, read outside the write that fires the
+/// trigger** ([`read_trigger_file`]) and handed to [`fire`] — with the path it was read from, so what was
+/// read for a trigger rewritten since writes nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TriggerFileSaid {
     pub path: String,
@@ -4643,7 +4630,7 @@ pub fn unanswered(why: &str) -> Error {
     )
 }
 
-/// **Whether `trigger` files a task when it starts a run** — aimed at no role, or at one not started by
+/// **Whether `trigger` files a task when it fires** — aimed at no role, or at one not started by
 /// a trigger on `pic` ([`started_by_trigger`]).
 fn files_a_task(pic: &Picture, trigger: &crate::model::AutomationTrigger) -> bool {
     trigger.role_id.is_none_or(|role| !started_by_trigger(pic, Some(role)))
@@ -4713,45 +4700,30 @@ pub(crate) fn launch_past_the_setting_checks(
 /// **Which seats a launch may sit its run in** ([`launch_asking`]).
 #[derive(Clone, Copy, Debug)]
 enum Sit {
-    /// A free seat of a role started by a task, or the seats of no role — a person's start, a launch
-    /// handed a task, and [`top_up`]. A role started by a trigger is left to its triggers
-    /// (`AMB-D-1127`).
+    /// A free seat of a role started by a task, or the seats of no role — a person's start and a launch
+    /// handed a task. A role started by a trigger is left to its pending starts (`AMB-D-1127`,
+    /// [`Sit::Waiting`]).
     Free,
-    /// A free seat of this role, started by a trigger — what a trigger aimed at it starts ([`fire`]).
-    Role(i64),
+    /// A free seat of any role, the one whose work waiting where its round starts has waited longest
+    /// ([`with_a_task`]) — a task, or a pending start of a role started by a trigger. What [`top_up`]
+    /// starts.
+    Waiting,
     /// This seat, free or not, joining no launch — a test run's ([`rehearsal_seats`]).
     Rehearsal(Option<i64>),
 }
 
-/// [`launch`] of the definition `reads` names, refusing only over what `counts` says counts — and over
-/// the runs under way only where `sit` is not a test run's — and filing what was `handed` as a task
-/// before the run is written ([`file_handed`]).
-///
-/// Where `may_wait`, seats that would each start their round waiting for a task with none to take
-/// ([`waits_at_every_start`]) make no run, and the launch stands open for [`top_up`] to fill
-/// ([`start`]). Asked last, once nothing refuses the launch: an automation that could not be launched
-/// opens no launch to fill.
-///
-/// Unless `sit` is a test run's, the run sits in a free seat ([`seats`]) of the roles `sit` names — refused
-/// where none has one, and where the automation already has as many runs under way as the most that go at
-/// once (`AMB-D-1145`, [`RunTotal`]) — and joins the launch standing for the automation, or opens one
-/// ([`join_launch`]); a paused launch is refused. A launch opened for seats that wait stands with no run, and
-/// the run started in it once a task turns up ([`top_up`]) joins it. **The run sits in the seat of the role
-/// the task handed was filed under** where that seat is free, so it takes that task. A test run sits in the
-/// seat it names, free or not, and joins no launch. **It starts where the round of its seat's role starts**
-/// ([`start_of`], `AMB-D-1123`). **The run points at the newest saved version** and keeps `by`'s default
-/// agent beside it ([`AutomationRun::automation_version`], `AMB-D-1219`): nothing of the definition is
-/// copied, the version being one nobody writes on again. An automation nobody has saved is refused
-/// ([`definition`]).
-fn launch_asking(
+/// **Whether an automation may be launched now, as a launch asks it before anything is written** — not
+/// archived, not stopped, not kept for export only, saved, its newest saved version passing the launch
+/// check over what `counts` says counts ([`check_picture`]), and the workspace not closed where `by`
+/// says so. Answers the automation, the picture of its newest saved version and that version's number.
+/// What [`launch_asking`] asks first, and what a trigger asks before it files a task or writes a
+/// pending start ([`fire`]), so a picture that could not be launched starts nothing.
+fn launchable_now(
     tx: &WriteTx<'_>,
     automation_id: i64,
     by: &Launcher<'_>,
-    handed: &HandedAtLaunch,
-    sit: Sit,
-    may_wait: bool,
     counts: impl Fn(&Unmet) -> bool,
-) -> Result<Started> {
+) -> Result<(Automation, Picture, i64)> {
     let automation: Automation = read::automation(tx.conn(), automation_id)?
         .ok_or_else(|| not_found("automation", automation_id))?;
     if automation.archived {
@@ -4793,10 +4765,43 @@ fn launch_asking(
             .coded(ErrorCode::InvalidAutomationWorkspaceClosed),
         ));
     }
+    Ok((automation, pic, version))
+}
+
+/// [`launch`] of the newest saved version, refusing only over what `counts` says counts
+/// ([`launchable_now`]) — and over the runs under way only where `sit` is not a test run's — and filing
+/// what was `handed` as a task before the run is written ([`file_handed`]).
+///
+/// Where `may_wait`, seats that would each start their round waiting for a task with none to take
+/// ([`waits_at_every_start`]) make no run, and the launch stands open for [`top_up`] to fill
+/// ([`start`]). Asked last, once nothing refuses the launch: an automation that could not be launched
+/// opens no launch to fill.
+///
+/// Unless `sit` is a test run's, the run sits in a free seat ([`seats`]) of the roles `sit` names — refused
+/// where none has one, and where the automation already has as many runs under way as the most that go at
+/// once (`AMB-D-1145`, [`RunTotal`]) — and joins the launch standing for the automation, or opens one
+/// ([`join_launch`]); a paused launch is refused. A launch opened for seats that wait stands with no run, and
+/// the run started in it once a task turns up ([`top_up`]) joins it. **The run sits in the seat of the role
+/// the task handed was filed under** where that seat is free, so it takes that task. A test run sits in the
+/// seat it names, free or not, and joins no launch. **It starts where the round of its seat's role starts**
+/// ([`start_of`], `AMB-D-1123`). **The run points at the newest saved version** and keeps `by`'s default
+/// agent beside it ([`AutomationRun::automation_version`], `AMB-D-1219`): nothing of the definition is
+/// copied, the version being one nobody writes on again. An automation nobody has saved is refused
+/// ([`definition`]).
+fn launch_asking(
+    tx: &WriteTx<'_>,
+    automation_id: i64,
+    by: &Launcher<'_>,
+    handed: &HandedAtLaunch,
+    sit: Sit,
+    may_wait: bool,
+    counts: impl Fn(&Unmet) -> bool,
+) -> Result<Started> {
+    let (automation, pic, version) = launchable_now(tx, automation_id, by, counts)?;
     // What was handed is filed before the room left is asked: a launch handed the wrong thing would not
     // go through with room to spare either, and what to fix is the person's to see first. A launch
     // refused after it takes the task with it, in the same transaction.
-    let filed_under = file_handed(tx, &automation, &pic, by, handed)?;
+    let filed_under = file_handed(tx, &automation, &pic, by, handed)?.and_then(|filed| filed.role_id);
     // A test run sits in the seat it names, free or not.
     let limited = !matches!(sit, Sit::Rehearsal(_));
     let seats = seats_of(tx.conn(), automation_id, &pic)?;
@@ -4804,8 +4809,7 @@ fn launch_asking(
         .iter()
         .filter(|s| match sit {
             Sit::Free => !started_by_trigger(&pic, s.role_id),
-            Sit::Role(role) => s.role_id == Some(role),
-            Sit::Rehearsal(_) => true,
+            Sit::Waiting | Sit::Rehearsal(_) => true,
         })
         .collect();
     let open: Vec<&Seats> = may_sit.iter().copied().filter(|s| !limited || s.free()).collect();
@@ -4816,18 +4820,9 @@ fn launch_asking(
         }
         return Err(Error::invalid(format!(
             "automation '{}' has no seat to start this run in — a role started by a trigger is started only \
-             by a trigger aimed at it",
+             for the pending starts a trigger aimed at it writes",
             automation.name
         )));
-    }
-    if let (Sit::Role(_), [role_seats]) = (sit, may_sit.as_slice()) {
-        if role_seats.held {
-            return Err(Error::invalid(format!(
-                "automation '{}' has the role a run was to sit in stopped taking tasks — take it up again \
-                 before starting a run in it",
-                automation.name
-            )));
-        }
     }
     if open.is_empty() {
         let max: u32 = may_sit.iter().map(|s| s.headcount).sum();
@@ -4873,9 +4868,8 @@ fn launch_asking(
     }
     let role_id = match (sit, filed_under.and_then(|role| open.iter().find(|s| s.role_id == Some(role)))) {
         (Sit::Rehearsal(role_id), _) => role_id,
-        (Sit::Role(role_id), _) => Some(role_id),
-        (Sit::Free, Some(s)) => s.role_id,
-        (Sit::Free, None) => seat(tx.conn(), automation.project_id, &pic, &open)?,
+        (Sit::Free | Sit::Waiting, Some(s)) => s.role_id,
+        (Sit::Free | Sit::Waiting, None) => seat(tx.conn(), automation.project_id, &pic, &open)?,
     };
     let now = Timestamp::now();
     let run = AutomationRun {
@@ -4896,7 +4890,8 @@ fn launch_asking(
         acknowledged_by_kind: None,
         stopped_detail: None,
         role_id,
-        // What a trigger handed on is kept after the run is made, where it fires (`keep_what_was_handed`).
+        // What a trigger hands on is kept on the pending start it writes, and read from there by the round
+        // that takes it (`AMB-D-1264`): none of it is the run's.
         start_trigger: None,
         start_title: None,
         start_notes: None,
@@ -4913,8 +4908,17 @@ fn launch_asking(
     Ok(Started::Run(Box::new(run)))
 }
 
+/// **What [`file_handed`] filed**: the task, and the role it was filed under.
+#[derive(Clone, Copy, Debug)]
+struct Filed {
+    task_id: i64,
+    role_id: Option<i64>,
+}
+
 /// **File what was handed over at launch as a task, before the run** ([`HandedAtLaunch`],
-/// `AMB-D-1123`) — answering the role it was filed under, or `None` where nothing was handed for a task.
+/// `AMB-D-1123`) — answering the task and the role it was filed under ([`Filed`]), or `None` where
+/// nothing was handed for a task. A trigger aimed at a role started by a task files its task here too,
+/// with no run after it ([`fire`]).
 ///
 /// The task is filed in the automation's project, under the role handed — the automation's first role
 /// where none was — and worked in the project's one linked folder where it has exactly one. It is given
@@ -4934,7 +4938,7 @@ fn file_handed(
     pic: &Picture,
     by: &Launcher<'_>,
     handed: &HandedAtLaunch,
-) -> Result<Option<i64>> {
+) -> Result<Option<Filed>> {
     if !handed.for_a_task() {
         return Ok(None);
     }
@@ -4996,7 +5000,7 @@ fn file_handed(
     }
     crate::ops::task::set_assignee(tx, filed.id, Some(ActorKind::Ai), filed_by)?;
     crate::ops::task::finish_creating(tx, filed.id, filed_by)?;
-    Ok(role_id)
+    Ok(Some(Filed { task_id: filed.id, role_id }))
 }
 
 /// **The classification a trigger files its task with** (`values`, value ids, checked when the trigger
@@ -6538,7 +6542,7 @@ mod tests {
     };
     // A launch reads only a saved version, so the tests here launch what they have drawn by saving it
     // first. A test of what a launch reads names `super::launch` itself.
-    use crate::ops::test_support::{fire_saved as fire, launch_saved as launch, start_saved as start};
+    use crate::ops::test_support::{fire_saved as fire, fired_run, launch_saved as launch, start_saved as start};
 
     fn mk_automation(tx: &WriteTx<'_>, name: &str) -> Automation {
         let project = mk_project(tx, "amenbo");
@@ -9108,93 +9112,41 @@ mod tests {
         });
     }
 
-    /// **A trigger waits while the automation is at the most runs that go at once** (`AMB-D-1145`),
-    /// a seat of its own role free or not: it is not due, starts no run, and says why.
+    /// **A trigger is not held back by the most runs that go at once** (`AMB-D-1259`): it writes its
+    /// pending start all the same, and the start waits for room. The launch is given no run while it is
+    /// at the limit, and is given one that takes the start once the limit is lifted.
     #[test]
-    fn a_trigger_waits_while_its_automation_is_at_the_run_limit() {
+    fn a_trigger_at_the_run_limit_writes_its_pending_start_and_the_start_waits_for_room() {
         with_tx(|tx| {
             let (automation, role, _) = with_a_role_started_by_a_trigger(tx);
             let trigger = aimed_at(tx, &automation, role.id);
             let due = trigger.next_at;
             let startable = claude();
             let by = here(&startable);
-            let run = fire(tx, trigger.id, &by, due, None, None, &[]).expect("fire").expect("a run");
+            let run = fired_run(tx, trigger.id, &by, due, None, None, &[]).expect("fire").expect("a run");
+            crate::ops::test_support::open_next(tx, run.id, Some(&startable));
             let launch = run.launch_id.expect("a launch");
             let then = crate::model::TriggerWhen::Every { minutes: 24 * 60 }.after(due);
             launch_headcount_set(tx, launch, role.id, 2).expect("a second seat");
-            assert_eq!(trigger_check(tx.conn(), trigger.id, then).expect("check").held, None, "a seat is free");
-
             launch_limit_set(tx, launch, Some(1)).expect("one at once");
-            assert_eq!(
-                trigger_check(tx.conn(), trigger.id, then).expect("check").held,
-                Some(TriggerHeld::AtRunLimit { under_way: 1, limit: 1 }),
-            );
-            assert!(triggers_due(tx.conn(), then).expect("ask").due.is_empty(), "not due at the limit");
-            assert!(fire(tx, trigger.id, &by, then, None, None, &[]).expect("fire").is_none());
+
+            assert_eq!(trigger_check(tx.conn(), trigger.id, then).expect("check").held, None, "not held back");
+            assert_eq!(triggers_due(tx.conn(), then).expect("ask").due, vec![trigger.id], "due at the limit");
+            let Some(Fired::PendingStart(pending)) = fire(tx, trigger.id, &by, then, None, None, &[]).expect("fire")
+            else {
+                panic!("a pending start is written");
+            };
+            assert!(top_up(tx, launch, &by).expect("top up").is_none(), "no run at the limit");
+            let waits = launch_state(tx.conn(), launch).expect("state");
+            let waiting = waits.roles.iter().find(|r| r.name == role.name).expect("the role");
+            assert!(waiting.at_run_limit, "the role waits for room");
 
             launch_limit_reset(tx, launch).expect("back to no limit");
-            assert!(fire(tx, trigger.id, &by, then, None, None, &[]).expect("fire").is_some());
-        });
-    }
-
-    /// **A trigger held back by the run limit alone keeps since when** (`AMB-D-1145`): the look that first
-    /// finds it so keeps that time, a later one keeps it as it was, and once there is room the trigger is
-    /// due and weighed from it. The run it starts clears it.
-    #[test]
-    fn a_trigger_held_back_by_the_run_limit_keeps_since_when_until_it_starts_a_run() {
-        with_tx(|tx| {
-            let (automation, role, _) = with_a_role_started_by_a_trigger(tx);
-            let trigger = aimed_at(tx, &automation, role.id);
-            let due = trigger.next_at;
-            let startable = claude();
-            let by = here(&startable);
-            let run = fire(tx, trigger.id, &by, due, None, None, &[]).expect("fire").expect("a run");
-            let launch = run.launch_id.expect("a launch");
-            launch_headcount_set(tx, launch, role.id, 2).expect("a second seat");
-            launch_limit_set(tx, launch, Some(1)).expect("one at once");
-            let then = crate::model::TriggerWhen::Every { minutes: 24 * 60 }.after(due);
-            let later = crate::model::TriggerWhen::Every { minutes: 60 }.after(then);
-            let since = |tx: &WriteTx<'_>| read::automation_trigger(tx.conn(), trigger.id).expect("read").expect("there").waiting_since;
-
-            let found = triggers_due(tx.conn(), then).expect("ask");
-            assert_eq!((found.due.clone(), found.waiting.clone()), (vec![], vec![trigger.id]), "waiting, not due");
-            trigger_waits(tx, &found.waiting, &found.waiting_no_more, then).expect("keep it");
-            assert_eq!(since(tx), Some(then));
-            let found = triggers_due(tx.conn(), later).expect("ask");
-            assert!(found.waiting.is_empty() && found.waiting_no_more.is_empty(), "kept as it was: {found:?}");
-
-            launch_limit_reset(tx, launch).expect("room again");
-            let found = triggers_due(tx.conn(), later).expect("ask");
-            assert_eq!(found.due, vec![trigger.id]);
-            assert_eq!(found.since.get(&trigger.id), Some(&then), "weighed from when it began to wait");
-            assert!(fire(tx, trigger.id, &by, later, None, None, &[]).expect("fire").is_some());
-            assert_eq!(since(tx), None, "the run it started clears it");
-        });
-    }
-
-    /// **A trigger waiting no more has its time cleared** — held back by something else than the run
-    /// limit, or of an automation stopped since, whose triggers are not asked at all.
-    #[test]
-    fn a_trigger_waiting_no_more_is_found_so_whatever_holds_it_back() {
-        with_tx(|tx| {
-            let (automation, role, _) = with_a_role_started_by_a_trigger(tx);
-            let trigger = aimed_at(tx, &automation, role.id);
-            let due = trigger.next_at;
-            let startable = claude();
-            let run = fire(tx, trigger.id, &here(&startable), due, None, None, &[]).expect("fire").expect("a run");
-            let launch = run.launch_id.expect("a launch");
-            launch_headcount_set(tx, launch, role.id, 2).expect("a second seat");
-            launch_limit_set(tx, launch, Some(1)).expect("one at once");
-            let then = crate::model::TriggerWhen::Every { minutes: 24 * 60 }.after(due);
-            trigger_waits(tx, &[trigger.id], &[], then).expect("keep it");
-
-            crate::ops::automation::stop(tx, automation.id, true).expect("stop");
-            let found = triggers_due(tx.conn(), then).expect("ask");
-            assert_eq!(found.waiting_no_more, vec![trigger.id], "a stopped automation's trigger waits no more");
-            trigger_waits(tx, &found.waiting, &found.waiting_no_more, then).expect("clear it");
-            let kept = read::automation_trigger(tx.conn(), trigger.id).expect("read").expect("there");
-            assert_eq!(kept.waiting_since, None);
-            assert_eq!((kept.next_at, kept.last_filed_at), (trigger.when.after(due), Some(due)), "nothing else moves");
+            let second = top_up(tx, launch, &by).expect("top up").expect("a run for the start");
+            assert_eq!(second.role_id, Some(role.id));
+            crate::ops::test_support::open_next(tx, second.id, Some(&startable));
+            let held = read::automation_pending_starts_taken_by(tx.conn(), second.id).expect("read");
+            assert_eq!(held.iter().map(|h| h.id).collect::<Vec<_>>(), vec![pending.id], "and takes it");
         });
     }
 
@@ -9894,9 +9846,10 @@ mod tests {
     }
 
     /// **A trigger's room is counted in the seats of its own role** (`AMB-D-1123`): another role's seats
-    /// all taken leave it room, its own all taken leave it none, and an `idle` files only while none of
-    /// its own is taken. Where no role names where its round starts, the one set of seats counts; where
-    /// its role has no seat while others do, nothing files.
+    /// all taken leave it room, and an `idle` writes only while none of its own is taken. Every other
+    /// trigger writes whatever the seats (`AMB-D-1260`): the run waits, not the start. Where no role names
+    /// where its round starts, the one set of seats counts; where its role has no seat while others do,
+    /// an `idle` writes nothing.
     #[test]
     fn a_trigger_weighs_its_room_in_the_seats_of_its_own_role() {
         use crate::model::TriggerWhen;
@@ -9905,13 +9858,10 @@ mod tests {
         let tasks = TriggerWhen::Tasks;
         let idle = TriggerWhen::Idle;
 
-        let none = RunTotal { under_way: vec![10, 11, 12], limit: None };
-        let room_of = |seats: &[Seats], role| room_of(seats, &none, role);
-        let room = |under_way, max| Room { under_way, max, held: false, total: 3, limit: None };
+        let room = |under_way, max| Room { under_way, max, held: false };
         assert_eq!(room_of(&by_role, Some(1)), room(2, 2));
-        assert!(!has_room(&tasks, 2, 2), "its own seats are all taken");
+        assert!(has_room(&tasks, 2, 2), "its own seats all taken do not hold a `tasks` back");
         assert_eq!(room_of(&by_role, Some(2)), room(1, 2));
-        assert!(has_room(&tasks, 1, 2), "a seat of its own is free, whatever the other role's");
         assert!(!has_room(&idle, 1, 2), "an idle waits until none of its own is taken");
 
         let idle_role = [seat(Some(1), 2, &[10, 11]), seat(Some(2), 1, &[])];
@@ -9920,7 +9870,7 @@ mod tests {
 
         let Room { under_way, max, .. } = room_of(&by_role, Some(3));
         assert_eq!((under_way, max), (0, 0), "a role with no seat");
-        assert!(!has_room(&tasks, under_way, max) && !has_room(&idle, under_way, max), "nothing would take it");
+        assert!(!has_room(&idle, under_way, max), "no run would sit where an idle aims");
 
         let one_set = [seat(None, 3, &[10])];
         assert_eq!(room_of(&one_set, Some(1)), room(1, 3), "no role names a start: the one set counts");
@@ -9987,12 +9937,13 @@ mod tests {
         });
     }
 
-    /// **A trigger aimed at a role started by a trigger starts a run in its seat with no task filed**
-    /// (`AMB-D-1127`) — from where the role's round starts, moving the trigger on as a task filed would.
-    /// While the role's one seat is taken it starts none, and none while the role is stopped taking tasks
-    /// for the launch.
+    /// **A trigger aimed at a role started by a trigger writes a pending start of it, and files no task**
+    /// (`AMB-D-1259`) — moving the trigger on as a task filed would, and joining the launch standing or
+    /// opening one. The launch gives the role a run in its free seat, which starts from where the role's
+    /// round starts. While the role's one seat is taken the trigger writes its next pending start all the
+    /// same, and the launch gives it no run; while the role is stopped taking tasks it writes none.
     #[test]
-    fn a_trigger_aimed_at_a_role_started_by_a_trigger_starts_a_run_there_with_no_task() {
+    fn a_trigger_aimed_at_a_role_started_by_a_trigger_writes_a_pending_start_and_files_no_task() {
         use crate::model::TriggerWhen;
         with_tx(|tx| {
             let (automation, role, deciding) = with_a_role_started_by_a_trigger(tx);
@@ -10004,45 +9955,49 @@ mod tests {
 
             crate::ops::test_support::save_draft(tx, automation.id);
             assert_eq!(triggers_due(tx.conn(), due).expect("ask").due, vec![trigger.id]);
-            let run = fire(tx, trigger.id, &by, due, None, None, &[]).expect("fire").expect("a run");
-            assert_eq!(run.role_id, Some(role.id), "in a seat of the role it is aimed at");
+            let Some(Fired::PendingStart(pending)) = fire(tx, trigger.id, &by, due, None, None, &[]).expect("fire")
+            else {
+                panic!("a pending start is written");
+            };
+            assert_eq!((pending.role_id, pending.trigger_id), (role.id, Some(trigger.id)), "of the role it is aimed at");
             assert!(tasks(tx).is_empty(), "no task filed");
             assert!(
                 tx.queued_activity().iter().all(|l| l.event["kind"] != "task.filed_by_trigger"),
                 "and no line naming the trigger on one",
             );
-            let Waiting::Step(first) = next_def(tx.conn(), run.id).expect("next") else { panic!("a step to open") };
-            assert_eq!(first.placement_id, Some(deciding.id), "from where its round starts");
             let after = read::automation_trigger(tx.conn(), trigger.id).expect("read").expect("there");
             let then = TriggerWhen::Every { minutes: 24 * 60 }.after(due);
-            assert_eq!((after.next_at, after.last_filed_at), (then, Some(due)), "moved on from when it started");
+            assert_eq!((after.next_at, after.last_filed_at), (then, Some(due)), "moved on from when it fired");
 
-            assert_eq!(
-                trigger_check(tx.conn(), trigger.id, then).expect("check").held,
-                Some(TriggerHeld::NoRoom { under_way: 1, max: 1 }),
-                "its one seat is taken",
-            );
-            assert!(fire(tx, trigger.id, &by, then, None, None, &[]).expect("fire").is_none());
+            let launch = read::automation_launch_standing(tx.conn(), automation.id).expect("read").expect("opened");
+            let run = top_up(tx, launch.id, &by).expect("top up").expect("a run for the start");
+            assert_eq!(run.role_id, Some(role.id), "in a seat of the role it is aimed at");
+            let Waiting::Step(first) = next_def(tx.conn(), run.id).expect("next") else { panic!("a step to open") };
+            assert_eq!(first.placement_id, Some(deciding.id), "from where its round starts");
 
-            let launch = run.launch_id.expect("a launch");
-            crate::ops::automation_stop::hold_launch_role(tx, launch, role.id).expect("stop the role");
-            assert_eq!(trigger_check(tx.conn(), trigger.id, then).expect("check").held, Some(TriggerHeld::RoleHeld));
-            assert!(triggers_due(tx.conn(), then).expect("ask").due.is_empty(), "not due while it is stopped");
-            assert!(fire(tx, trigger.id, &by, then, None, None, &[]).expect("fire").is_none(), "nor started");
+            assert_eq!(trigger_check(tx.conn(), trigger.id, then).expect("check").held, None, "its seat taken");
+            assert!(matches!(fire(tx, trigger.id, &by, then, None, None, &[]).expect("fire"), Some(Fired::PendingStart(_))));
+            assert!(top_up(tx, launch.id, &by).expect("top up").is_none(), "no seat for it yet");
+
+            let later = TriggerWhen::Every { minutes: 24 * 60 }.after(then);
+            crate::ops::automation_stop::hold_launch_role(tx, launch.id, role.id).expect("stop the role");
+            assert_eq!(trigger_check(tx.conn(), trigger.id, later).expect("check").held, Some(TriggerHeld::RoleHeld));
+            assert!(triggers_due(tx.conn(), later).expect("ask").due.is_empty(), "not due while it is stopped");
+            assert!(fire(tx, trigger.id, &by, later, None, None, &[]).expect("fire").is_none(), "nor written");
             assert_eq!(read::automation_run_ids_under_way(tx.conn(), automation.id).expect("read"), vec![run.id]);
             assert!(tasks(tx).is_empty());
         });
     }
 
-    /// **A trigger starts no run while one of the same role with the same key is under way**
-    /// (`AMB-D-1137`) — aimed at a role started by a trigger with room for more: while a run it started
-    /// with that key is running or paused, a time it is due starts nothing and leaves it due, and once
-    /// that run has completed, failed or been canceled it starts again. Another key, no key, or the same
-    /// key in another role started by a trigger starts a run. Aimed at a role started by a task, it files
-    /// a task whatever its key, and the run keeps none (`AMB-D-1142`).
+    /// **A trigger writes no pending start while one of the same role with the same key is left**
+    /// (`AMB-D-1137`, `AMB-D-1262`) — waiting, or taken by a round under way: a time it is due writes
+    /// nothing and leaves it due. Once the round that took it is over, it writes one again; a round that
+    /// failed puts its start back, which keeps the key. Another key, no key, or the same key in another
+    /// role started by a trigger writes one. Aimed at a role started by a task, it files a task whatever
+    /// its key (`AMB-D-1142`).
     #[test]
-    fn a_trigger_starts_no_run_while_one_with_its_key_is_under_way() {
-        use crate::model::AutomationRunStatus as S;
+    fn a_trigger_writes_no_pending_start_while_one_with_its_key_is_left() {
+        use crate::ops::automation_stop::{stop, Ending};
         with_tx(|tx| {
             let (automation, role, _) = with_a_role_started_by_a_trigger(tx);
             let roomy = |role_id| {
@@ -10089,60 +10044,74 @@ mod tests {
                 let due = read::automation_trigger(tx.conn(), trigger.id).expect("read").expect("there").next_at;
                 fire(tx, trigger.id, &by, due, None, None, &[]).expect("fire")
             };
-            let set = |run: &AutomationRun, status: S| {
-                let before = read::automation_run(tx.conn(), run.id).expect("read").expect("there");
-                let after = AutomationRun { status, ..before.clone() };
-                crate::ops::emit_update(tx, record::automation_run(&before), record::automation_run(&after))
-                    .expect("status");
+            let written = |fired: Option<Fired>| match fired {
+                Some(Fired::PendingStart(pending)) => *pending,
+                other => panic!("a pending start is written, not {other:?}"),
             };
 
             let trigger = keyed(Some(role.id), "issue-123");
             let tried_key = |files_a_task| match tried(&trigger, None, files_a_task, || false) {
                 TriggerTried::Files { key, .. } => key,
-                other => panic!("it would start a run: {other:?}"),
+                other => panic!("it would write a pending start: {other:?}"),
             };
             assert_eq!(tried_key(false), Some("issue-123".into()), "trying it shows the key");
             assert_eq!(tried_key(true), None, "but not where it files a task");
-            let first = fire_now(&trigger).expect("a run");
-            assert_eq!(first.start_key.as_deref(), Some("issue-123"));
+            let first = written(fire_now(&trigger));
+            assert_eq!(first.key.as_deref(), Some("issue-123"));
             let waiting = read::automation_trigger(tx.conn(), trigger.id).expect("read").expect("there");
-            assert!(fire_now(&trigger).is_none(), "the same key is running");
+            assert!(fire_now(&trigger).is_none(), "the same key is waiting");
             let after = read::automation_trigger(tx.conn(), trigger.id).expect("read").expect("there");
-            assert_eq!(after, waiting, "a time it starts nothing leaves it due");
-            set(&first, S::Paused);
-            assert!(fire_now(&trigger).is_none(), "the same key is paused");
+            assert_eq!(after, waiting, "a time it writes nothing leaves it due");
+            assert_eq!(
+                trigger_check(tx.conn(), trigger.id, waiting.next_at).expect("check").held,
+                None,
+                "an `every` is not held back by what it left",
+            );
 
-            let another = fire_now(&keyed(Some(role.id), "issue-124")).expect("another key starts");
-            assert_eq!(another.start_key.as_deref(), Some("issue-124"));
-            let none = fire_now(&keyed(Some(role.id), "  ")).expect("no key starts");
-            assert_eq!(none.start_key, None);
-            let elsewhere = fire_now(&keyed(Some(other.id), "issue-123")).expect("another role starts");
-            assert_eq!((elsewhere.role_id, elsewhere.start_key.as_deref()), (Some(other.id), Some("issue-123")));
+            assert_eq!(written(fire_now(&keyed(Some(role.id), "issue-124"))).key.as_deref(), Some("issue-124"));
+            assert_eq!(written(fire_now(&keyed(Some(role.id), "  "))).key, None, "no key writes one");
+            let elsewhere = written(fire_now(&keyed(Some(other.id), "issue-123")));
+            assert_eq!((elsewhere.role_id, elsewhere.key.as_deref()), (other.id, Some("issue-123")));
 
             let trigger = keyed(Some(role.id), "issue-123");
-            let mut ended = first;
-            for status in [S::Completed, S::Failed, S::Canceled] {
-                set(&ended, status);
-                ended = fire_now(&trigger).unwrap_or_else(|| panic!("starts once the run is {status:?}"));
-                assert_eq!((ended.role_id, ended.start_key.as_deref()), (Some(role.id), Some("issue-123")));
-            }
+            let launch = read::automation_launch_standing(tx.conn(), automation.id).expect("read").expect("opened");
+            let taken_by = |tx: &WriteTx<'_>| loop {
+                let run = top_up(tx, launch.id, &by).expect("top up").expect("a run for each start");
+                crate::ops::test_support::open_next(tx, run.id, Some(&startable));
+                let held = read::automation_pending_starts_taken_by(tx.conn(), run.id).expect("read");
+                if held.iter().any(|h| h.key.as_deref() == Some("issue-123") && h.role_id == role.id) {
+                    break run;
+                }
+            };
+            let run = taken_by(tx);
+            assert!(fire_now(&trigger).is_none(), "the same key is under way");
+            stop(tx, run.id, Ending::Canceled).expect("cancel");
+            let again = written(fire_now(&trigger));
+            assert_eq!(again.key.as_deref(), Some("issue-123"), "the round that took it is over");
+
+            let run = taken_by(tx);
+            stop(tx, run.id, Ending::Failed(AutomationStoppedReason::Crashed)).expect("fail");
+            let back = read::automation_pending_start(tx.conn(), again.id).expect("read").expect("put back");
+            assert_eq!(back.run_id, None);
+            assert!(back.incident_task_id.is_some(), "waiting for the failure filed");
+            assert!(fire_now(&trigger).is_none(), "the start put back keeps the key");
 
             let tasks = |tx: &WriteTx<'_>| read::task_ids_in_project(tx.conn(), automation.project_id).expect("read");
-            assert!(tasks(tx).is_empty());
+            let before = tasks(tx).len();
             let filing = keyed(Some(by_task.id), "issue-123");
-            let run = fire_now(&filing).expect("a task filed whatever its key");
-            assert_eq!(tasks(tx).len(), 1);
-            assert_eq!((run.role_id, run.start_key), (Some(by_task.id), None), "the key is passed over");
+            assert!(matches!(fire_now(&filing), Some(Fired::Task { .. })), "a task filed whatever its key");
+            assert_eq!(tasks(tx).len(), before + 1);
         });
     }
 
-    /// **What a trigger hands on is kept on the run it starts** (`AMB-D-1133`) — aimed at a role started
-    /// by a trigger, which files no task: the trigger's name, the title, notes and data in the run's own
-    /// columns, and its file, read from its path before the write, attached to the run. Files read for
-    /// other paths than the trigger names start nothing, and a file not there is refused before anything
-    /// is started, in a sentence that names it (`AMB-D-1135`) — which trying the trigger says too.
+    /// **What a trigger hands on is kept on the pending start it writes** (`AMB-D-1133`, `AMB-D-1264`) —
+    /// aimed at a role started by a trigger, which files no task: the trigger's name, the title, notes,
+    /// data and key on the pending start, and its file, read from its path before the write, attached to
+    /// it. Files read for other paths than the trigger names write nothing, and a file not there is
+    /// refused before anything is written, in a sentence that names it (`AMB-D-1135`) — which trying the
+    /// trigger says too.
     #[test]
-    fn a_trigger_keeps_what_it_hands_on_with_the_run_it_starts() {
+    fn a_trigger_keeps_what_it_hands_on_with_the_pending_start_it_writes() {
         use crate::model::AttachmentTarget;
         with_tx(|tx| {
             let (automation, role, _) = with_a_role_started_by_a_trigger(tx);
@@ -10176,22 +10145,23 @@ mod tests {
 
             assert!(
                 fire(tx, trigger.id, &by, trigger.next_at, None, None, &[]).expect("fire").is_none(),
-                "files read for other paths start nothing",
+                "files read for other paths write nothing",
             );
-            let run = fire(tx, trigger.id, &by, trigger.next_at, None, None, &files).expect("fire").expect("a run");
-            let kept = read::automation_run(tx.conn(), run.id).expect("read").expect("there");
+            let Some(Fired::PendingStart(pending)) =
+                fire(tx, trigger.id, &by, trigger.next_at, None, None, &files).expect("fire")
+            else {
+                panic!("a pending start is written");
+            };
+            let kept = read::automation_pending_start(tx.conn(), pending.id).expect("read").expect("there");
             assert_eq!(
-                (kept.start_trigger.as_deref(), kept.start_title.as_deref(), kept.start_notes.as_deref()),
-                (Some("issue の監視"), Some("issue #123"), Some("見てほしい")),
+                (kept.trigger_name.as_str(), kept.title.as_deref(), kept.notes.as_deref()),
+                ("issue の監視", Some("issue #123"), Some("見てほしい")),
             );
-            assert_eq!(kept.start_data.as_deref(), Some(r#"{"issue": 123}"#));
-            assert_eq!(kept.start_key.as_deref(), Some("issue-123"));
-            assert_eq!(
-                (run.start_trigger, run.start_title, run.start_data, run.start_key),
-                (kept.start_trigger, kept.start_title, kept.start_data, kept.start_key),
-                "answered as it is kept",
-            );
-            let attached = read::attachments_for_target(tx.conn(), AttachmentTarget::AutomationRun, run.id).expect("read");
+            assert_eq!(kept.data.as_deref(), Some(r#"{"issue": 123}"#));
+            assert_eq!(kept.key.as_deref(), Some("issue-123"));
+            assert_eq!((pending.id, pending.title.as_deref()), (kept.id, kept.title.as_deref()), "answered as kept");
+            let attached = read::attachments_for_target(tx.conn(), AttachmentTarget::AutomationPendingStart, pending.id)
+                .expect("read");
             assert_eq!(attached.len(), 1, "{attached:?}");
             assert_eq!(attached[0].filename.as_deref(), Some("brief.md"));
             assert_eq!(attached[0].mime.as_deref(), Some("text/markdown"));
@@ -10212,8 +10182,8 @@ mod tests {
     /// **What a trigger's file says is handed on as what is written on one is** (`AMB-D-1133`,
     /// `AMB-D-1134`) — aimed at a role started by a trigger: its JSON read before the write, and the
     /// files it names read from their paths then, so the title may be left out, and the data and files
-    /// are kept on the run. A file it names that is not there is refused before anything is started, in
-    /// a sentence that names it (`AMB-D-1135`), and files read for other paths start nothing.
+    /// are kept on the pending start. A file it names that is not there is refused before anything is
+    /// written, in a sentence that names it (`AMB-D-1135`), and files read for other paths write nothing.
     #[test]
     fn a_trigger_hands_on_what_its_file_says() {
         use crate::model::AttachmentTarget;
@@ -10260,18 +10230,21 @@ mod tests {
 
             assert!(
                 fire(tx, trigger.id, &by, trigger.next_at, None, Some(&from_file), &[]).expect("fire").is_none(),
-                "files read for other paths start nothing",
+                "files read for other paths write nothing",
             );
-            let run =
-                fire(tx, trigger.id, &by, trigger.next_at, None, Some(&from_file), &files).expect("fire").expect("a run");
-            let kept = read::automation_run(tx.conn(), run.id).expect("read").expect("there");
+            let Some(Fired::PendingStart(kept)) =
+                fire(tx, trigger.id, &by, trigger.next_at, None, Some(&from_file), &files).expect("fire")
+            else {
+                panic!("a pending start is written");
+            };
             assert_eq!(
-                (kept.start_trigger.as_deref(), kept.start_title.as_deref(), kept.start_notes.as_deref()),
-                (Some("計画の監視"), None, Some("見てほしい")),
+                (kept.trigger_name.as_str(), kept.title.as_deref(), kept.notes.as_deref()),
+                ("計画の監視", None, Some("見てほしい")),
             );
-            assert_eq!(kept.start_data.as_deref(), Some(r#"{"stage":5}"#));
-            assert_eq!(kept.start_key.as_deref(), Some("plan-5"));
-            let attached = read::attachments_for_target(tx.conn(), AttachmentTarget::AutomationRun, run.id).expect("read");
+            assert_eq!(kept.data.as_deref(), Some(r#"{"stage":5}"#));
+            assert_eq!(kept.key.as_deref(), Some("plan-5"));
+            let attached = read::attachments_for_target(tx.conn(), AttachmentTarget::AutomationPendingStart, kept.id)
+                .expect("read");
             assert_eq!(attached.len(), 1, "{attached:?}");
             assert_eq!(attached[0].filename.as_deref(), Some("brief.md"));
             assert_eq!(attached[0].blob_hash.as_deref(), Some(files[0].blob.hash.as_str()));
@@ -10291,9 +10264,9 @@ mod tests {
 
     /// **What a trigger's own script writes beside its say is handed on** (`AMB-D-1133`) — a trigger
     /// handing on what it asks ([`crate::model::TriggerTask::Asked`]) keeps the title, notes and data that
-    /// script wrote on the run it starts, and attaches the files it left in `out/`, taken in before the
-    /// write ([`take_in_program_files`]). Files taken in for another answer start nothing. Aimed at no
-    /// role, it files a task, so an answer with no title is refused.
+    /// script wrote on the pending start it writes, and attaches the files it left in `out/`, taken in
+    /// before the write ([`take_in_program_files`]). Files taken in for another answer write nothing.
+    /// Aimed at no role, it files a task, so an answer with no title is refused.
     #[test]
     fn a_trigger_hands_on_what_its_script_writes_beside_its_say() {
         use crate::model::AttachmentTarget;
@@ -10341,16 +10314,21 @@ mod tests {
 
             assert!(
                 fire(tx, trigger.id, &by, trigger.next_at, Some(&said), None, &[]).expect("fire").is_none(),
-                "files taken in for another answer start nothing",
+                "files taken in for another answer write nothing",
             );
-            let run = fire(tx, trigger.id, &by, trigger.next_at, Some(&said), None, &files).expect("fire").expect("a run");
+            let Some(Fired::PendingStart(kept)) =
+                fire(tx, trigger.id, &by, trigger.next_at, Some(&said), None, &files).expect("fire")
+            else {
+                panic!("a pending start is written");
+            };
             assert_eq!(
-                (run.start_trigger.as_deref(), run.start_title.as_deref(), run.start_notes.as_deref()),
-                (Some("issue の監視"), Some("issue #123"), Some("見てほしい")),
+                (kept.trigger_name.as_str(), kept.title.as_deref(), kept.notes.as_deref()),
+                ("issue の監視", Some("issue #123"), Some("見てほしい")),
             );
-            assert_eq!(run.start_data.as_deref(), Some(r#"{"issue":123}"#));
-            assert_eq!(run.start_key.as_deref(), Some("issue-123"));
-            let attached = read::attachments_for_target(tx.conn(), AttachmentTarget::AutomationRun, run.id).expect("read");
+            assert_eq!(kept.data.as_deref(), Some(r#"{"issue":123}"#));
+            assert_eq!(kept.key.as_deref(), Some("issue-123"));
+            let attached = read::attachments_for_target(tx.conn(), AttachmentTarget::AutomationPendingStart, kept.id)
+                .expect("read");
             assert_eq!(attached.len(), 1, "{attached:?}");
             assert_eq!(attached[0].filename.as_deref(), Some("issue.md"));
             assert_eq!(attached[0].blob_hash.as_deref(), Some(files[0].blob.hash.as_str()));
@@ -10362,12 +10340,11 @@ mod tests {
     /// role, and whichever way it is written: what is written on it, what its file says, what the program
     /// that writes the task writes, and what the script it asks first writes. The data closes the task's
     /// notes in a JSON code block, the file is attached to the task, and the task carries the
-    /// classification and the priority written on the trigger. The run keeps what it was handed as well
-    /// (`AMB-D-1133`), and the key a program wrote is not used (`AMB-D-1142`).
+    /// classification and the priority written on the trigger. The key a program wrote is not used
+    /// (`AMB-D-1142`), and no run is made: the launch gives one once there is room (`AMB-D-1259`).
     #[test]
     fn a_trigger_that_files_a_task_hands_it_what_it_hands_on() {
         use crate::model::{AttachmentTarget, Priority, TriggerWhen};
-        use crate::ops::automation_stop::{stop, Ending};
         use crate::ops::dimension::{self, NewDimension};
         with_tx(|tx| {
             let (automation, _, _) = launchable(tx);
@@ -10441,15 +10418,16 @@ mod tests {
                 };
                 let before = read::task_ids_in_project(tx.conn(), project).expect("read");
 
-                let run = fire(tx, trigger.id, &by, trigger.next_at, said.as_ref(), from_file.as_ref(), &files)
-                    .expect("fire")
-                    .expect("a run");
+                let fired = fire(tx, trigger.id, &by, trigger.next_at, said.as_ref(), from_file.as_ref(), &files)
+                    .expect("fire");
+                let Some(Fired::Task { task_id }) = fired else { panic!("{kind}: a task filed, not {fired:?}") };
                 let filed: Vec<i64> = read::task_ids_in_project(tx.conn(), project)
                     .expect("read")
                     .into_iter()
                     .filter(|id| !before.contains(id))
                     .collect();
-                let [filed] = filed[..] else { panic!("{kind}: one task filed, not {filed:?}") };
+                assert_eq!(filed, vec![task_id], "{kind}: one task filed");
+                let filed = task_id;
                 let task = read::task(tx.conn(), filed).expect("read").expect("there");
                 assert_eq!(task.title, "ボス戦の曲", "{kind}");
                 assert_eq!(task.notes, "テンポを上げる\n\n```json\n{\"stage\":5}\n```", "{kind}: the data closes the notes");
@@ -10463,11 +10441,7 @@ mod tests {
                 assert_eq!(attached[0].filename.as_deref(), Some("brief.md"), "{kind}");
                 assert_eq!(attached[0].blob_hash.as_deref(), Some(files[0].blob.hash.as_str()), "{kind}");
                 assert!(!task.notes.contains("boss-5"), "{kind}: the key is not used");
-                let on_run = read::attachments_for_target(tx.conn(), AttachmentTarget::AutomationRun, run.id)
-                    .expect("read");
-                assert_eq!(on_run.len(), 1, "{kind}: the run keeps it too");
-                assert_eq!(run.start_data.as_deref(), Some(r#"{"stage":5}"#), "{kind}");
-                stop(tx, run.id, Ending::Canceled).expect("free the seat");
+                assert!(read::automation_run_ids(tx.conn(), automation.id).expect("read").is_empty(), "{kind}: no run");
             }
             std::fs::remove_dir_all(&dir).ok();
         });
@@ -10549,7 +10523,7 @@ mod tests {
             let trigger = automation::trigger_update(tx, trigger.id, new(vec![sound.id])).expect("a value named");
             dimension::value_set_closed(tx, sound.id, true).expect("close it");
             automation::trigger_update(tx, trigger.id, new(vec![sound.id])).expect("a value it names already stays");
-            fire(tx, trigger.id, &by, trigger.next_at, None, None, &[]).expect("fire").expect("a run");
+            fire(tx, trigger.id, &by, trigger.next_at, None, None, &[]).expect("fire").expect("a task");
             let [filed] = tasks(tx)[..] else { panic!("one task filed") };
             assert!(read::assignment_id(tx.conn(), filed, sound.id).expect("read").is_some(), "closed since, carried");
         });
@@ -10604,26 +10578,32 @@ mod tests {
         });
     }
 
-    /// **A run a trigger started that fails files a task, and holds its trigger back until it is closed**
-    /// (`AMB-D-1128`) — with no task of its own, the failure is filed in the automation's project to the
-    /// person, naming the run, and the run names it. While it is open the trigger is not due, starts no
-    /// run and says why; closed, the trigger starts one again. A run a person canceled files nothing
-    /// and holds nothing back.
+    /// **A round that took a pending start and failed files a task, and puts the start back to wait for
+    /// it** (`AMB-D-1263`) — with no task of its own, the failure is filed in the automation's project to
+    /// the person, naming the run. While it is open no round takes the start; closed, the launch gives it
+    /// a run again. The trigger is not held back by it. A round a person canceled files nothing, and lets
+    /// its start go.
     #[test]
-    fn a_failed_run_of_a_trigger_files_a_task_and_holds_the_trigger_until_it_is_closed() {
+    fn a_failed_round_files_a_task_and_its_pending_start_waits_until_it_is_closed() {
         use crate::model::TriggerWhen;
         use crate::ops::automation_stop::{stop, Ending};
+        use crate::ops::test_support::open_next;
         with_tx(|tx| {
             let (automation, role, _) = with_a_role_started_by_a_trigger(tx);
             let trigger = aimed_at(tx, &automation, role.id);
             let due = trigger.next_at;
             let startable = claude();
             let by = here(&startable);
-            let run = fire(tx, trigger.id, &by, due, None, None, &[]).expect("fire").expect("a run");
-            assert_eq!(run.trigger_id, Some(trigger.id), "the run names the trigger that started it");
+            let run = fired_run(tx, trigger.id, &by, due, None, None, &[]).expect("fire").expect("a run");
+            open_next(tx, run.id, Some(&startable));
+            let held = read::automation_pending_starts_taken_by(tx.conn(), run.id).expect("read");
+            let [pending] = &held[..] else { panic!("the round holds its pending start") };
+            assert_eq!(pending.trigger_id, Some(trigger.id), "written by the trigger");
 
-            let failed = stop(tx, run.id, Ending::Failed(AutomationStoppedReason::Crashed)).expect("fail").run;
-            let filed = failed.incident_task_id.expect("a failure filed");
+            stop(tx, run.id, Ending::Failed(AutomationStoppedReason::Crashed)).expect("fail");
+            let back = read::automation_pending_start(tx.conn(), pending.id).expect("read").expect("put back");
+            let filed = back.incident_task_id.expect("a failure filed");
+            assert_eq!(back.run_id, None, "taken by no round");
             assert_eq!(read::task_ids_in_project(tx.conn(), automation.project_id).expect("read"), vec![filed]);
             let task = read::task(tx.conn(), filed).expect("read").expect("there");
             assert_eq!(task.status, crate::model::TaskStatus::Todo);
@@ -10632,24 +10612,21 @@ mod tests {
             assert!(!task.notes.contains("AMB-T-"), "and no task of the run's own: {}", task.notes);
             assert!(read::task_dependency_ids(tx.conn(), filed).expect("read").is_empty(), "nothing waits on it");
 
+            assert!(takeable_starts(tx.conn(), role.id).expect("read").is_empty(), "not taken while it is open");
+            let launch = run.launch_id.expect("a launch");
+            assert!(top_up(tx, launch, &by).expect("top up").is_none(), "no run for it");
             let then = TriggerWhen::Every { minutes: 24 * 60 }.after(due);
-            assert_eq!(
-                trigger_check(tx.conn(), trigger.id, then).expect("check").held,
-                Some(TriggerHeld::FailureOpen { task_id: filed }),
-            );
-            assert!(triggers_due(tx.conn(), then).expect("ask").due.is_empty(), "not due while it is open");
-            assert!(fire(tx, trigger.id, &by, then, None, None, &[]).expect("fire").is_none(), "nor started");
+            assert_eq!(trigger_check(tx.conn(), trigger.id, then).expect("check").held, None, "the trigger goes on");
 
             crate::ops::task::set_status(tx, filed, crate::model::TaskStatus::Done, ActorKind::Human).expect("close");
-            assert_eq!(trigger_check(tx.conn(), trigger.id, then).expect("check").held, None);
-            assert_eq!(triggers_due(tx.conn(), then).expect("ask").due, vec![trigger.id]);
-            let again = fire(tx, trigger.id, &by, then, None, None, &[]).expect("fire").expect("started again");
+            let again = top_up(tx, launch, &by).expect("top up").expect("a run for it again");
+            open_next(tx, again.id, Some(&startable));
+            let held = read::automation_pending_starts_taken_by(tx.conn(), again.id).expect("read");
+            assert_eq!(held.iter().map(|h| (h.id, h.incident_task_id)).collect::<Vec<_>>(), vec![(pending.id, None)]);
 
-            let canceled = stop(tx, again.id, Ending::Canceled).expect("cancel").run;
-            assert_eq!(canceled.incident_task_id, None, "a person stopped it, so nothing is filed");
+            stop(tx, again.id, Ending::Canceled).expect("cancel");
             assert_eq!(read::task_ids_in_project(tx.conn(), automation.project_id).expect("read"), vec![filed]);
-            let later = TriggerWhen::Every { minutes: 24 * 60 }.after(then);
-            assert_eq!(trigger_check(tx.conn(), trigger.id, later).expect("check").held, None);
+            assert!(read::automation_pending_start(tx.conn(), pending.id).expect("read").is_none(), "let go");
         });
     }
 
@@ -10740,7 +10717,8 @@ mod tests {
         with_tx(|tx| {
             let (automation, role, deciding) = with_a_role_started_by_a_trigger(tx);
             let trigger = aimed_at(tx, &automation, role.id);
-            let run = fire(tx, trigger.id, &here(&claude()), trigger.next_at, None, None, &[]).expect("fire").expect("a run");
+            let run =
+                fired_run(tx, trigger.id, &here(&claude()), trigger.next_at, None, None, &[]).expect("fire").expect("a run");
             assert!(pauses_before_next_task(&run), "asking it would do something");
             let Paused::Asked(asked) = pause_run_before_next_task(tx, run.id).expect("asked, not refused") else {
                 panic!("it is asked, not paused at once");

@@ -1724,15 +1724,16 @@ mod tests {
         });
     }
 
-    /// **A trigger files its task and starts a run on it once it is due** — the title and notes written
-    /// on it, filed before the run as a person's would be, and taken by it. Before it is due, and while
-    /// every seat of its role is taken, it decides not to, and leaves nothing behind: no run, and the
-    /// time it is next asked where it was.
+    /// **A trigger files its task once it is due, and the launch starts a run on it** — the title and
+    /// notes written on it, filed as a person's would be, and taken by the run the launch gives it
+    /// (`AMB-D-1259`). Before it is due it decides not to, and leaves nothing behind: no task, and the
+    /// time it is next asked where it was. While every seat of its role is taken it files its next task
+    /// all the same, which waits for a seat (`AMB-D-1260`).
     #[test]
-    fn a_trigger_files_its_task_and_starts_a_run_once_due() {
+    fn a_trigger_files_its_task_once_due_and_the_launch_starts_a_run_on_it() {
         use crate::model::TriggerWhen;
-        use crate::ops::automation_run::{triggers_due, TriggersDue};
-        use crate::ops::test_support::fire_saved as fire;
+        use crate::ops::automation_run::{top_up, triggers_due, Fired, TriggersDue};
+        use crate::ops::test_support::{fire_saved as fire, fired_run};
         use crate::time::Timestamp;
         with_tx(|tx| {
             let (automation, take, _) = entry(tx);
@@ -1755,35 +1756,35 @@ mod tests {
             let claude = ["claude".to_string()];
             let by = Launcher { default_agent: None, startable: Some(&claude), models: nothing_asked(), workspace_open: None, by: None };
             let under_way = |tx: &WriteTx<'_>| read::automation_run_ids_under_way(tx.conn(), automation.id).expect("read");
+            let tasks = |tx: &WriteTx<'_>| read::task_ids_in_project(tx.conn(), automation.project_id).expect("read");
 
             let early = Timestamp(due.0 - chrono::Duration::seconds(1));
             crate::ops::test_support::save_draft(tx, automation.id);
             assert_eq!(triggers_due(tx.conn(), early).expect("ask"), TriggersDue { next_at: Some(due), ..TriggersDue::default() });
             assert!(fire(tx, trigger_id, &by, early, None, None, &[]).expect("fire").is_none(), "not before it is due");
-            assert!(under_way(tx).is_empty(), "and no run");
+            assert!(under_way(tx).is_empty() && tasks(tx).is_empty(), "and no task");
             assert_eq!(next_at(tx), due);
 
             assert_eq!(triggers_due(tx.conn(), due).expect("ask").due, vec![trigger_id]);
-            let run = fire(tx, trigger_id, &by, due, None, None, &[]).expect("fire").expect("a run");
+            let run = fired_run(tx, trigger_id, &by, due, None, None, &[]).expect("fire").expect("a run");
             assert_eq!(run.started_by_kind, None, "nobody pressed start");
             let filed = taken_first(tx, &run, &take);
             assert_eq!(filed.title, "受信箱を見る");
             assert_eq!(filed.notes, "what to do");
-            assert_eq!(
-                (run.start_trigger.as_deref(), run.start_title.as_deref(), run.start_notes.as_deref(), run.start_data),
-                (Some(""), Some("受信箱を見る"), Some("what to do"), None),
-                "what it handed on is kept on the run as well",
-            );
             let then = every.after(due);
             assert_eq!(next_at(tx), then, "counted on from when it filed");
             let filed_at = read::automation_trigger(tx.conn(), trigger_id).expect("read").expect("there").last_filed_at;
             assert_eq!(filed_at, Some(due), "and it keeps when it filed");
 
             // The run is still under way, in the role's one seat.
-            assert!(triggers_due(tx.conn(), then).expect("ask").due.is_empty(), "not due while it is full");
-            assert!(fire(tx, trigger_id, &by, then, None, None, &[]).expect("fire").is_none(), "no task with no run to go to");
+            assert_eq!(triggers_due(tx.conn(), then).expect("ask").due, vec![trigger_id], "due while it is full");
+            let Some(Fired::Task { task_id }) = fire(tx, trigger_id, &by, then, None, None, &[]).expect("fire") else {
+                panic!("its next task is filed");
+            };
+            assert!(tasks(tx).contains(&task_id));
+            let launch = run.launch_id.expect("a launch");
+            assert!(top_up(tx, launch, &by).expect("top up").is_none(), "no seat for it yet");
             assert_eq!(under_way(tx), vec![run.id]);
-            assert_eq!(next_at(tx), then, "a time it decides no leaves nothing");
         });
     }
 
@@ -1918,7 +1919,7 @@ mod tests {
     #[test]
     fn a_trigger_files_its_task_under_its_role_and_names_itself_in_the_timeline() {
         use crate::model::TriggerWhen;
-        use crate::ops::test_support::fire_saved as fire;
+        use crate::ops::test_support::{fire_saved as fire, fired_run};
         use crate::time::Timestamp;
         with_tx(|tx| {
             let (automation, take, project) = entry(tx);
@@ -1963,7 +1964,7 @@ mod tests {
             assert!(fire(tx, trigger_id, &by, early, None, None, &[]).expect("fire").is_none(), "not before it is due");
             assert!(named(tx).is_empty(), "a time it decides no leaves no line");
 
-            let run = fire(tx, trigger_id, &by, kept.next_at, None, None, &[]).expect("fire").expect("a run");
+            let run = fired_run(tx, trigger_id, &by, kept.next_at, None, None, &[]).expect("fire").expect("a run");
             let filed = taken_first(tx, &run, &take);
             assert_eq!(filed.role_id, Some(role.id), "filed under the trigger's role");
             assert_eq!(filed.assignee_kind, Some(ActorKind::Ai), "the AI's");
@@ -1986,7 +1987,7 @@ mod tests {
     fn an_idle_trigger_files_once_no_run_is_under_way() {
         use crate::model::TriggerWhen;
         use crate::ops::automation_run::triggers_due;
-        use crate::ops::test_support::fire_saved as fire;
+        use crate::ops::test_support::{fire_saved as fire, fired_run};
         use crate::ops::automation_stop::{stop, Ending};
         use crate::time::Timestamp;
         with_tx(|tx| {
@@ -2021,7 +2022,7 @@ mod tests {
             assert!(fire(tx, trigger_id, &by, early, None, None, &[]).expect("fire").is_none(), "not before it is due");
 
             assert_eq!(triggers_due(tx.conn(), due).expect("ask").due, vec![trigger_id], "idle and due");
-            let run = fire(tx, trigger_id, &by, due, None, None, &[]).expect("fire").expect("a run");
+            let run = fired_run(tx, trigger_id, &by, due, None, None, &[]).expect("fire").expect("a run");
             assert_eq!(taken_first(tx, &run, &take).title, "手が空いたら見る");
             let then = TriggerWhen::Idle.after(due);
             assert_eq!(next_at(tx), then, "a minute on from when it filed");
@@ -2476,7 +2477,7 @@ mod tests {
             let elsewhere = TriggerFileSaid { path: "/elsewhere/task.md".into(), ..read.clone() };
             assert!(fire(tx, trigger_id, &by, due, None, Some(&elsewhere), &[]).expect("fire").is_none(), "read from another path");
             assert!(kept(tx).last_refused.is_some(), "starting nothing clears nothing");
-            let run = fire(tx, trigger_id, &by, due, None, Some(&read), &[]).expect("fire").expect("a run");
+            let run = crate::ops::test_support::fired_run(tx, trigger_id, &by, due, None, Some(&read), &[]).expect("fire").expect("a run");
             let filed = taken_first(tx, &run, &take);
             assert_eq!(filed.title, "ファイルで起こす");
             assert_eq!(filed.notes, "本文");
@@ -2538,7 +2539,7 @@ mod tests {
             assert_eq!(next_at(tx), due, "a time it decides no leaves nothing");
 
             let said = ScriptsSaid { scripts, asked: None, wrote };
-            let run = fire(tx, trigger_id, &by, due, Some(&said), None, &[]).expect("fire").expect("a run");
+            let run = crate::ops::test_support::fired_run(tx, trigger_id, &by, due, Some(&said), None, &[]).expect("fire").expect("a run");
             let filed = taken_first(tx, &run, &take);
             assert_eq!(filed.title, "書いてもらう");
             assert_eq!(filed.notes, "本文");

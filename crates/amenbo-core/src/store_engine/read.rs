@@ -7682,9 +7682,10 @@ pub fn automation_run_ids_under_way_as(conn: &Connection, automation_id: i64, ro
     select_ids(conn, R.id, Some(&pred))
 }
 
-/// [`automation_run_ids_under_way_as`], of the runs a trigger started there with the key `key`
-/// ([`crate::model::AutomationRun::start_key`], `AMB-D-1137`). A run started with no key is never among
-/// them.
+/// [`automation_run_ids_under_way_as`], of the runs a trigger started there with the key `key` before
+/// v169 ([`crate::model::AutomationRun::start_key`], `AMB-D-1137`). A run started with no key is never
+/// among them; a run started since holds its key on the pending start its round took
+/// ([`automation_pending_start_ids_with_key`]).
 pub fn automation_run_ids_under_way_with_key(
     conn: &Connection,
     automation_id: i64,
@@ -7698,14 +7699,6 @@ pub fn automation_run_ids_under_way_with_key(
         .and(Pred::eq(R.start_key, key))
         .and(Pred::is_in(R.status, [S::Running.as_str(), S::Paused.as_str()]));
     select_ids(conn, R.id, Some(&pred))
-}
-
-/// **The tasks filed where runs this trigger started failed** ([`crate::model::AutomationRun::incident_task_id`]),
-/// the newest run first. A task deleted since names nothing, so it is not among them.
-pub fn automation_trigger_incidents(conn: &Connection, trigger_id: i64) -> Result<Vec<i64>> {
-    const R: col::automation_run::Cols = col::automation_run::ALL;
-    let pred = Pred::eq(R.trigger_id, trigger_id).and(Pred::is_not_null(R.incident_task_id));
-    Ok(automation_run_rows(conn, &pred, None, 0)?.into_iter().filter_map(|run| run.incident_task_id).collect())
 }
 
 /// **The automations a trigger may start a run of** — every one carrying a trigger that is enabled and
@@ -7733,13 +7726,6 @@ pub fn automations_triggered(conn: &Connection) -> Result<Vec<crate::model::Auto
         }
     }
     Ok(found)
-}
-
-/// **The triggers keeping since when they waited** ([`crate::model::AutomationTrigger::waiting_since`]),
-/// of any automation — what a look clears where they are waiting no more.
-pub fn automation_trigger_ids_waiting(conn: &Connection) -> Result<Vec<i64>> {
-    const T: col::automation_trigger::Cols = col::automation_trigger::ALL;
-    select_ids(conn, T.id, Some(&Pred::is_not_null(T.waiting_since)))
 }
 
 /// The automations of one project, for the project delete's walk.
@@ -7865,6 +7851,36 @@ pub fn automation_pending_starts_of_role(
         &[Sort::by(P.created_at), Sort::by(P.id)],
         super::hydrate::automation_pending_start_row,
     )
+}
+
+/// **The pending starts the round of one run holds** ([`crate::model::AutomationPendingStart::run_id`]) —
+/// the one it took, at most, oldest first.
+pub fn automation_pending_starts_taken_by(
+    conn: &Connection,
+    run_id: i64,
+) -> Result<Vec<crate::model::AutomationPendingStart>> {
+    const P: col::automation_pending_start::Cols = col::automation_pending_start::ALL;
+    automation_rows(
+        conn,
+        P.table,
+        &Pred::eq(P.run_id, run_id),
+        &[Sort::by(P.created_at), Sort::by(P.id)],
+        super::hydrate::automation_pending_start_row,
+    )
+}
+
+/// **The pending starts one trigger wrote that are left** — waiting, held by a round, or waiting for the
+/// task a failed round was filed as (`AMB-D-1262`).
+pub fn automation_pending_start_ids_of_trigger(conn: &Connection, trigger_id: i64) -> Result<Vec<i64>> {
+    const P: col::automation_pending_start::Cols = col::automation_pending_start::ALL;
+    select_ids(conn, P.id, Some(&Pred::eq(P.trigger_id, trigger_id)))
+}
+
+/// **The pending starts of one role with the key `key`** (`AMB-D-1261`) — waiting, or held by the round
+/// of a run under way. One with no key is never among them.
+pub fn automation_pending_start_ids_with_key(conn: &Connection, role_id: i64, key: &str) -> Result<Vec<i64>> {
+    const P: col::automation_pending_start::Cols = col::automation_pending_start::ALL;
+    select_ids(conn, P.id, Some(&Pred::eq(P.role_id, role_id).and(Pred::eq(P.key, key))))
 }
 
 /// The pending starts of one automation, whatever their role, for the automation delete's walk.

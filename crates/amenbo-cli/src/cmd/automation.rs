@@ -33,6 +33,7 @@ use amenbo_core::ops::automation::{lines_back, EdgeTarget, NewAutomation, NewRol
 use amenbo_core::ops::automation_report::{Next, Produced};
 use amenbo_core::ops::automation_run::{
     Carrier, ChosenAt, ForRoom, HandedAtLaunch, LaunchLimit, LaunchRoleState, Launcher, ReadsFrom, RoleHeadcount, Started,
+    WaitingWork,
 };
 use amenbo_core::ops::automation_stop::{Paused, Resumed};
 use amenbo_core::run_log::{Detail as RunDetail, StepDetail};
@@ -2233,14 +2234,25 @@ fn one_launch_role(role: &RoleHeadcount) -> String {
     line
 }
 
-/// **What one role of a launch waits for**, a line each: the tasks waiting for it to take, the first
-/// few named, and — where none is — what waits on a person to be taken (`AMB-D-1144`). A task waiting
-/// for another task or for its start day goes on by itself, and is not named.
+/// **What one role of a launch waits for**, a line each: the tasks — or, for a role started by a
+/// trigger, the pending starts — waiting for it to take, the first few named, and — where none is —
+/// what waits on a person to be taken (`AMB-D-1144`). A task waiting for another task or for its start
+/// day goes on by itself, and is not named. A pending start is named by the trigger that wrote it, and
+/// the title it hands on where it has one.
 fn launch_role_waits(role: &LaunchRoleState) -> Vec<String> {
     let mut lines = Vec::new();
     if role.waiting > 0 {
-        let named: Vec<String> =
-            role.first_waiting.iter().map(|t| format!("{} {}", task_label(t.task_id), t.title)).collect();
+        let named: Vec<String> = role
+            .first_waiting
+            .iter()
+            .map(|w| match w {
+                WaitingWork::Task { task_id, title, .. } => format!("{} {title}", task_label(*task_id)),
+                WaitingWork::PendingStart { trigger_name, title: Some(title), .. } => {
+                    format!("start from '{trigger_name}': {title}")
+                }
+                WaitingWork::PendingStart { trigger_name, title: None, .. } => format!("start from '{trigger_name}'"),
+            })
+            .collect();
         let more = role.waiting.saturating_sub(named.len());
         let more = if more > 0 { format!(" and {more} more") } else { String::new() };
         lines.push(format!("{} waiting to be taken: {}{more}", role.waiting, named.join(", ")));
@@ -2984,7 +2996,6 @@ mod tests {
             next_at: at,
             last_filed_at: None,
             last_refused: None,
-            waiting_since: None,
             order_key: "a0".into(),
             created_at: at,
             updated_at: at,

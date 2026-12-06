@@ -13,8 +13,8 @@
 //!   was written, the round itself, then one line per step execution carrying its values, then one line
 //!   per file handed between its steps. Reports and values have no size cap, so neither does a line.
 //! - **One more file for the steps no round holds**, `loose.jsonl` ([`LOOSE_FILE_NAME`]): the step
-//!   executions of the run whose `run_task_id` is NULL — every step of a run a trigger started that takes
-//!   no task, and the steps a run ran before its first round. The same lines as a round file, less the
+//!   executions of the run whose `run_task_id` is NULL — every step of a run of a role started by a
+//!   trigger, which takes no task, and the steps a run ran before its first round. The same lines as a round file, less the
 //!   round's. Written once, as the run ends: no step joins them after that.
 //! - **The step definitions once per run**, `defs/v<version>-p<placement>-s<step>.json` ([`def_path`]):
 //!   each step a round ran, as the run read it off the saved version it ran on (`AMB-D-1219`), written

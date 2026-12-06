@@ -1044,8 +1044,22 @@ describe("desksOf", () => {
       [4, "seed", [6, 7], 0, []],
       [5, null, [], 0, [{ ref: "AMB-T-11", title: "S" }]],
     ]);
-    expect(got.desks[1]!.first).toEqual([{ task: 9, ref: "AMB-T-9", title: "T", from: "A" }]);
+    expect(got.desks[1]!.first).toEqual([{ key: "task-9", ref: "AMB-T-9", title: "T", from: "A" }]);
     expect(got.idle).toEqual([{ role: 2, name: "B", icon: null, headcount: 3, awaits: null }]);
+  });
+
+  it("names a pending start waiting by the trigger that wrote it and the title it hands on", () => {
+    const got = desksOf(launchOf([
+      {
+        ...launchRole(1, "A", [], 1),
+        waiting: 2,
+        firstWaiting: [{ pendingStart: 5, trigger: "Nightly check", title: "Issue 12" }, { pendingStart: 6, trigger: "Nightly check", title: "" }],
+      },
+    ], []), FRONT);
+    expect(got.desks[0]!.first).toEqual([
+      { key: "start-5", ref: "Nightly check", title: "Issue 12", from: null },
+      { key: "start-6", ref: "Nightly check", title: "", from: null },
+    ]);
   });
 
   it("numbers each desk by where its role is defined, counting the roles on the bar", () => {

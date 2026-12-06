@@ -245,6 +245,14 @@ pub(super) fn automation_launch(conn: &Connection, id: i64) -> Result<Owner> {
     ))
 }
 
+/// The project of the automation a pending start of one of its roles is kept under.
+pub(super) fn automation_pending_start(conn: &Connection, id: i64) -> Result<Owner> {
+    match read::automation_pending_start(conn, id).map_err(crate::error::engine_on(conn))? {
+        Some(p) => automation(conn, p.automation_id),
+        None => Ok(Owner::Missing),
+    }
+}
+
 /// The project a step execution is filed under — the run's, since a run is filed under a project of
 /// its own and not only under the automation it was launched from.
 pub(super) fn automation_run_step(conn: &Connection, id: i64) -> Result<Owner> {
@@ -274,6 +282,7 @@ pub(super) fn attach_target(
         AttachmentTarget::DecisionComment => decision_comment(conn, id),
         AttachmentTarget::AutomationRunStep => automation_run_step(conn, id),
         AttachmentTarget::AutomationRun => automation_run(conn, id),
+        AttachmentTarget::AutomationPendingStart => automation_pending_start(conn, id),
     }
 }
 

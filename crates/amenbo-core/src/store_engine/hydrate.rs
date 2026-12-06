@@ -36,7 +36,8 @@ use crate::model::{
     AutomationActionVersion, AutomationCfg, AutomationCfgKind, AutomationCfgOwner, AutomationEdge,
     AutomationEnds,
     AutomationExit, AutomationOwner, AutomationPictureOwner, AutomationPlacement,
-    AutomationLaunch, AutomationLaunchRole, AutomationLaunchStatus, AutomationPauseKind, AutomationPlacementStep,
+    AutomationLaunch, AutomationLaunchRole, AutomationLaunchStatus, AutomationPauseKind, AutomationPendingStart,
+    AutomationPlacementStep,
     AutomationRole,
     AutomationPort, AutomationPortDirection, AutomationPortFill, AutomationPortKind,
     AutomationPortOwner, AutomationRewrite, AutomationRun, AutomationRunStatus,
@@ -963,6 +964,25 @@ pub(super) fn automation_launch_role_row(r: &Row) -> rusqlite::Result<Automation
             u32::try_from(n).map_err(|_| bad(format!("bad headcount {n}")))?
         },
         held: get(r, C.held)?,
+        created_at,
+        updated_at,
+    })
+}
+
+pub(super) fn automation_pending_start_row(r: &Row) -> rusqlite::Result<AutomationPendingStart> {
+    const C: col::automation_pending_start::Cols = col::automation_pending_start::ALL;
+    let (created_at, updated_at) = audit(r, C.created_at, C.updated_at)?;
+    Ok(AutomationPendingStart {
+        id: get(r, C.id)?,
+        automation_id: get(r, C.automation_id)?,
+        role_id: get(r, C.role_id)?,
+        role_name: get(r, C.role_name)?,
+        trigger_id: get(r, C.trigger_id)?,
+        trigger_name: get(r, C.trigger_name)?,
+        key: get(r, C.key)?,
+        title: get(r, C.title)?,
+        notes: get(r, C.notes)?,
+        data: get(r, C.data)?,
         created_at,
         updated_at,
     })

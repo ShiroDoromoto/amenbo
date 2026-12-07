@@ -116,6 +116,10 @@ pub struct AutomationView {
     /// launch goes with, beside the draft's ([`Automation::run_limit`]). `None` for no limit, and for an
     /// automation nobody has saved ([`AutomationView::saved`]).
     pub saved_run_limit: Option<u32>,
+    /// **Whether the roles are ranked in the newest saved version** (`AMB-D-1267`), beside the draft's
+    /// ([`Automation::prioritized`]). `false` for an automation nobody has saved. The ranking itself is
+    /// on the version's roles ([`AutomationRole::priority`]).
+    pub saved_prioritized: bool,
     /// **The triggers aimed at each role**, by role id, each as its trigger ids in the order they were
     /// written in ([`Automation::triggers_aimed_at`]) — what a role that starts by a trigger is started
     /// by (`AMB-D-1127`). A role no trigger is aimed at is missing. Triggers are the automation's, not
@@ -403,6 +407,7 @@ pub fn detail(conn: &Connection, id: i64) -> Result<Option<AutomationView>> {
         None => BTreeMap::new(),
     };
     let saved_run_limit = version.as_ref().and_then(|v| v.run_limit);
+    let saved_prioritized = version.as_ref().is_some_and(|v| v.prioritized);
     let saved = version.map(|v| SavedVersion { version: v.version, saved_at: v.created_at });
     let unsaved = super::automation::unsaved(conn, id)?;
     let unsaved_parts = super::automation::unsaved_parts(conn, id)?;
@@ -419,6 +424,7 @@ pub fn detail(conn: &Connection, id: i64) -> Result<Option<AutomationView>> {
         roles,
         saved_headcounts,
         saved_run_limit,
+        saved_prioritized,
         role_triggers,
     }))
 }
@@ -470,6 +476,7 @@ pub fn saved_detail(conn: &Connection, id: i64) -> Result<Option<AutomationView>
         wires: rows(&version.wires)?,
         saved_headcounts: headcounts(&roles),
         saved_run_limit: version.run_limit,
+        saved_prioritized: version.prioritized,
         roles,
         role_triggers,
     }))
@@ -854,6 +861,33 @@ mod tests {
             version_add(tx, automation.id).unwrap();
             assert_eq!(shown(tx).saved_run_limit, Some(5));
             assert_eq!(saved_detail(tx.conn(), automation.id).unwrap().unwrap().saved_run_limit, Some(5));
+        });
+    }
+
+    /// **A show names whether the roles are ranked in the newest saved version** (`AMB-D-1267`), beside
+    /// the draft's, and the saved view reads the ranking off the version's roles.
+    #[test]
+    fn a_show_names_whether_the_saved_version_ranks_the_roles() {
+        use crate::ops::automation::{prioritized_set, role_add, role_priority_set, version_add, NewRole};
+        with_tx(|tx| {
+            let project = mk_project(tx, "amenbo");
+            let automation =
+                add(tx, project, NewAutomation { name: "1件やりきる".into(), failures_to: Some(crate::model::FailuresTo::Human), ..Default::default() }).unwrap();
+            let second = role_add(tx, automation.id, NewRole { name: "Bob".into(), ..NewRole::default() }).unwrap();
+            prioritized_set(tx, automation.id, true).unwrap();
+            let shown = |tx: &crate::store_engine::WriteTx<'_>| detail(tx.conn(), automation.id).unwrap().unwrap();
+            let view = shown(tx);
+            assert_eq!((view.automation.prioritized, view.saved_prioritized), (true, false), "nobody has saved it");
+
+            version_add(tx, automation.id).unwrap();
+            role_priority_set(tx, second.id, 1).unwrap();
+            prioritized_set(tx, automation.id, false).unwrap();
+            let view = shown(tx);
+            assert_eq!((view.automation.prioritized, view.saved_prioritized), (false, true));
+            let saved = saved_detail(tx.conn(), automation.id).unwrap().unwrap();
+            assert!(saved.saved_prioritized);
+            let ranking: Vec<(&str, Option<u32>)> = saved.roles.iter().map(|r| (r.name.as_str(), r.priority)).collect();
+            assert_eq!(ranking[1], ("Bob", Some(2)), "the version holds the ranking it was saved with");
         });
     }
 

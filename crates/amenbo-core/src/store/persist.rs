@@ -1416,6 +1416,26 @@ impl Store {
         })
     }
 
+    /// Rank an automation's roles, or stop ranking them (one operation = one transaction) —
+    /// [`crate::ops::automation::prioritized_set`].
+    pub fn automation_prioritized_set(&mut self, id: i64, on: bool) -> Result<crate::model::Automation> {
+        self.write_one(&[WriteTarget::AutomationPart(AutomationPart::Automation, id)], |tx| {
+            crate::ops::automation::prioritized_set(tx, id, on)
+        })
+    }
+
+    /// Rank an automation's roles in the order given, every one of them named once (one operation = one
+    /// transaction) — [`crate::ops::automation::priority_order_set`].
+    pub fn automation_priority_order_set(
+        &mut self,
+        id: i64,
+        role_ids: &[i64],
+    ) -> Result<Vec<crate::model::AutomationRole>> {
+        self.write_one(&[WriteTarget::AutomationPart(AutomationPart::Automation, id)], |tx| {
+            crate::ops::automation::priority_order_set(tx, id, role_ids)
+        })
+    }
+
     /// Have an automation's triggers be the one given, or none (one operation = one transaction) —
     /// [`crate::ops::automation::trigger_set`].
     pub fn automation_trigger_set(
@@ -1819,6 +1839,14 @@ impl Store {
         let mut targets = vec![WriteTarget::AutomationPart(AutomationPart::Role, id)];
         targets.extend(device_shelf(shelf));
         self.write_one(&targets, |tx| crate::ops::automation::role_start_new(tx, id, shelf, name))
+    }
+
+    /// Move one role to a place in the ranking of its automation's roles (one operation = one
+    /// transaction) — [`crate::ops::automation::role_priority_set`].
+    pub fn automation_role_priority_set(&mut self, id: i64, priority: u32) -> Result<Vec<crate::model::AutomationRole>> {
+        self.write_one(&[WriteTarget::AutomationPart(AutomationPart::Role, id)], |tx| {
+            crate::ops::automation::role_priority_set(tx, id, priority)
+        })
     }
 
     /// Take a role out of its automation (one operation = one transaction).

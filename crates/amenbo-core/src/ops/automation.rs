@@ -1491,6 +1491,7 @@ pub(crate) fn add_with_no_role(tx: &WriteTx<'_>, project_id: i64, new: NewAutoma
         triggers: Vec::new(),
         stopped: false,
         run_limit: None,
+        prioritized: false,
         order_key,
         created_at: now,
         updated_at: now,
@@ -1596,6 +1597,110 @@ pub fn run_limit_set(tx: &WriteTx<'_>, id: i64, limit: Option<u32>) -> Result<Au
     let after = Automation { run_limit: limit, updated_at: Timestamp::now(), ..before.clone() };
     emit_update(tx, record::automation(&before), record::automation(&after))?;
     Ok(after)
+}
+
+/// **Rank the roles of an automation, or stop ranking them** (`AMB-D-1267`). Ranked, the role higher in
+/// the ranking ([`AutomationRole::priority`]) takes the next seat where the run limit holds the roles
+/// back; unranked, the longest waiting does (`AMB-D-1145`). It is part of the draft, as the run limit is,
+/// and is set apart from it: an automation with no limit may be ranked too.
+///
+/// **Turned on for the first time, it numbers the roles in the order they are defined in.** Turned off,
+/// the numbers stay where they are, so turning it on again finds the ranking it left.
+///
+/// A value the automation already holds is answered as it stands, and nothing is written.
+pub fn prioritized_set(tx: &WriteTx<'_>, id: i64, on: bool) -> Result<Automation> {
+    let before = live_automation(tx, id)?;
+    rewritable(tx, Def::Automation(id))?;
+    if before.prioritized == on {
+        return Ok(before);
+    }
+    if on {
+        ranked_roles(tx, id)?;
+    }
+    let after = Automation { prioritized: on, updated_at: Timestamp::now(), ..before.clone() };
+    emit_update(tx, record::automation(&before), record::automation(&after))?;
+    Ok(after)
+}
+
+/// **Rank the roles of an automation in the order `role_ids` names them**, the first the top
+/// (`AMB-D-1267`). Every role of the automation is named once, and nothing else: one left out, named
+/// twice or of another automation is refused, and nothing is written. Answers the roles in their new
+/// ranking. Whether the automation is ranked ([`prioritized_set`]) is left as it is.
+pub fn priority_order_set(tx: &WriteTx<'_>, automation_id: i64, role_ids: &[i64]) -> Result<Vec<AutomationRole>> {
+    let automation = live_automation(tx, automation_id)?;
+    rewritable(tx, Def::Automation(automation_id))?;
+    let mut roles = read::automation_roles_of(tx.conn(), automation_id)?;
+    let mut ranked = Vec::with_capacity(roles.len());
+    for &id in role_ids {
+        let Some(at) = roles.iter().position(|r| r.id == id) else {
+            return Err(Error::invalid(format!(
+                "role '{id}' is named twice, or is not a role of automation '{}' — name each of its roles once",
+                automation.name
+            )));
+        };
+        ranked.push(roles.remove(at));
+    }
+    if let Some(left_out) = roles.first() {
+        return Err(Error::invalid(format!(
+            "role '{}' of automation '{}' is left out — name each of its roles once",
+            left_out.name, automation.name
+        )));
+    }
+    rerank(tx, ranked)
+}
+
+/// **Move one role to `priority` in the ranking of its automation's roles** (1 the top,
+/// `AMB-D-1267`), the roles between where it was and where it goes each moving one place to make room.
+/// A number past how many roles there are is refused. Where no role is numbered yet, they are numbered
+/// in the order they are defined in first. Answers the roles in their new ranking. Whether the
+/// automation is ranked ([`prioritized_set`]) is left as it is.
+pub fn role_priority_set(tx: &WriteTx<'_>, role_id: i64, priority: u32) -> Result<Vec<AutomationRole>> {
+    let role = live_role(tx, role_id)?;
+    rewritable(tx, Def::Automation(role.automation_id))?;
+    let mut roles = read::automation_roles_of(tx.conn(), role.automation_id)?;
+    let to = usize::try_from(priority).ok().filter(|n| (1..=roles.len()).contains(n)).ok_or_else(|| {
+        Error::invalid(format!(
+            "role '{}' cannot be ranked {priority}: its automation has {} roles, ranked from 1",
+            role.name,
+            roles.len()
+        ))
+    })?;
+    rank_order(&mut roles);
+    let at = roles.iter().position(|r| r.id == role_id).ok_or_else(|| not_found("role", role_id))?;
+    let moved = roles.remove(at);
+    roles.insert(to - 1, moved);
+    rerank(tx, roles)
+}
+
+/// **The roles of an automation in their ranking**, numbering them in the order they are defined in
+/// where none is numbered yet.
+fn ranked_roles(tx: &WriteTx<'_>, automation_id: i64) -> Result<Vec<AutomationRole>> {
+    let mut roles = read::automation_roles_of(tx.conn(), automation_id)?;
+    rank_order(&mut roles);
+    rerank(tx, roles)
+}
+
+/// Put roles read in the order they are defined in into their ranking: the numbered first, by number,
+/// then any not numbered, in the order they are defined in.
+fn rank_order(roles: &mut [AutomationRole]) {
+    roles.sort_by_key(|r| (r.priority.is_none(), r.priority));
+}
+
+/// Number `roles` 1, 2, 3… in the order given, writing only the ones whose number moves. Answers them
+/// as they now stand.
+fn rerank(tx: &WriteTx<'_>, roles: Vec<AutomationRole>) -> Result<Vec<AutomationRole>> {
+    let now = Timestamp::now();
+    let mut ranked = Vec::with_capacity(roles.len());
+    for (n, before) in (1u32..).zip(roles) {
+        if before.priority == Some(n) {
+            ranked.push(before);
+            continue;
+        }
+        let after = AutomationRole { priority: Some(n), updated_at: now, ..before.clone() };
+        emit_update(tx, record::automation_role(&before), record::automation_role(&after))?;
+        ranked.push(after);
+    }
+    Ok(ranked)
 }
 
 /// **Have the classification a failed round's task is filed with be exactly `values`** — value ids, at
@@ -2231,9 +2336,9 @@ pub fn save(tx: &WriteTx<'_>, automation_id: i64, default_agent: Option<&str>) -
 }
 
 /// **Does the draft hold anything its newest saved version does not?** For an automation nobody has
-/// saved, anything on its picture at all is unsaved, a run limit among it — but the one role it is born
-/// with (`born_role`), as long as nothing past a name is written on it, is not something to save. Its
-/// name and notes are not part of a version, so writing them leaves this as it was.
+/// saved, anything on its picture at all is unsaved, a run limit and a ranking among it — but the one
+/// role it is born with (`born_role`), as long as nothing past a name is written on it, is not something
+/// to save. Its name and notes are not part of a version, so writing them leaves this as it was.
 pub fn unsaved(conn: &Connection, automation_id: i64) -> Result<bool> {
     let automation =
         read::automation(conn, automation_id)?.ok_or_else(|| not_found("automation", automation_id))?;
@@ -2242,6 +2347,7 @@ pub fn unsaved(conn: &Connection, automation_id: i64) -> Result<bool> {
         Some(latest) => Ok(!draft.is(&latest)?),
         None => Ok(!draft.placements.is_empty()
             || draft.run_limit.is_some()
+            || draft.prioritized
             || draft.roles.len() > 1
             || !draft.roles.iter().all(only_named)),
     }
@@ -2387,11 +2493,13 @@ fn only_named(role: &AutomationRole) -> bool {
         && role.entry_placement_id.is_none()
         && role.agent.is_none()
         && role.model.is_none()
+        && role.priority.is_none()
 }
 
 /// **Throw away what is written on the automation since its newest version**, putting every row back as
-/// that version holds it, under the id it was saved with (`AMB-D-961`), and the run limit back at the one
-/// it holds. Its name and notes are not part of a version, so they stay as they are.
+/// that version holds it, under the id it was saved with (`AMB-D-961`), and the run limit and whether the
+/// roles are ranked back at what it holds. Its name and notes are not part of a version, so they stay as
+/// they are.
 ///
 /// Not refused while a run of it goes on (`AMB-D-1015`): the run reads its own copy. Refused for an
 /// automation nobody has saved, since there is nothing to go back to, and when a placement the version
@@ -2438,8 +2546,13 @@ pub fn discard(tx: &WriteTx<'_>, automation_id: i64) -> Result<AutomationVersion
     restore_rows(tx, &draft.placements, &saved.placements, record::automation_placement)?;
     // Read again: a role taken off above may have let go of where failed rounds are filed.
     let before = live_automation(tx, automation_id)?;
-    if before.run_limit != saved.run_limit {
-        let after = Automation { run_limit: saved.run_limit, updated_at: Timestamp::now(), ..before.clone() };
+    if before.run_limit != saved.run_limit || before.prioritized != saved.prioritized {
+        let after = Automation {
+            run_limit: saved.run_limit,
+            prioritized: saved.prioritized,
+            updated_at: Timestamp::now(),
+            ..before.clone()
+        };
         emit_update(tx, record::automation(&before), record::automation(&after))?;
     }
     Ok(saved)
@@ -2447,8 +2560,8 @@ pub fn discard(tx: &WriteTx<'_>, automation_id: i64) -> Result<AutomationVersion
 
 /// **The automation's picture** — the rows a version is saved from, with the version of its action each
 /// placement stands on, the answers written for their settings, the agents chosen for their steps, the
-/// edges and wires drawn on the automation, the roles defined in it, and the most runs that go at once
-/// across them.
+/// edges and wires drawn on the automation, the roles defined in it with their ranking, the most runs that
+/// go at once across them, and whether they are ranked.
 /// Read off its tables (the draft, [`Picture::read`]) or off a saved version ([`Picture::saved`]), and
 /// asked the same way either way, as [`ActionDef`] is.
 pub(crate) struct Picture {
@@ -2459,6 +2572,7 @@ pub(crate) struct Picture {
     wires: Vec<AutomationWire>,
     roles: Vec<AutomationRole>,
     run_limit: Option<u32>,
+    prioritized: bool,
 }
 
 /// The roles a version holds, as the JSON it keeps them in. A version saved before roles existed and
@@ -2485,6 +2599,7 @@ impl Picture {
             wires: read::automation_wires_of(conn, AutomationPictureOwner::Automation, automation.id)?,
             roles: read::automation_roles_of(conn, automation.id)?,
             run_limit: automation.run_limit,
+            prioritized: automation.prioritized,
         })
     }
 
@@ -2498,6 +2613,7 @@ impl Picture {
             wires: serde_json::from_str(&version.wires).map_err(Error::from)?,
             roles: serde_json::from_str(saved_roles(version)).map_err(Error::from)?,
             run_limit: version.run_limit,
+            prioritized: version.prioritized,
         })
     }
 
@@ -2509,6 +2625,11 @@ impl Picture {
     /// The most runs that go at once across the roles ([`Automation::run_limit`]), `None` for no limit.
     pub(crate) fn run_limit(&self) -> Option<u32> {
         self.run_limit
+    }
+
+    /// Whether the roles are ranked ([`Automation::prioritized`]).
+    pub(crate) fn prioritized(&self) -> bool {
+        self.prioritized
     }
 
     /// The answers written for one placement's settings.
@@ -2567,9 +2688,9 @@ impl Picture {
         lines_back(&starts, &boxes, &self.edges)
     }
 
-    /// Whether `saved` holds this picture, row for row, and the same run limit. Every op that writes a row
-    /// moves its `updated_at`, so a row written since the save differs from its copy even where it was
-    /// written back to the same value.
+    /// Whether `saved` holds this picture, row for row, and the same run limit and ranking. Every op that
+    /// writes a row moves its `updated_at`, so a row written since the save differs from its copy even
+    /// where it was written back to the same value.
     fn is(&self, saved: &AutomationVersion) -> Result<bool> {
         Ok(same_rows(&self.placements, &saved.placements)?
             && same_rows(&self.cfgs, &saved.cfgs)?
@@ -2577,7 +2698,8 @@ impl Picture {
             && same_rows(&self.edges, &saved.edges)?
             && same_rows(&self.wires, &saved.wires)?
             && same_rows(&self.roles, saved_roles(saved))?
-            && self.run_limit == saved.run_limit)
+            && self.run_limit == saved.run_limit
+            && self.prioritized == saved.prioritized)
     }
 }
 
@@ -2605,6 +2727,7 @@ pub fn version_add(tx: &WriteTx<'_>, automation_id: i64) -> Result<AutomationVer
         wires: serde_json::to_string(&picture.wires).map_err(Error::from)?,
         roles: serde_json::to_string(&picture.roles).map_err(Error::from)?,
         run_limit: picture.run_limit,
+        prioritized: picture.prioritized,
         created_at: now,
         updated_at: now,
     };
@@ -3623,7 +3746,8 @@ fn checked_role_model(role: &AutomationRole) -> Result<()> {
     Ok(())
 }
 
-/// **Define a role in an automation**, after the roles already there. A role's name is not held unique:
+/// **Define a role in an automation**, after the roles already there, and at the bottom of their ranking
+/// where they are numbered ([`AutomationRole::priority`]). A role's name is not held unique:
 /// what points at a role points at its id. Nothing here asks whether the automation launches — the
 /// launch check is where an unfinished definition is refused.
 pub fn role_add(tx: &WriteTx<'_>, automation_id: i64, new: NewRole) -> Result<AutomationRole> {
@@ -3632,6 +3756,7 @@ pub fn role_add(tx: &WriteTx<'_>, automation_id: i64, new: NewRole) -> Result<Au
     let headcount = checked_headcount(new.headcount.unwrap_or(DEFAULT_ROLE_HEADCOUNT))?;
     checked_role_entry(tx, automation_id, new.entry_placement_id)?;
     let sibs = read::automation_role_siblings(tx.conn(), automation_id, None)?;
+    let bottom = read::automation_roles_of(tx.conn(), automation_id)?.iter().filter_map(|r| r.priority).max();
     let now = Timestamp::now();
     let role = AutomationRole {
         id: read::next_id(tx.conn(), "automation_role")?,
@@ -3644,6 +3769,7 @@ pub fn role_add(tx: &WriteTx<'_>, automation_id: i64, new: NewRole) -> Result<Au
         entry_placement_id: new.entry_placement_id,
         agent: checked_opt("agent", new.agent.as_deref())?,
         model: checked_opt("model", new.model.as_deref())?,
+        priority: bottom.map(|n| n + 1),
         order_key: place(&sibs, &Position::Bottom)?,
         created_at: now,
         updated_at: now,
@@ -3806,7 +3932,8 @@ pub fn role_start_new(tx: &WriteTx<'_>, role_id: i64, shelf: ActionShelf, name: 
 /// started at stays on the picture, and the tasks worked under it are left with no role, and so are the
 /// runs that are seats of it (`automation_run.role_id` is `SET NULL`) — one still under way then takes what its copies start, as a
 /// run with no role does ([`crate::ops::automation_run::roles_started`]). Where failed rounds were filed to it, the automation is
-/// left with nobody to file them to, which the launch check refuses until somebody says again.
+/// left with nobody to file them to, which the launch check refuses until somebody says again. Where the
+/// roles are numbered in their ranking, the ones below it move up one place to close the gap.
 ///
 /// **The last role is not taken out**: an automation always has at least one
 /// (`invalid_automation_role_last`, carrying the role's name). Its name and the rest can be changed
@@ -3830,6 +3957,9 @@ pub fn role_delete(tx: &WriteTx<'_>, id: i64) -> Result<()> {
     take_role_off_triggers(tx, &role)?;
     drop_pending_starts_of(tx, id)?;
     tx.delete_record("automation_role", id)?;
+    if role.priority.is_some() {
+        ranked_roles(tx, role.automation_id)?;
+    }
     Ok(())
 }
 
@@ -6596,6 +6726,125 @@ mod tests {
 
             let most = run_limit_set(tx, automation.id, Some(MAX_RUN_LIMIT)).expect("the most");
             assert_eq!(most.run_limit, Some(MAX_RUN_LIMIT));
+        });
+    }
+
+    /// **The roles are unranked at birth, and ranked from 1 with no number shared** (`AMB-D-1267`).
+    /// Turned on for the first time, the ranking is the order the roles are defined in; turned off and on
+    /// again, it is the one it left. A role added goes to the bottom, and one deleted closes the gap. The
+    /// ranking and whether it is on are saved with the version and put back by a discard, with or without
+    /// a run limit.
+    #[test]
+    fn the_roles_are_ranked_from_one_with_no_number_shared_and_saved_with_the_version() {
+        with_tx(|tx| {
+            let automation = mk_automation(tx);
+            let ranking = |tx: &WriteTx<'_>| -> Vec<(String, Option<u32>)> {
+                read::automation_roles_of(tx.conn(), automation.id)
+                    .expect("roles")
+                    .into_iter()
+                    .map(|r| (r.name, r.priority))
+                    .collect()
+            };
+            let named = |pairs: &[(&str, Option<u32>)]| -> Vec<(String, Option<u32>)> {
+                pairs.iter().map(|(n, p)| ((*n).to_string(), *p)).collect()
+            };
+            let born = read::automation_roles_of(tx.conn(), automation.id).expect("roles")[0].clone();
+            assert!(!automation.prioritized, "unranked at birth");
+            let alice = role_add(tx, automation.id, NewRole { name: "Alice".into(), ..NewRole::default() }).expect("a role");
+            let bob = role_add(tx, automation.id, NewRole { name: "Bob".into(), ..NewRole::default() }).expect("a role");
+            assert_eq!(ranking(tx), named(&[("1件やりきるの係", None), ("Alice", None), ("Bob", None)]), "none numbered");
+            assert_eq!(automation.run_limit, None, "with no run limit");
+
+            let on = prioritized_set(tx, automation.id, true).expect("rank them");
+            assert!(on.prioritized);
+            assert_eq!(
+                ranking(tx),
+                named(&[("1件やりきるの係", Some(1)), ("Alice", Some(2)), ("Bob", Some(3))]),
+                "numbered in the order they are defined in"
+            );
+            let moved = role_priority_set(tx, bob.id, 1).expect("Bob to the top");
+            let names: Vec<&str> = moved.iter().map(|r| r.name.as_str()).collect();
+            assert_eq!(names, ["Bob", "1件やりきるの係", "Alice"], "answered in the new ranking");
+            assert_eq!(
+                ranking(tx),
+                named(&[("1件やりきるの係", Some(2)), ("Alice", Some(3)), ("Bob", Some(1))]),
+                "the ones between move down one"
+            );
+            for wrong in [0, 4] {
+                assert!(matches!(role_priority_set(tx, alice.id, wrong), Err(Error::Invalid(_))), "ranked {wrong}");
+            }
+            role_priority_set(tx, bob.id, 1).expect("already there");
+            assert_eq!(ranking(tx)[2].1, Some(1), "nothing moved");
+
+            prioritized_set(tx, automation.id, false).expect("unranked");
+            assert_eq!(ranking(tx)[2].1, Some(1), "the numbers stay while it is off");
+            prioritized_set(tx, automation.id, true).expect("ranked again");
+            assert_eq!(
+                ranking(tx),
+                named(&[("1件やりきるの係", Some(2)), ("Alice", Some(3)), ("Bob", Some(1))]),
+                "turned on again, it finds the ranking it left"
+            );
+
+            let carol = role_add(tx, automation.id, NewRole { name: "Carol".into(), ..NewRole::default() }).expect("a role");
+            assert_eq!(carol.priority, Some(4), "added at the bottom");
+            role_delete(tx, born.id).expect("delete one");
+            assert_eq!(
+                ranking(tx),
+                named(&[("Alice", Some(2)), ("Bob", Some(1)), ("Carol", Some(3))]),
+                "the gap is closed"
+            );
+
+            for wrong in [
+                vec![alice.id, bob.id],
+                vec![alice.id, bob.id, carol.id, carol.id],
+                vec![alice.id, bob.id, born.id],
+            ] {
+                assert!(
+                    matches!(priority_order_set(tx, automation.id, &wrong), Err(Error::Invalid(_))),
+                    "{wrong:?}"
+                );
+            }
+            let order = priority_order_set(tx, automation.id, &[carol.id, alice.id, bob.id]).expect("reorder");
+            let names: Vec<&str> = order.iter().map(|r| r.name.as_str()).collect();
+            assert_eq!(names, ["Carol", "Alice", "Bob"]);
+            assert_eq!(ranking(tx), named(&[("Alice", Some(2)), ("Bob", Some(3)), ("Carol", Some(1))]));
+
+            let saved = version_add(tx, automation.id).expect("save");
+            assert!(saved.prioritized, "saved with the version");
+            assert!(!unsaved(tx.conn(), automation.id).expect("unsaved"), "nothing changed since");
+            role_priority_set(tx, bob.id, 1).expect("Bob to the top");
+            assert!(unsaved(tx.conn(), automation.id).expect("unsaved"), "the ranking is part of the version");
+            prioritized_set(tx, automation.id, false).expect("unranked");
+            discard(tx, automation.id).expect("go back to the saved version");
+            assert!(live_automation(tx, automation.id).expect("read").prioritized, "put back on");
+            assert_eq!(ranking(tx), named(&[("Alice", Some(2)), ("Bob", Some(3)), ("Carol", Some(1))]), "put back");
+            assert!(!unsaved(tx.conn(), automation.id).expect("unsaved"));
+        });
+    }
+
+    /// **Turning the ranking on is something to save** on an automation nobody has saved, and a version
+    /// saved before rankings existed reads as unranked and the same as its unnumbered roles.
+    #[test]
+    fn a_ranking_is_unsaved_until_saved_and_an_older_version_reads_as_unranked() {
+        with_tx(|tx| {
+            let automation = mk_automation(tx);
+            assert!(!unsaved(tx.conn(), automation.id).expect("unsaved"), "the born role alone");
+            prioritized_set(tx, automation.id, true).expect("rank them");
+            assert!(unsaved(tx.conn(), automation.id).expect("unsaved"), "the ranking is to save");
+            prioritized_set(tx, automation.id, false).expect("unranked");
+            assert!(unsaved(tx.conn(), automation.id).expect("unsaved"), "the born role holds a number now");
+
+            let other = add(tx, automation.project_id, NewAutomation { name: "もう一つ".into(), ..Default::default() })
+                .expect("add automation");
+            let saved = version_add(tx, other.id).expect("save");
+            let older: serde_json::Value = serde_json::from_str(&saved.roles).expect("json");
+            assert!(
+                older.as_array().expect("roles").iter().all(|r| !r.as_object().expect("a role").contains_key("priority")),
+                "a role with no number is written without the key"
+            );
+            let picture = Picture::saved(&AutomationVersion { roles: older.to_string(), ..saved.clone() }).expect("read");
+            assert!(!picture.prioritized() && picture.roles().iter().all(|r| r.priority.is_none()));
+            assert!(!unsaved(tx.conn(), other.id).expect("unsaved"), "the same as its unnumbered roles");
         });
     }
 

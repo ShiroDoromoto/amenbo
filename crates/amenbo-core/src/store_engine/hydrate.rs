@@ -676,6 +676,7 @@ pub(super) fn automation_row(r: &Row) -> rusqlite::Result<Automation> {
         triggers: Vec::new(),
         stopped: get(r, C.stopped)?,
         run_limit: run_limit(get(r, C.run_limit)?)?,
+        prioritized: get(r, C.prioritized)?,
         order_key: get(r, C.order_key)?,
         created_at,
         updated_at,
@@ -734,6 +735,10 @@ pub(super) fn automation_role_row(r: &Row) -> rusqlite::Result<AutomationRole> {
         },
         take_order: enum_req(r, C.take_order, TakeOrder::parse)?,
         starts_by: enum_req(r, C.starts_by, RoleStart::parse)?,
+        priority: {
+            let n: Option<i64> = get(r, C.priority)?;
+            n.map(|n| u32::try_from(n).map_err(|_| bad(format!("bad priority {n}")))).transpose()?
+        },
         created_at,
         updated_at,
     })
@@ -1025,6 +1030,7 @@ pub(super) fn automation_version_row(r: &Row) -> rusqlite::Result<AutomationVers
         wires: get(r, C.wires)?,
         roles: get(r, C.roles)?,
         run_limit: run_limit(get(r, C.run_limit)?)?,
+        prioritized: get(r, C.prioritized)?,
         created_at,
         updated_at,
     })

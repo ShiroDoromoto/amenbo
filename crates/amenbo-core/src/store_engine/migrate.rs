@@ -1828,6 +1828,15 @@ pub const STEPS: &[Step] = &[
         // is touched.
         apply: Apply::Custom(let_a_pending_start_wait_in_place_of_its_trigger),
     },
+    Step {
+        to: 170,
+        name: "add automation.prioritized, automation_version.prioritized and automation_role.priority, the ranking of an automation's roles",
+        // `AMB-D-1267`. **Every automation and saved version is unranked**, so the longest waiting takes
+        // the next seat, as before (`AMB-D-1145`). No role is numbered: the roles are numbered in the
+        // order they are defined in when a person first turns the ranking on. No saved version's roles
+        // are rewritten, and no task is touched.
+        apply: Apply::Custom(let_the_roles_be_ranked),
+    },
 ];
 
 /// v169: **`automation_trigger.waiting_since` is dropped**, and **`automation_pending_start` gains
@@ -1861,6 +1870,26 @@ fn let_a_pending_start_wait_in_place_of_its_trigger(ctx: &Ctx<'_>) -> Result<()>
             "ALTER TABLE automation_pending_start ADD COLUMN incident_task_id BIGINT REFERENCES task(id) \
              ON DELETE SET NULL ON UPDATE CASCADE DEFERRABLE INITIALLY DEFERRED;",
         )?;
+    }
+    Ok(())
+}
+
+/// v170: the ranking of an automation's roles (`AMB-D-1267`) — `prioritized` on the draft
+/// (`automation`) and on each saved version (`automation_version`), and `priority` on each role
+/// (`automation_role`). 0 and NULL on every row already there: unranked, and no role numbered, so the
+/// roles a saved version holds still read the same as the live ones. Added only where they are not
+/// there yet, v68's guard and for v53's reason.
+fn let_the_roles_be_ranked(ctx: &Ctx<'_>) -> Result<()> {
+    let tx = ctx.tx;
+    for table in ["automation", "automation_version"] {
+        if !column_names(tx, table)?.iter().any(|c| c == "prioritized") {
+            tx.execute_batch(&format!(
+                "ALTER TABLE {table} ADD COLUMN prioritized BOOLEAN NOT NULL DEFAULT 0 CHECK(prioritized IN (0, 1));"
+            ))?;
+        }
+    }
+    if !column_names(tx, "automation_role")?.iter().any(|c| c == "priority") {
+        tx.execute_batch("ALTER TABLE automation_role ADD COLUMN priority BIGINT;")?;
     }
     Ok(())
 }
@@ -17118,12 +17147,21 @@ mod tests {
         run(&engine, &dir, steps_through(144), &mut crate::progress::ignore).unwrap();
 
         assert_eq!(engine.format_version().unwrap(), 144);
-        let automation = crate::store_engine::read::automation(engine.conn(), 1).unwrap().expect("the automation");
-        assert_eq!((automation.name.as_str(), automation.notes.as_str(), automation.run_limit), ("auto", "メモ", None));
-        let version = crate::store_engine::read::automation_version_latest(engine.conn(), 1)
-            .unwrap()
-            .expect("the version");
-        assert_eq!((version.version, version.roles.as_str(), version.run_limit), (1, "[]", None));
+        // Read straight from the columns: the registry's readers now also want what later migrations add.
+        let automation: (String, String, Option<u32>) = engine
+            .conn()
+            .query_row("SELECT name, notes, run_limit FROM automation WHERE id = 1", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(automation, ("auto".to_string(), "メモ".to_string(), None));
+        let version: (i64, String, Option<u32>) = engine
+            .conn()
+            .query_row("SELECT version, roles, run_limit FROM automation_version WHERE id = 1", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(version, (1, "[]".to_string(), None));
         let launch = crate::store_engine::read::automation_launch(engine.conn(), 1).unwrap().expect("the launch");
         assert_eq!(
             (launch.status, launch.started_by_kind, launch.run_limit),
@@ -17139,6 +17177,52 @@ mod tests {
             .unwrap();
         let launch = crate::store_engine::read::automation_launch(engine.conn(), 1).unwrap().expect("the launch");
         assert_eq!(launch.run_limit, Some(2));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// v170: an automation, a saved version and a role written at v169 are kept as they were, unranked
+    /// and with no role numbered — read back through the registry — and each may then be ranked.
+    #[test]
+    fn an_automation_its_version_and_its_roles_are_unranked_until_ranked_at_v170() {
+        let dir = scratch("ranking");
+        let engine = store_at(&dir, 169);
+        let at = "2026-12-07T00:00:00Z";
+        engine
+            .conn()
+            .execute_batch(&format!(
+                r#"INSERT INTO project (id, name) VALUES (1, 'A');
+                 INSERT INTO automation (id, project_id, name, notes, run_limit, order_key, created_at, updated_at)
+                 VALUES (1, 1, 'auto', 'メモ', 2, 'a0', '{at}', '{at}');
+                 INSERT INTO automation_role (id, automation_id, name, order_key, created_at, updated_at)
+                 VALUES (1, 1, '起票係', 'a0', '{at}', '{at}');
+                 INSERT INTO automation_version (id, automation_id, version, placements, cfgs, placement_steps,
+                                                 edges, wires, roles, run_limit, created_at, updated_at)
+                 VALUES (1, 1, 1, '[]', '[]', '[]', '[]', '[]', '[]', 2, '{at}', '{at}');"#
+            ))
+            .unwrap();
+
+        run(&engine, &dir, steps_through(170), &mut crate::progress::ignore).unwrap();
+
+        assert_eq!(engine.format_version().unwrap(), 170);
+        let automation = crate::store_engine::read::automation(engine.conn(), 1).unwrap().expect("the automation");
+        assert_eq!((automation.name.as_str(), automation.run_limit, automation.prioritized), ("auto", Some(2), false));
+        let version = crate::store_engine::read::automation_version_latest(engine.conn(), 1)
+            .unwrap()
+            .expect("the version");
+        assert_eq!((version.run_limit, version.prioritized), (Some(2), false));
+        let role = crate::store_engine::read::automation_role(engine.conn(), 1).unwrap().expect("the role");
+        assert_eq!((role.name.as_str(), role.priority), ("起票係", None));
+        engine
+            .conn()
+            .execute_batch(
+                "UPDATE automation SET prioritized = 1 WHERE id = 1;
+                 UPDATE automation_version SET prioritized = 1 WHERE id = 1;
+                 UPDATE automation_role SET priority = 1 WHERE id = 1;",
+            )
+            .unwrap();
+        assert!(crate::store_engine::read::automation(engine.conn(), 1).unwrap().expect("the automation").prioritized);
+        let role = crate::store_engine::read::automation_role(engine.conn(), 1).unwrap().expect("the role");
+        assert_eq!(role.priority, Some(1));
         std::fs::remove_dir_all(&dir).ok();
     }
 

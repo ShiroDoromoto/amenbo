@@ -60,8 +60,9 @@ pub fn parse(text: &str) -> Result<AutomationFile> {
 /// Refused for a file of another format, for a built-in this build does not have or has at an older
 /// version than the file, for an axis the project has no axis of that name for, for a role whose
 /// headcount is outside 1 to [`crate::model::MAX_ROLE_HEADCOUNT`], for a run limit outside 1 to
-/// [`crate::model::MAX_RUN_LIMIT`], and for a file whose places and
-/// names do not hold together. The caller's transaction takes the refusal back whole.
+/// [`crate::model::MAX_RUN_LIMIT`], for a ranking that numbers only some of the roles or two of them
+/// the same, and for a file whose places and names do not hold together. The caller's transaction takes
+/// the refusal back whole.
 pub fn import(tx: &WriteTx<'_>, project_id: i64, file: &AutomationFile) -> Result<Automation> {
     if file.format != FORMAT {
         return Err(Error::invalid(format!(
@@ -138,6 +139,8 @@ pub fn import(tx: &WriteTx<'_>, project_id: i64, file: &AutomationFile) -> Resul
         }
         automation::wire_add(tx, on, from.id, Some(from_exit), &wire.from_port, to.id, &wire.to_port)?;
     }
+    let ranking = ranking(file)?;
+    let mut roles = Vec::with_capacity(file.roles.len());
     for role in &file.roles {
         let entry_placement_id = match role.entry {
             Some(place) => Some(at(place)?.id),
@@ -153,15 +156,49 @@ pub fn import(tx: &WriteTx<'_>, project_id: i64, file: &AutomationFile) -> Resul
             agent: role.agent.clone(),
             model: role.model.clone(),
         };
-        automation::role_add(tx, automation.id, new)?;
+        roles.push(automation::role_add(tx, automation.id, new)?.id);
+    }
+    if let Some(ranking) = ranking {
+        let ranked: Vec<i64> = ranking.into_iter().map(|place| roles[place]).collect();
+        automation::priority_order_set(tx, automation.id, &ranked)?;
     }
     if file.roles.is_empty() {
         let born = NewRole { entry_placement_id: old_start, ..automation::born_role(&automation) };
         automation::role_add(tx, automation.id, born)?;
     }
     automation::run_limit_set(tx, automation.id, file.run_limit)?;
+    automation::prioritized_set(tx, automation.id, file.prioritized)?;
     read::automation(tx.conn(), automation.id)?
         .ok_or_else(|| Error::not_found(format!("automation '{}' not found", automation.id)))
+}
+
+/// **The file's roles in their ranking**, each by its place in `roles`, the top first — or `None` where
+/// the file numbers none of them. Numbers with a gap between them are closed up as they come in. A file
+/// that numbers only some of its roles, or two of them the same, is refused: which of them goes higher
+/// is not the import's to guess.
+fn ranking(file: &AutomationFile) -> Result<Option<Vec<usize>>> {
+    if file.roles.iter().all(|r| r.priority.is_none()) {
+        return Ok(None);
+    }
+    let mut numbered: Vec<(u32, usize)> = Vec::with_capacity(file.roles.len());
+    for (place, role) in file.roles.iter().enumerate() {
+        let Some(priority) = role.priority else {
+            return Err(Error::invalid(format!(
+                "role '{}' has no place in the ranking, though other roles in the file do — number every \
+                 role, or none",
+                role.name
+            )));
+        };
+        if let Some(&(_, other)) = numbered.iter().find(|&&(n, _)| n == priority) {
+            return Err(Error::invalid(format!(
+                "roles '{}' and '{}' are both ranked {priority} — no two roles share a place",
+                file.roles[other].name, role.name
+            )));
+        }
+        numbered.push((priority, place));
+    }
+    numbered.sort_unstable();
+    Ok(Some(numbered.into_iter().map(|(_, place)| place).collect()))
 }
 
 /// **Where the first role starts, read off the entry a file of the older shape names** for the whole
@@ -538,8 +575,10 @@ mod tests {
             starts_by: Some(crate::model::RoleStart::Trigger),
             ..NewRole::default()
         };
-        automation::role_add(tx, automation.id, filing).expect("a bare role a trigger starts");
+        let filing = automation::role_add(tx, automation.id, filing).expect("a bare role a trigger starts");
         automation::run_limit_set(tx, automation.id, Some(4)).expect("a run limit");
+        automation::prioritized_set(tx, automation.id, true).expect("rank the roles");
+        automation::role_priority_set(tx, filing.id, 1).expect("the last one defined, ranked at the top");
         automation::version_add(tx, automation.id).expect("save the automation");
         export(tx.conn(), automation.id).expect("export")
     }
@@ -670,6 +709,13 @@ mod tests {
             );
             assert_eq!((imported.project_id, imported.name.as_str()), (into, "1件やりきる"));
             assert_eq!(imported.run_limit, Some(4), "the run limit comes in");
+            assert!(imported.prioritized, "the roles come in ranked");
+            let ranking: Vec<(&str, Option<u32>)> = roles.iter().map(|r| (r.name.as_str(), r.priority)).collect();
+            assert_eq!(
+                ranking,
+                [("1件やりきるの係", Some(2)), ("レビュー", Some(3)), ("実装", Some(1))],
+                "each role comes in at its place in the ranking, apart from the order they are defined in"
+            );
             assert!(read::automation_version_latest(tx.conn(), imported.id).expect("read").is_none(), "not saved");
             assert!(automation::unsaved(tx.conn(), imported.id).expect("unsaved"), "left being written");
 
@@ -892,6 +938,32 @@ mod tests {
             unlimited.as_object_mut().expect("a file").remove("run_limit");
             let unlimited = parse(&unlimited.to_string()).expect("a file from before run limits");
             assert_eq!(unlimited.run_limit, None, "an older file reads as no limit");
+
+            let mut unranked = serde_json::to_value(&file).expect("json");
+            unranked.as_object_mut().expect("a file").remove("prioritized");
+            for role in unranked["roles"].as_array_mut().expect("roles") {
+                role.as_object_mut().expect("a role").remove("priority");
+            }
+            let unranked = parse(&unranked.to_string()).expect("a file from before rankings");
+            assert!(!unranked.prioritized && unranked.roles.iter().all(|r| r.priority.is_none()), "an older file reads as unranked");
+            let came = import(tx, project, &unranked).expect("an unranked file comes in");
+            assert!(!came.prioritized);
+            let roles = read::automation_roles_of(tx.conn(), came.id).expect("roles");
+            assert!(roles.iter().all(|r| r.priority.is_none()), "no role is numbered");
+            let mut gapped = file.clone();
+            for (role, n) in gapped.roles.iter_mut().zip([5, 9, 2]) {
+                role.priority = Some(n);
+            }
+            let came = import(tx, project, &gapped).expect("a ranking with gaps comes in");
+            let roles = read::automation_roles_of(tx.conn(), came.id).expect("roles");
+            let ranking: Vec<Option<u32>> = roles.iter().map(|r| r.priority).collect();
+            assert_eq!(ranking, [Some(2), Some(3), Some(1)], "the gaps are closed up");
+            let mut halfway = file.clone();
+            halfway.roles[1].priority = None;
+            assert!(matches!(import(tx, project, &halfway), Err(Error::Invalid(_))), "only some roles numbered");
+            let mut shared = file.clone();
+            shared.roles[1].priority = shared.roles[0].priority;
+            assert!(matches!(import(tx, project, &shared), Err(Error::Invalid(_))), "two roles at one place");
 
             for limit in [0, crate::model::MAX_RUN_LIMIT + 1] {
                 let limited = AutomationFile { run_limit: Some(limit), ..file.clone() };

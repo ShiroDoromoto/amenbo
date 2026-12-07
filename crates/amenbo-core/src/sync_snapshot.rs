@@ -1088,8 +1088,9 @@ mod tests {
         );
         let automation = put(
             "INSERT INTO automation \
-                 (project_id, name, notes, archived, run_limit, order_key, created_at, updated_at) \
-             VALUES (?1, '1件やる', '', 0, 3, 'a0', ?2, ?2)",
+                 (project_id, name, notes, archived, run_limit, prioritized, order_key, created_at, \
+                  updated_at) \
+             VALUES (?1, '1件やる', '', 0, 3, 1, 'a0', ?2, ?2)",
             rusqlite::params![project, at],
         );
         let step = put(
@@ -1132,8 +1133,8 @@ mod tests {
         put(
             "INSERT INTO automation_version \
                  (automation_id, version, placements, cfgs, placement_steps, edges, wires, run_limit, \
-                  created_at, updated_at) \
-             VALUES (?1, 1, '[]', '[]', '[]', '[]', '[]', 3, ?2, ?2)",
+                  prioritized, created_at, updated_at) \
+             VALUES (?1, 1, '[]', '[]', '[]', '[]', '[]', 3, 1, ?2, ?2)",
             rusqlite::params![automation, at],
         );
         put(
@@ -1144,9 +1145,9 @@ mod tests {
         );
         let role = put(
             "INSERT INTO automation_role \
-                 (automation_id, name, icon, entry_placement_id, agent, model, order_key, created_at, \
-                  updated_at) \
-             VALUES (?1, 'レビュー', 'eye', ?2, 'claude-code', 'opus', 'a0', ?3, ?3)",
+                 (automation_id, name, icon, entry_placement_id, agent, model, order_key, priority, \
+                  created_at, updated_at) \
+             VALUES (?1, 'レビュー', 'eye', ?2, 'claude-code', 'opus', 'a0', 1, ?3, ?3)",
             rusqlite::params![automation, placement, at],
         );
         let (axis, value): (i64, i64) = conn

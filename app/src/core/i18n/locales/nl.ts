@@ -962,8 +962,6 @@ export const nl: Translation = {
     "auto.build.roleNew": "Rol {n}",
     "auto.build.roleName": "Naam van de rol",
     "auto.build.roleIconRedo": "Pictogram opnieuw maken",
-    "auto.build.roleUp": "Omhoog",
-    "auto.build.roleDown": "Omlaag",
     "auto.build.roleRemove": "Rol verwijderen",
     "auto.build.roleRemoveConfirm": "Rol ‘{name}’ verwijderen? De plaatsingen blijven op de afbeelding staan.",
     "auto.build.roleStartsBy": "Hoe het begint",

@@ -974,8 +974,6 @@ export const it: Translation = {
     "auto.build.roleNew": "Ruolo {n}",
     "auto.build.roleName": "Nome del ruolo",
     "auto.build.roleIconRedo": "Rifai l’icona",
-    "auto.build.roleUp": "Sposta su",
-    "auto.build.roleDown": "Sposta giù",
     "auto.build.roleRemove": "Rimuovi il ruolo",
     "auto.build.roleRemoveConfirm": "Rimuovere il ruolo «{name}»? Le sue collocazioni restano nello schema.",
     "auto.build.roleStartsBy": "Come inizia",

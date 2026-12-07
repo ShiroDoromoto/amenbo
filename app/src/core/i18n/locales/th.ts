@@ -963,8 +963,6 @@ export const th: Translation = {
     "auto.build.roleNew": "บทบาท {n}",
     "auto.build.roleName": "ชื่อบทบาท",
     "auto.build.roleIconRedo": "สร้างไอคอนใหม่",
-    "auto.build.roleUp": "เลื่อนขึ้น",
-    "auto.build.roleDown": "เลื่อนลง",
     "auto.build.roleRemove": "ลบบทบาท",
     "auto.build.roleRemoveConfirm": "ลบบทบาท “{name}” ไหม? การวางของบทบาทนี้ยังอยู่บนภาพ",
     "auto.build.roleStartsBy": "วิธีเริ่ม",

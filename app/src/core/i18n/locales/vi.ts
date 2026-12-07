@@ -963,8 +963,6 @@ export const vi: Translation = {
     "auto.build.roleNew": "Vai trò {n}",
     "auto.build.roleName": "Tên vai trò",
     "auto.build.roleIconRedo": "Tạo lại biểu tượng",
-    "auto.build.roleUp": "Lên trên",
-    "auto.build.roleDown": "Xuống dưới",
     "auto.build.roleRemove": "Xóa vai trò",
     "auto.build.roleRemoveConfirm": "Xóa vai trò “{name}”? Các vị trí của nó vẫn ở trên sơ đồ.",
     "auto.build.roleStartsBy": "Cách bắt đầu",

@@ -979,8 +979,6 @@ export const uk: Translation = {
     "auto.build.roleNew": "Роль {n}",
     "auto.build.roleName": "Назва ролі",
     "auto.build.roleIconRedo": "Створити значок заново",
-    "auto.build.roleUp": "Вище",
-    "auto.build.roleDown": "Нижче",
     "auto.build.roleRemove": "Видалити роль",
     "auto.build.roleRemoveConfirm": "Видалити роль «{name}»? Її розміщення залишаться на схемі.",
     "auto.build.roleStartsBy": "Як починається",

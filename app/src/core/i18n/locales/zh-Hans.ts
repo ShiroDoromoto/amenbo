@@ -964,8 +964,6 @@ export const zhHans: Translation = {
     "auto.build.roleNew": "角色 {n}",
     "auto.build.roleName": "角色名称",
     "auto.build.roleIconRedo": "重新生成图标",
-    "auto.build.roleUp": "上移",
-    "auto.build.roleDown": "下移",
     "auto.build.roleRemove": "删除角色",
     "auto.build.roleRemoveConfirm": "删除角色“{name}”？它的放置仍留在图上。",
     "auto.build.roleStartsBy": "开始方式",

@@ -962,8 +962,6 @@ export const hi: Translation = {
     "auto.build.roleNew": "भूमिका {n}",
     "auto.build.roleName": "भूमिका का नाम",
     "auto.build.roleIconRedo": "आइकन फिर से बनाएँ",
-    "auto.build.roleUp": "ऊपर ले जाएँ",
-    "auto.build.roleDown": "नीचे ले जाएँ",
     "auto.build.roleRemove": "भूमिका हटाएँ",
     "auto.build.roleRemoveConfirm": "भूमिका “{name}” हटाएँ? इसके प्लेसमेंट चित्र पर बने रहेंगे।",
     "auto.build.roleStartsBy": "कैसे शुरू होता है",

@@ -975,8 +975,6 @@ export const ptBR: Translation = {
     "auto.build.roleNew": "Papel {n}",
     "auto.build.roleName": "Nome do papel",
     "auto.build.roleIconRedo": "Refazer o ícone",
-    "auto.build.roleUp": "Mover para cima",
-    "auto.build.roleDown": "Mover para baixo",
     "auto.build.roleRemove": "Remover o papel",
     "auto.build.roleRemoveConfirm": "Remover o papel “{name}”? As colocações dele continuam no diagrama.",
     "auto.build.roleStartsBy": "Como começa",

@@ -583,7 +583,6 @@ export function AutomationBuildScreen({
                     <>
                       <AutomationRoleHead
                         key={role.id}
-                        automation={automation}
                         role={role}
                         onRemoved={() => setRoleId(null)}
                       />

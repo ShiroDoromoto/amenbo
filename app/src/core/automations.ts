@@ -983,16 +983,6 @@ export async function editAutomationRole(
   });
 }
 
-/** **Move a role** before or after another of the same automation's. */
-export async function moveAutomationRole(
-  id: number,
-  position: "before" | "after",
-  anchorId: number,
-): Promise<void> {
-  if (!inTauri()) return;
-  return ack("automation_role_move", { id, position, anchorId });
-}
-
 /** **Take a role out of its automation.** Its placements stay on the picture. */
 export async function removeAutomationRole(id: number): Promise<void> {
   if (!inTauri()) return;

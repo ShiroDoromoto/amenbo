@@ -1223,14 +1223,15 @@ mod tests {
 
         let launch = put(
             "INSERT INTO automation_launch \
-                 (automation_id, project_id, status, started_by_kind, ended_at, run_limit, created_at, \
-                  updated_at) \
-             VALUES (?1, ?2, 'ended', 'ai', ?3, 2, ?3, ?3)",
+                 (automation_id, project_id, status, started_by_kind, ended_at, run_limit, prioritized, \
+                  created_at, updated_at) \
+             VALUES (?1, ?2, 'ended', 'ai', ?3, 2, 1, ?3, ?3)",
             rusqlite::params![automation, project, at],
         );
         put(
-            "INSERT INTO automation_launch_role (launch_id, role_id, headcount, created_at, updated_at) \
-             VALUES (?1, ?2, 2, ?3, ?3)",
+            "INSERT INTO automation_launch_role (launch_id, role_id, headcount, priority, created_at, \
+                  updated_at) \
+             VALUES (?1, ?2, 2, 1, ?3, ?3)",
             rusqlite::params![launch, role, at],
         );
         let run = put(

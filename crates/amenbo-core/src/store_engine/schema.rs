@@ -1658,6 +1658,10 @@ datasets! {
         // `automation_launch_role.headcount` is. NULL is no limit. Its range is checked where it is
         // written, not here.
         run_limit: col(INT_OPT),
+        // Whether its roles are ranked (`automation_launch_role.priority`, `AMB-D-1267`) — copied from the
+        // newest saved version when the launch opened, and changed on the launch alone from then on, as
+        // `run_limit` is.
+        prioritized: bool_col,
     }
 
     // **How many are in one role for one launch** — the role's headcount copied from the newest saved
@@ -1678,6 +1682,11 @@ datasets! {
         role_id: col(KEY_REF),
         headcount: col(HEADCOUNT),
         held: bool_col,
+        // Its place in the launch's ranking of the roles (`automation_launch.prioritized`), 1 the top —
+        // copied from `automation_role.priority` when the launch opened, and changed on the launch alone
+        // from then on. Either every row of a launch has one, none shared, or none has (NULL). That rule
+        // is held where it is written (`ops::automation_run`), not here. Kept while the ranking is off.
+        priority: col(INT_OPT),
     } => "UNIQUE (launch_id, role_id)"
 
     // **One pending start of a role started by a trigger** (`AMB-D-1259`) — one row each time a trigger

@@ -2978,6 +2978,12 @@ pub struct AutomationLaunch {
     /// ([`AutomationLaunchRole`]). `None` is no limit.
     #[serde(default)]
     pub run_limit: Option<u32>,
+    /// **Whether its roles are ranked** (`AMB-D-1267`) — [`Automation::prioritized`] copied from the
+    /// newest saved version when the launch opened, then changed on the launch alone
+    /// ([`crate::ops::automation_run::launch_priority_set`]), as `run_limit` is. The ranking itself is on
+    /// its roles ([`AutomationLaunchRole::priority`]).
+    #[serde(default)]
+    pub prioritized: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -3002,6 +3008,13 @@ pub struct AutomationLaunchRole {
     /// it was: taken up again, the role fills its seats back up to it.
     #[serde(default)]
     pub held: bool,
+    /// **Its place in the launch's ranking of the roles** ([`AutomationLaunch::prioritized`]), 1 the top —
+    /// [`AutomationRole::priority`] copied when the launch opened, then changed on the launch alone
+    /// ([`crate::ops::automation_run::launch_priority_set`]). Either every row of a launch has one, none
+    /// shared, or none has. A row written for a role saved after the launch opened goes to the bottom.
+    /// Kept while the ranking is off, so turning it on again finds the order it left.
+    #[serde(default)]
+    pub priority: Option<u32>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

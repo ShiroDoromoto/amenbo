@@ -1013,6 +1013,12 @@ impl Store {
         crate::ops::automation_run::launch_limit(self.engine.conn(), launch_id)
     }
 
+    /// **The ranking of one launch's roles, beside its definition's**
+    /// ([`crate::ops::automation_run::launch_ranking`]).
+    pub fn automation_launch_ranking(&self, launch_id: i64) -> Result<crate::ops::automation_run::LaunchRanking> {
+        crate::ops::automation_run::launch_ranking(self.engine.conn(), launch_id)
+    }
+
     /// **Whether a run is waiting for room** before an action that takes one run at a time, and whom it
     /// waits behind ([`crate::ops::automation_run::waits_for_room`]). `None` for a run standing before a
     /// built-in that would wait for a task, which ends there rather than wait.

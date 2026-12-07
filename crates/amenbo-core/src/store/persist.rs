@@ -2306,6 +2306,30 @@ impl Store {
         })
     }
 
+    /// **Change the ranking of this launch's roles alone** — whether it is on, the order, or both in one
+    /// transaction ([`crate::ops::automation_run::launch_priority_set`]).
+    pub fn automation_launch_priority_set(
+        &mut self,
+        launch_id: i64,
+        on: Option<bool>,
+        order: Option<&[i64]>,
+    ) -> Result<crate::ops::automation_run::LaunchRanking> {
+        self.write_one(&[WriteTarget::AutomationPart(AutomationPart::Launch, launch_id)], |tx| {
+            crate::ops::automation_run::launch_priority_set(tx, launch_id, on, order)
+        })
+    }
+
+    /// **Put the ranking of this launch's roles back at its definition's**
+    /// ([`crate::ops::automation_run::launch_priority_reset`]).
+    pub fn automation_launch_priority_reset(
+        &mut self,
+        launch_id: i64,
+    ) -> Result<crate::ops::automation_run::LaunchRanking> {
+        self.write_one(&[WriteTarget::AutomationPart(AutomationPart::Launch, launch_id)], |tx| {
+            crate::ops::automation_run::launch_priority_reset(tx, launch_id)
+        })
+    }
+
     /// **Stop one role of a launch taking tasks once the task under way is done**
     /// ([`crate::ops::automation_stop::hold_launch_role`]).
     pub fn automation_launch_role_hold(

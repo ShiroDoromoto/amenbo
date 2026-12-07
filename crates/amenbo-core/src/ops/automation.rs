@@ -1682,7 +1682,7 @@ fn ranked_roles(tx: &WriteTx<'_>, automation_id: i64) -> Result<Vec<AutomationRo
 
 /// Put roles read in the order they are defined in into their ranking: the numbered first, by number,
 /// then any not numbered, in the order they are defined in.
-fn rank_order(roles: &mut [AutomationRole]) {
+pub(crate) fn rank_order(roles: &mut [AutomationRole]) {
     roles.sort_by_key(|r| (r.priority.is_none(), r.priority));
 }
 

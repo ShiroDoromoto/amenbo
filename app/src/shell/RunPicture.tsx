@@ -15,7 +15,9 @@
 // runs out of tasks is taken out, the desks after it each moving up one place. So a desk that comes
 // moves no other, and a desk moves only for one before it going. What a desk or its seats are doing
 // never moves it. A pane opened, or brought back when the app starts again, begins in the order the
-// roles are defined in. A change in the pane's width changes how many stand in a row, never the order.
+// roles are defined in; one whose project was left and is come back to, or turned back from its
+// terminal, stands its desks as they stood, those gone meanwhile taken out and those come put at the
+// end (`./deskOrders`). A change in the pane's width changes how many stand in a row, never the order.
 // A desk moving to its new place slides there, one coming fades in and one going fades out, but none
 // for a reader who asks for less motion. Only the room the desks are in scrolls; the pane's own place on
 // the page stays.
@@ -149,6 +151,7 @@ import { clockOf, type Say } from "../talk/nameplate";
 import { quietAt, type Quiet } from "../talk/moving";
 import { runFrameId } from "../talk/layout";
 import { useRunOutputs } from "../talk/runOutputs";
+import { deskOrderOf, keepDeskOrder } from "./deskOrders";
 import type { AutomationAwaitsPersonDto, AutomationLaunchStateDto, AutomationRunCardDto, TaskRoleDto } from "../bindings/bindings";
 
 /** How the run in a seat stands, as its row says it. */
@@ -1134,11 +1137,13 @@ export const RunRoles = memo(
     );
     // The one role whose menu is open, and where; one at a time.
     const [menu, setMenu] = useState<{ role: number | null; at: { x: number; y: number } } | null>(null);
-    // The roles of the desks drawn last, in the order they stood in; null before any was drawn, so a
-    // pane opened or brought back begins in the order the roles are defined in.
-    const placed = useRef<(number | null)[] | null>(null);
+    // The roles of the desks drawn last, in the order they stood in. A launch's desks taken down — its
+    // project left, or the pane turned to its terminal — come back in the order kept for it
+    // (`./deskOrders`); a pane opened, with nothing kept, begins in the order the roles are defined in.
+    const placed = useRef<readonly (number | null)[] | null>(launch === null ? null : deskOrderOf(launch));
     const ordered = useMemo(() => deskOrder(placed.current, desks), [desks]);
     placed.current = ordered.map((desk) => desk.role);
+    if (launch !== null) keepDeskOrder(launch, placed.current);
     const room = useRef<HTMLDivElement>(null);
     const list = useRef<HTMLUListElement>(null);
     const unseen = useUnseen(room);

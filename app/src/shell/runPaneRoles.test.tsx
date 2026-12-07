@@ -10,11 +10,12 @@
 //
 // **A role with a task is a desk, and the rest are on the bar** — the desks in rows, as many to a row
 // as the room's width holds, all of a row as tall as its tallest, in the order they came: a pane opened
-// stands them in the order the roles are defined in, a desk that comes is put at the end and one that
-// goes is taken out, those after it moving up, whatever their seats are doing. Only those that move
-// up slide there: one that comes fades in, one that goes fades out where it stood, and a desk moved by
-// another growing, or on the first draw in sight after the pane was out of sight, stands at once. A
-// desk's head says the role, how many seats are at work
+// stands them in the order the roles are defined in, one taken down and put up again for the same
+// launch — its project left and come back to, or turned to its terminal and back — as they stood, a
+// desk that comes is put at the end and one that goes is taken out, those after it moving up, whatever
+// their seats are doing. Only those that move up slide there: one that comes fades in, one that goes
+// fades out where it stood, and a desk moved by another growing, or on the first draw in sight after the
+// pane was out of sight, stands at once. A desk's head says the role, how many seats are at work
 // out of its headcount and a square per seat; under it a row per seat at work — its task, its time, the
 // run's number and its step — the tasks waiting for it, its tasks stopped and how many wait for a
 // person. A free seat has no row. The bar is under the desks, in the room they scroll in. There is no
@@ -48,6 +49,7 @@ import {
   attnOf, columnsOf, deskOrder, desksOf, minutesOf, noticeOf, runDesks, seatOf, seatStateOf, silenceOf, unseenOf,
 } from "./RunPicture";
 import { showTerminalOf } from "./runFaces";
+import { deskOrderOf, forgetDeskOrdersBut, keepDeskOrder } from "./deskOrders";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -143,6 +145,7 @@ let root: Root;
 beforeEach(() => {
   roles = [];
   launched = null;
+  forgetDeskOrdersBut([]);
   outputs = new Map();
   hearing = false;
   window.innerWidth = 1600;
@@ -452,7 +455,21 @@ describe("the desks of a launch", () => {
       expect(order()).toEqual(["13", "15", "12"]);
     });
 
-    it("stands the desks in the order the roles are defined in on a pane opened again", async () => {
+    it("stands the desks as they stood on a pane whose project was left and come back to", async () => {
+      width = 640;
+      launched = changed(12, noTask);
+      await pane(FRONT, { launch: 5 });
+      launched = busy();
+      await draw();
+      expect(order()).toEqual(["13", "15", "12"]);
+      // Taken down and put up again, as leaving its project and coming back does.
+      act(() => root.unmount());
+      root = createRoot(container);
+      await pane(FRONT, { launch: 5 });
+      expect(order()).toEqual(["13", "15", "12"]);
+    });
+
+    it("on coming back, takes out the desks gone meanwhile and puts those come at the end, in the order their roles are defined in", async () => {
       width = 640;
       launched = changed(12, noTask);
       await pane(FRONT, { launch: 5 });
@@ -460,6 +477,36 @@ describe("the desks of a launch", () => {
       await draw();
       expect(order()).toEqual(["13", "15", "12"]);
       act(() => root.unmount());
+      // While the project is left, Carol runs out of tasks and role 14 takes one.
+      const away = changed(14, (one) => ({ ...one, waiting: 1, firstWaiting: [{ task: 3, taskRef: "AMB-T-3", title: "Plan" }] }));
+      launched = { ...away, roles: away.roles.map((one) => (one.role === 13 ? noTask(one) : one)) };
+      root = createRoot(container);
+      await pane(FRONT, { launch: 5 });
+      expect(order(), "Carol taken out, role 14 at the end").toEqual(["15", "12", "14"]);
+    });
+
+    it("stands the desks as they stood on a pane turned to its terminal and back", async () => {
+      width = 640;
+      launched = changed(12, noTask);
+      await pane(FRONT, { launch: 5 });
+      launched = busy();
+      await draw();
+      expect(order()).toEqual(["13", "15", "12"]);
+      // The pane's own run's seat turns it; another seat would go to that run's pane instead.
+      await act(async () => container.querySelector<HTMLButtonElement>('button.runseat[data-run="31"]')!.click());
+      expect(shown()).toBeNull();
+      await act(async () => toRoles());
+      expect(order()).toEqual(["13", "15", "12"]);
+    });
+
+    it("stands the desks in the order the roles are defined in once the launch is forgotten", async () => {
+      width = 640;
+      launched = changed(12, noTask);
+      await pane(FRONT, { launch: 5 });
+      launched = busy();
+      await draw();
+      act(() => root.unmount());
+      forgetDeskOrdersBut([]);
       root = createRoot(container);
       await pane(FRONT, { launch: 5 });
       expect(order()).toEqual(["12", "13", "15"]);
@@ -1193,6 +1240,20 @@ describe("columnsOf and deskOrder", () => {
     expect(order([2, 4]), "the one gone taken out, the one after it moved up").toEqual([4, 2]);
     expect(order([4, 3, 0, 2, 1]), "those come at once at the end in the order defined").toEqual([4, 1, 2, 0, 3]);
     expect(order([3, 1], [])).toEqual([1, 3]);
+  });
+});
+
+describe("deskOrders", () => {
+  it("keeps one order per launch, written over, and forgets every launch no longer going", () => {
+    forgetDeskOrdersBut([]);
+    expect(deskOrderOf(5)).toBeNull();
+    keepDeskOrder(5, [13, 15]);
+    keepDeskOrder(5, [15, 12]);
+    keepDeskOrder(6, [null]);
+    expect(deskOrderOf(5)).toEqual([15, 12]);
+    forgetDeskOrdersBut([6, 7]);
+    expect(deskOrderOf(5), "ended").toBeNull();
+    expect(deskOrderOf(6)).toEqual([null]);
   });
 });
 

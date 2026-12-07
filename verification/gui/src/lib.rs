@@ -4012,7 +4012,8 @@ impl Instructor {
             // **Making one from the list.** The press takes a name and nothing else, and lands on the
             // build screen of what it made — so the step that makes one is also the step that opens
             // it, and the road reads the build screen next rather than pressing a row. Notes are not
-            // asked for here: the panel "Edit" opens on the build screen is where they are written.
+            // asked for here: the panel "Edit" opens on the build screen, from the "⋯" at the far end of
+            // its head, is where they are written.
             (Domain::Automation, "create") => {
                 if with.contains_key("notes") {
                     return Err(
@@ -4103,9 +4104,9 @@ impl Instructor {
                 req(with, "step")?,
                 req(with, "prompt")?
             ),
-            // The three fields the definition itself holds, written in the panel "Edit" on the head of
-            // the build screen opens. There is no Save there: a box of text writes as the caret leaves
-            // it, the way the placement panel's do, and the tick writes on the press — which is the
+            // The three fields the definition itself holds, written in the panel "Edit" in the "⋯" on the
+            // head of the build screen opens. There is no Save there: a box of text writes as the caret
+            // leaves it, the way the placement panel's do, and the tick writes on the press — which is the
             // difference the last clause of the instruction turns on.
             (Domain::Automation, "update") => {
                 if with.contains_key("failure_dim") {
@@ -4135,7 +4136,7 @@ impl Instructor {
                     );
                 }
                 format!(
-                    "In the build screen, press the Edit button on its head, and in the panel it opens beside the picture, {}.{}",
+                    "In the build screen, press the \"⋯\" button at the far end of its head and choose Edit, and in the panel it opens beside the picture, {}.{}",
                     listed(&said),
                     // Only the boxes of text wait for the caret to leave them. The archived mark is
                     // a tick, and it writes on the press — an instruction telling an operator to
@@ -4149,7 +4150,7 @@ impl Instructor {
             // **The one press on this screen that cannot be taken back**, so the machine's own
             // question stands between it and the write. The road names both halves: a step that
             // stopped at the press would file a shot of a question nobody answered.
-            (Domain::Automation, "remove") => "In the build screen, press the Edit button on its head, press the button in the panel that deletes this automation, and answer the question the machine asks with the answer that goes ahead.".to_string(),
+            (Domain::Automation, "remove") => "In the build screen, press the \"⋯\" button at the far end of its head and choose Edit, press the button in the panel that deletes this automation, and answer the question the machine asks with the answer that goes ahead.".to_string(),
             // Pressing a box is what puts what it holds in the panel beside the picture. On an
             // automation's picture the box is named by the action standing on it; inside an action,
             // by the step.
@@ -4535,9 +4536,13 @@ impl Instructor {
             // version it saved, and the press is not offered again until something else is written.
             (Domain::Automation, "save") => "On the build screen's head, press the button that saves it. Confirm the head then says which version was saved, and the button cannot be pressed again.".to_string(),
             // **The press that makes a run**, the build screen's. It only opens the run and hands it
-            // nothing: work reaches a run as a task filed under one of its roles, so no
-            // dialog opens, and a road naming something to hand over is refused rather than said. A
-            // closed workspace is refused at the same press.
+            // nothing: work reaches a run as a task filed under one of its roles, so no dialog asks for
+            // anything to hand over, and a road naming something to hand over is refused rather than
+            // said. A closed workspace is refused at the same press.
+            //
+            // **Changes not saved make the press ask first**: save and start, or start without saving.
+            // A run goes on the version saved last, as `automation start` in the terminal does, so the
+            // step answers the second, and a road that means its changes in the run saves them first.
             //
             // **A start that waits** (`waits: true`) is the same press on an automation that waits for a
             // task to take, with none there: the launch opens and no run does, and the screen goes to
@@ -4545,8 +4550,8 @@ impl Instructor {
             (Domain::Automation, "start") => {
                 hands_nothing_at_start(with)?;
                 match with.get("waits").and_then(|v| v.as_bool()) {
-                    Some(true) => "On the build screen's head, press the button that starts a run. There is no task for it to take yet, so no run starts: expect the workspace to come up on a pane standing for the launch rather than nothing happening.".to_string(),
-                    _ => "On the build screen's head, press the button that starts a run.".to_string(),
+                    Some(true) => "On the build screen's head, press the button that starts a run. If it asks about changes not saved, press the button that starts without saving. There is no task for it to take yet, so no run starts: expect the workspace to come up on a pane standing for the launch rather than nothing happening.".to_string(),
+                    _ => "On the build screen's head, press the button that starts a run. If it asks about changes not saved, press the button that starts without saving.".to_string(),
                 }
             }
             // **A test run**, pressed on the same head. It asks in a dialog of its own, which says no

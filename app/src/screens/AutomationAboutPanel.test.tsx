@@ -61,6 +61,8 @@ const automation: AutomationDetailDto = {
   failureValues: [],
   heldBy: [],
   unsaved: false,
+  unsavedRoles: [],
+  unsavedWhole: false,
   saveBlocks: [],
 };
 

@@ -3,7 +3,7 @@
 // screen's "Whole" tab instead (`./AutomationSettings`), and the triggers on the "Roles" tab under the
 // role each is aimed at (`./AutomationRoles`), in view without opening anything.
 //
-// **It opens in the build screen's panel, from "Edit" on the head** (`./AutomationBuildScreen`). What a
+// **It opens in the build screen's panel, from "Edit" in the head's "⋯"** (`./AutomationBuildScreen`). What a
 // reader opens a definition for is the picture and the spot they are about to fix; everything here is
 // reached once — when something is renamed, put away, or is not wanted any more. Stacked under the
 // picture it would move further off with every placement; in the panel it is in the same spot however

@@ -80,6 +80,8 @@ const automation: AutomationDetailDto = {
   failureValues: [],
   heldBy: [],
   unsaved: false,
+  unsavedRoles: [],
+  unsavedWhole: false,
   saveBlocks: [],
 };
 
@@ -220,8 +222,12 @@ describe("a number held", () => {
     // Written, and the definition not read again yet.
     expect(limitInput().value).toBe("2");
     expect(held.pending).toBe(true);
+    // Held as the run limit, which is the whole automation's, and as no role's headcount.
+    expect(held.holding("limit")).toBe(true);
+    expect(held.holding("role:1")).toBe(false);
     await render({ ...automation, runLimit: 2 });
     expect(held.pending).toBe(false);
+    expect(held.holding("limit")).toBe(false);
     expect(limitInput().value).toBe("2");
   });
 

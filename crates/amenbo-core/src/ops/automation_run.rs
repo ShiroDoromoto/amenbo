@@ -883,9 +883,15 @@ pub fn rounds_by_placement(conn: &Connection, automation_id: i64, reads: ReadsFr
     let automation = read::automation(conn, automation_id)?
         .ok_or_else(|| not_found("automation", automation_id))?;
     let (pic, _) = definition(conn, &automation, reads)?;
+    round_roles(conn, &pic)
+}
+
+/// **The role whose round reaches each placement of `pic`**, as [`rounds_by_placement`] reads it, for a
+/// picture already read — the draft or a saved version alike.
+pub(crate) fn round_roles(conn: &Connection, pic: &Picture) -> Result<BTreeMap<i64, i64>> {
     let by_id: BTreeMap<i64, &AutomationPlacement> = pic.placements.iter().map(|p| (p.id, p)).collect();
     let defs = defs_of(conn, &pic.placements)?;
-    Ok(first_round_reaching(&pic, &by_id, &defs, pic.roles().iter())
+    Ok(first_round_reaching(pic, &by_id, &defs, pic.roles().iter())
         .into_iter()
         .map(|(placement_id, role)| (placement_id, role.id))
         .collect())

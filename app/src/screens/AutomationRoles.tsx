@@ -10,6 +10,10 @@
 // **The "Whole" tab lists the roles as a table** (`AutomationRoleTable`): how each starts, how many it
 // has and how many triggers are aimed at it. A press on a row picks that role on the "Roles" tab.
 //
+// **A role holding changes not saved is marked "●" after its name**, on the list and in the table
+// alike (`AMB-D-1265`). Which roles those are is core's (`unsavedRoles`), with a headcount still held
+// here added by the build screen.
+//
 // **How a role starts is two presses side by side** (`AMB-D-1127`): by a task of the role turning up,
 // or by a trigger aimed at it. A role just added starts by a task. Pressing the other takes away where
 // its round starts (`AMB-D-1142`) and leaves what is placed on the picture; a role failed rounds are
@@ -48,6 +52,7 @@ import { Stepper } from "../components/Stepper";
 import { useAgents, useDraft, useModels } from "./automationPanel";
 import { AutomationRoleCarriers, roleCarrierRows } from "./AutomationRoleCarriers";
 import { MIN_HEADCOUNT, type HeldNumbers } from "./AutomationSettings";
+import { UnsavedDot } from "./AutomationSaved";
 import { triggerLabel } from "./AutomationTrigger";
 import type { PicGraph } from "./automationLayout";
 import type { AutomationDetailDto, AutomationRoleDto, AutomationTriggerDto } from "../bindings/bindings";
@@ -74,6 +79,7 @@ export function RoleIcon({ role, size }: { role: { icon?: string | null; name: s
 export function AutomationRoleList({
   automation,
   held,
+  changed,
   pickedId,
   onPick,
   onAdded,
@@ -81,6 +87,8 @@ export function AutomationRoleList({
   automation: AutomationDetailDto;
   /** The headcounts stepped and not yet written, so the row shows what the card does. */
   held: Pick<HeldNumbers, "headcount">;
+  /** The roles holding changes not saved, each marked "●" after its name (`AMB-D-1265`). */
+  changed: ReadonlySet<number>;
   pickedId: number | null;
   onPick: (roleId: number) => void;
   /** Called once the new role is written, with how many roles there were at the press: the new one
@@ -108,7 +116,10 @@ export function AutomationRoleList({
                 onClick={() => onPick(role.id)}
               >
                 <RoleIcon role={role} size={14} />
-                <span className="autoroles__name">{role.name}</span>
+                <span className="autoroles__name">
+                  {role.name}
+                  {changed.has(role.id) && <UnsavedDot />}
+                </span>
                 <span className="autoroles__count">
                   {tf("auto.side.headcountValue", { n: held.headcount(role.id, role.headcount) })}
                 </span>
@@ -446,10 +457,13 @@ const NO_TRIGGER = "—";
 export function AutomationRoleTable({
   automation,
   held,
+  changed,
   onOpen,
 }: {
   automation: AutomationDetailDto;
   held: Pick<HeldNumbers, "headcount">;
+  /** The roles holding changes not saved, each marked "●" after its name. */
+  changed: ReadonlySet<number>;
   onOpen: (roleId: number) => void;
 }) {
   return (
@@ -466,7 +480,10 @@ export function AutomationRoleTable({
           <button key={role.id} type="button" className="autotable__row" onClick={() => onOpen(role.id)}>
             <span className="autotable__name">
               <RoleIcon role={role} size={14} />
-              <span>{role.name}</span>
+              <span>
+                {role.name}
+                {changed.has(role.id) && <UnsavedDot />}
+              </span>
             </span>
             <span className="autotable__muted">
               {(STARTS_BY.find((one) => one.id === role.startsBy) ?? STARTS_BY[0]).label()}

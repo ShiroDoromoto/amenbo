@@ -247,6 +247,9 @@ export type HeldNumbers = {
   drop: (key?: HeldKey) => void;
   /** Whether a number is held that the definition does not hold yet. */
   pending: boolean;
+  /** Whether this one is: a role's headcount, counted unsaved for that role, or the run limit, counted
+   *  for the whole automation (`./AutomationBuildScreen`). */
+  holding: (key: HeldKey) => boolean;
   /** Whether a box holds a number typed out of range. */
   refused: boolean;
   /** Tell whether a box holds a number typed out of range. */
@@ -363,6 +366,7 @@ export function useHeldNumbers(
     flush,
     drop,
     pending: heldNow.size > 0,
+    holding: (key) => heldNow.has(key),
     refused: refusedKeys.size > 0,
     refuse,
     failed,

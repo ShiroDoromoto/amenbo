@@ -136,6 +136,8 @@ function detail(over: Partial<AutomationDetailDto> = {}): AutomationDetailDto {
     failureValues: [],
     heldBy: [],
     unsaved: false,
+    unsavedRoles: [],
+    unsavedWhole: false,
     saveBlocks: [],
     ...over,
   };
@@ -160,6 +162,18 @@ function button(label: string): HTMLButtonElement {
 const roleStart = () => tf("auto.pic.roleStart", { name: t("auto.bi.takeTask.name") });
 const blocks = () => [...container.querySelectorAll(".autolaunch__blocks li")].map((li) => li.textContent);
 
+
+/** Open the head's "⋯" and press one of what it holds (`AMB-D-1265`). The box hangs off the page. */
+async function pressMore(label: string) {
+  await act(async () => {
+    container.querySelector<HTMLButtonElement>(".actbuild__more")!.click();
+  });
+  const item = [...document.body.querySelectorAll<HTMLButtonElement>("[role=menuitem]")].find(
+    (one) => one.textContent === label,
+  );
+  if (!item) throw new Error(`no item labelled ${label}`);
+  await act(async () => { item.click(); });
+}
 
 /** Press start, and let the launch it sends land. */
 async function pressStart() {
@@ -644,17 +658,17 @@ describe("the panel beside the picture", () => {
 
   it("opens the definition's own fields from Edit, and keeps them open on a second press", async () => {
     await open();
-    await act(async () => { button(t("auto.build.edit")).click(); });
+    await pressMore(t("auto.build.edit"));
     expect(panelPlace()).toBe(t("auto.build.edit"));
     expect(container.textContent).toContain(t("auto.about.remove"));
-    await act(async () => { button(t("auto.build.edit")).click(); });
+    await pressMore(t("auto.build.edit"));
     expect(panelPlace()).toBe(t("auto.build.edit"));
   });
 
   it("puts the ID on the head, and in Edit with the line the terminal takes it in", async () => {
     await open();
     expect(container.querySelector(".actbuild__head .autoid")?.textContent).toBe(tf("auto.id", { id: 7 }));
-    await act(async () => { button(t("auto.build.edit")).click(); });
+    await pressMore(t("auto.build.edit"));
     expect(container.querySelector(".actpanel")?.textContent).toContain("amenbo automation start 7");
   });
 
@@ -662,7 +676,7 @@ describe("the panel beside the picture", () => {
   // explained (`AMB-T-5523`).
   it("heads Edit with the name to write, and offers the archive as a switch", async () => {
     await open();
-    await act(async () => { button(t("auto.build.edit")).click(); });
+    await pressMore(t("auto.build.edit"));
     const name = container.querySelector<HTMLInputElement>(".actpanel__head .actpanel__titleinput");
     expect(name?.value).toBe("Morning round");
     expect(container.querySelector(".actpanel__body textarea")?.getAttribute("placeholder")).toBe(t("auto.about.notesHint"));
@@ -672,7 +686,7 @@ describe("the panel beside the picture", () => {
 
   it("closes from its own ×", async () => {
     await open();
-    await act(async () => { button(t("auto.build.edit")).click(); });
+    await pressMore(t("auto.build.edit"));
     await act(async () => {
       container.querySelector<HTMLButtonElement>(".actpanel__close")!.click();
     });
@@ -935,8 +949,8 @@ describe("saving on the build screen's head", () => {
   });
 
   it("saves from its press", async () => {
-    await open({ saved, unsaved: true });
-    expect(head()).toBe(t("auto.saved.unsaved"));
+    await open({ saved, unsaved: true, unsavedWhole: true });
+    expect(head()).toContain("3");
     await act(async () => { button(t("auto.saved.save")).click(); });
     expect(hoisted.save).toHaveBeenCalledWith(7);
   });
@@ -967,6 +981,130 @@ describe("saving on the build screen's head", () => {
     hoisted.save.mockRejectedValueOnce(new Error("held"));
     await open({ unsaved: true });
     await act(async () => { button(t("auto.saved.save")).click(); });
+    expect(container.querySelector(".autolaunch__refused")?.textContent).toBe(errText(new Error("held")));
+  });
+});
+
+// The head's presses and how changes not saved are shown (`AMB-D-1265`): "Start" goes with the saved
+// version (`AMB-D-1219`), so a change left unsaved has to be hard to miss, and "Start" asks about it.
+describe("the head and the changes not saved", () => {
+  const alice: AutomationDetailDto["roles"][number] = { id: 1, name: "Alice", headcount: 1, startsBy: "task", passes: [] };
+  const bob: AutomationDetailDto["roles"][number] = { id: 2, name: "Bob", headcount: 1, startsBy: "task", passes: [] };
+  const saved = { version: 3, savedAt: "2026-10-01T09:00:00Z" };
+  async function open(over: Partial<AutomationDetailDto>) {
+    hoisted.automations = [card()];
+    hoisted.detail = detail({ roles: [alice, bob], saved, ...over });
+    hoisted.check = { ready: true, blocks: [] };
+    await render();
+    await act(async () => { button("Morning round").click(); });
+  }
+  const presses = () =>
+    [...container.querySelectorAll<HTMLButtonElement>(".actbuild__presses > button")].map(
+      (one) => one.getAttribute("aria-label") ?? one.textContent,
+    );
+  const badge = () => container.querySelector(".actbuild__changes")?.textContent;
+  const tabs = () => [...container.querySelectorAll<HTMLButtonElement>(".actbuild__tab")];
+  const asked = () => document.body.querySelector("[role=dialog][aria-labelledby=startunsaved-title]");
+  const answer = async (label: string) => {
+    const one = [...asked()!.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label)!;
+    await act(async () => {
+      one.click();
+      await new Promise((r) => setTimeout(r, 0));
+    });
+  };
+
+  it("orders its presses discard, save, test run, start, then the ⋯", async () => {
+    await open({});
+    expect(presses()).toEqual([
+      t("auto.saved.discard"),
+      t("auto.saved.save"),
+      t("auto.test.run"),
+      t("auto.start"),
+      t("auto.build.more"),
+    ]);
+  });
+
+  it("keeps export and edit behind the ⋯", async () => {
+    await open({});
+    expect(buttons().some((one) => one.textContent === t("auto.saved.export"))).toBe(false);
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>(".actbuild__more")!.click();
+    });
+    const items = [...document.body.querySelectorAll("[role=menuitem]")].map((one) => one.textContent);
+    expect(items).toEqual([t("auto.saved.export"), t("auto.build.edit")]);
+  });
+
+  it("shows nothing unsaved while nothing is: no badge, no ●, a plain save and frame", async () => {
+    await open({});
+    expect(badge()).toBeUndefined();
+    expect(container.querySelector(".unsaveddot")).toBeNull();
+    expect(container.querySelector(".actbuild__head--unsaved")).toBeNull();
+    expect(button(t("auto.saved.save")).classList.contains("actbuild__save")).toBe(false);
+  });
+
+  it("counts a role holding changes one each and what is on no role one more, yellowing save and the frame", async () => {
+    await open({ unsaved: true, unsavedRoles: [1, 2], unsavedWhole: true });
+    expect(badge()).toBe(tf("auto.saved.changes", { n: 3 }));
+    expect(container.querySelector(".actsaved")?.textContent).toContain("3");
+    expect(container.querySelector(".actbuild__head--unsaved")).not.toBeNull();
+    expect(button(t("auto.saved.save")).classList.contains("actbuild__save")).toBe(true);
+  });
+
+  it("marks the Roles tab and the role a change is on, and not the Whole tab with none on no role", async () => {
+    await open({ unsaved: true, unsavedRoles: [2] });
+    expect(badge()).toBe(tf("auto.saved.changes", { n: 1 }));
+    expect(tabs().map((one) => one.textContent)).toEqual([`${t("auto.build.roles")} ●`, t("auto.build.all")]);
+    expect([...container.querySelectorAll(".autoroles__name")].map((one) => one.textContent)).toEqual(["Alice", "Bob ●"]);
+  });
+
+  it("marks the Whole tab alone for a change on no role", async () => {
+    await open({ unsaved: true, unsavedWhole: true });
+    expect(tabs().map((one) => one.textContent)).toEqual([t("auto.build.roles"), `${t("auto.build.all")} ●`]);
+    await act(async () => { tabs()[1].click(); });
+    expect(container.querySelector(".autotable .unsaveddot")).toBeNull();
+  });
+
+  it("starts at once with nothing unsaved", async () => {
+    await open({});
+    await pressStart();
+    expect(asked()).toBeNull();
+    expect(hoisted.launch).toHaveBeenCalledWith(7, 1, [], true);
+  });
+
+  it("asks before starting with changes not saved, and starts nothing on cancel", async () => {
+    await open({ unsaved: true, unsavedWhole: true });
+    await pressStart();
+    expect(asked()?.textContent).toContain(tf("auto.launch.unsavedWhy", { version: 3 }));
+    expect(hoisted.launch).not.toHaveBeenCalled();
+    await answer(t("dialog.cancel"));
+    expect(asked()).toBeNull();
+    expect(hoisted.launch).not.toHaveBeenCalled();
+    expect(hoisted.save).not.toHaveBeenCalled();
+  });
+
+  it("starts the saved version without saving when asked to", async () => {
+    await open({ unsaved: true, unsavedRoles: [1] });
+    await pressStart();
+    await answer(t("auto.launch.startUnsaved"));
+    expect(hoisted.save).not.toHaveBeenCalled();
+    expect(hoisted.launch).toHaveBeenCalledWith(7, 1, [], true);
+  });
+
+  it("saves, then starts, when asked to save and start", async () => {
+    await open({ unsaved: true, unsavedRoles: [1] });
+    await pressStart();
+    await answer(t("auto.launch.saveAndStart"));
+    expect(hoisted.save).toHaveBeenCalledWith(7);
+    expect(hoisted.launch).toHaveBeenCalledWith(7, 1, [], true);
+    expect(hoisted.save.mock.invocationCallOrder[0]).toBeLessThan(hoisted.launch.mock.invocationCallOrder[0]);
+  });
+
+  it("starts nothing when the save is refused, and says why under the head", async () => {
+    hoisted.save.mockRejectedValueOnce(new Error("held"));
+    await open({ unsaved: true, unsavedRoles: [1] });
+    await pressStart();
+    await answer(t("auto.launch.saveAndStart"));
+    expect(hoisted.launch).not.toHaveBeenCalled();
     expect(container.querySelector(".autolaunch__refused")?.textContent).toBe(errText(new Error("held")));
   });
 });
@@ -1163,7 +1301,7 @@ describe("an automation a run is going on (AMB-D-1015)", () => {
   it("offers a role that starts nowhere its start, and opens its own fields to be written", async () => {
     await openHeld([run], { roles: [{ id: 1, name: "Alice", headcount: 1, startsBy: "task", passes: [] }] });
     expect(buttons().some((b) => b.textContent === roleStart())).toBe(true);
-    await act(async () => { button(t("auto.build.edit")).click(); });
+    await pressMore(t("auto.build.edit"));
     expect(container.querySelector(".actpanel__body")).not.toBeNull();
     expect(container.querySelector("fieldset:disabled")).toBeNull();
     expect(container.querySelector<HTMLInputElement>(".actpanel__titleinput")?.disabled).toBe(false);

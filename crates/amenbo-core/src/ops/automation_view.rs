@@ -99,6 +99,9 @@ pub struct AutomationView {
     pub saved: Option<SavedVersion>,
     /// Does the draft hold anything the newest saved version does not?
     pub unsaved: bool,
+    /// **Which roles that is on, and whether some of it is on none** ([`super::automation::unsaved_parts`]):
+    /// what the build screen marks each role and its tabs by. Empty exactly where `unsaved` is `false`.
+    pub unsaved_parts: super::automation::UnsavedParts,
     pub placements: Vec<PlacementView>,
     pub edges: Vec<AutomationEdge>,
     pub wires: Vec<AutomationWire>,
@@ -402,12 +405,14 @@ pub fn detail(conn: &Connection, id: i64) -> Result<Option<AutomationView>> {
     let saved_run_limit = version.as_ref().and_then(|v| v.run_limit);
     let saved = version.map(|v| SavedVersion { version: v.version, saved_at: v.created_at });
     let unsaved = super::automation::unsaved(conn, id)?;
+    let unsaved_parts = super::automation::unsaved_parts(conn, id)?;
     let role_triggers = triggers_by_role(&automation, &roles);
     Ok(Some(AutomationView {
         automation,
         showing: Showing::Draft,
         saved,
         unsaved,
+        unsaved_parts,
         placements,
         edges,
         wires,
@@ -459,6 +464,7 @@ pub fn saved_detail(conn: &Connection, id: i64) -> Result<Option<AutomationView>
         showing: Showing::Saved,
         saved: Some(SavedVersion { version: version.version, saved_at: version.created_at }),
         unsaved: super::automation::unsaved(conn, id)?,
+        unsaved_parts: super::automation::unsaved_parts(conn, id)?,
         placements,
         edges: rows(&version.edges)?,
         wires: rows(&version.wires)?,

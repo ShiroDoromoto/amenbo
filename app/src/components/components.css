@@ -2594,8 +2594,8 @@ button.autotable__row:hover { background: var(--c-hover); }
 .lockmark { display: inline-flex; align-items: center; color: var(--c-heed); }
 
 /* ── One automation, opened (`../screens/AutomationBuildScreen`) ──
-   The action build screen's frame (`.actbuild`). "Edit" and the start press stand at the far end of
-   the head, and what keeps the press from being pressed is listed under the head. */
+   The action build screen's frame (`.actbuild`). The start press and the "⋯" holding "Edit" stand at
+   the far end of the head, and what keeps the press from being pressed is listed under the head. */
 /* What is saved, on a build screen's head (`../screens/AutomationSaved`). */
 .actsaved { margin-inline-start: auto; font-size: var(--fs-xs); color: var(--c-text-muted); }
 .actsaved--failed { color: var(--c-stop); font-weight: var(--fw-bold); }
@@ -2605,6 +2605,17 @@ button.autotable__row:hover { background: var(--c-hover); }
 .actbuild__head--wraps { flex-wrap: wrap; }
 .actbuild__head--wraps > .actsaved { margin-inline-start: 0; }
 .actbuild__presses { display: flex; align-items: center; gap: var(--s-2); margin-inline-start: auto; }
+/* An automation's head while changes are not saved (`AMB-D-1265`): its frame and "Save" go yellow, and
+   a badge beside the saved state says how many. The "●" after a tab or a role's name is the same yellow. */
+.actbuild__head--framed { border: 1px solid var(--c-rule); border-radius: 10px; padding: 10px 14px; margin: var(--s-2); }
+.actbuild__head--unsaved { border-color: var(--c-unsaved); }
+.actbuild__changes {
+  font-size: 12px; font-weight: var(--fw-bold); color: var(--c-on-unsaved); background: var(--c-unsaved);
+  border-radius: 999px; padding: 3px 10px;
+}
+.btn.actbuild__save { background: var(--c-unsaved); color: var(--c-on-unsaved); border-color: var(--c-unsaved); font-weight: var(--fw-bold); padding-inline: 16px; }
+.actbuild__more { width: 40px; justify-content: center; }
+.unsaveddot { color: var(--c-unsaved); }
 /* "Written" beside the field a write came from, for two seconds. It stands over the page, not in the
    field's row, so its coming and going moves nothing. */
 .actsaved__mark {

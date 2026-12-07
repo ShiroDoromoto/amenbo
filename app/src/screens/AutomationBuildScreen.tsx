@@ -15,7 +15,7 @@
 //
 // **Everything else the screen asks is the panel too.** A `+` on a line, the press at the end of a way
 // out nothing has been decided for (`AMB-D-1003`), or the press that gives a role started by a trigger
-// its start, opens the library in it (`./AutomationLibraryPanel`); "Edit" on the head opens the
+// its start, opens the library in it (`./AutomationLibraryPanel`); "Edit" in the head's "⋯" opens the
 // definition's own name, notes and archiving, with the press that deletes it
 // (`./AutomationAboutPanel`). They are one panel rather than four places stacked under the picture: a
 // picture that runs long would push whatever is under it off the bottom of the window, and the panel
@@ -70,6 +70,23 @@
 // (`amenbo_core::ops::automation_export`). What is being written on the draft is not in it, so the
 // press stands only once there is a saved version, and its refusal is drawn where the save's is.
 //
+// **The head's presses are "Discard changes", "Save", "Test run" and "Start"** (`AMB-D-1265`), in that
+// order; "Export" and "Edit" go in the "⋯" at its far end, the way a role's own "⋯" holds what is
+// pressed less often.
+//
+// **Changes not saved are made hard to miss** (`AMB-D-1265`), since "Start" goes with the saved
+// version (`AMB-D-1219`) and a change left unsaved is not in the run. While there are any, "Save"
+// turns yellow, the head's frame does too, a badge beside the saved state says how many — a role
+// holding some counts one, and what is on no role counts one more — and a "●" stands after each tab
+// and role they are on. Which roles those are, and whether some is on none, is core's
+// (`amenbo_core::ops::automation::unsaved_parts`); a number still held here (`useHeldNumbers`) is added
+// to its role, or, the run limit, to the whole.
+//
+// **"Start" with changes not saved asks first**: save and start, start without saving — on the version
+// saved last — or neither. A save refused starts nothing, and its reason is drawn where the save's
+// always is. An automation never saved cannot be started at all, so it is never asked; nor is a test
+// run, which walks the draft.
+//
 // **The press can still be refused, and its refusal is drawn where the reasons are.** Two things move
 // between the screen being drawn and the button being pressed — the machine, and whether the
 // workspace is standing — and core raises both as a sentence rather than as a reason on the list
@@ -112,9 +129,11 @@
 // most runs that go at once and who a failed round is filed to (`./AutomationSettings`). Everything on
 // both tabs is written to the draft, or to the settings kept apart from it, like the rest.
 //
-// **The head says what is saved** (`./AutomationSaved`, `AMB-D-1005`): nothing yet, changes not
-// saved, or the version saved last and when. A write still marks the field it came from.
-import { useEffect, useMemo, useState } from "react";
+// **The head says what is saved** (`./AutomationSaved`, `AMB-D-1005`): nothing yet, or the version
+// saved last and when, with the badge of how many changes are not saved beside it. A write still marks
+// the field it came from.
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { AutomationAboutPanel, AutomationNameField } from "./AutomationAboutPanel";
 import { Panel } from "./AutomationActionBuildScreen";
 import { AutomationLibraryPanel, placeKey, type PlaceTarget } from "./AutomationLibraryPanel";
@@ -131,7 +150,7 @@ import { useAgents } from "./automationPanel";
 import { AutomationActionMake } from "./AutomationActionMake";
 import { AutomationActionOver } from "./AutomationActionOver";
 import { AutomationHeldBy } from "./AutomationHeldBy";
-import { useSaved } from "./AutomationSaved";
+import { UnsavedDot, useSaved } from "./AutomationSaved";
 import { AutomationLooseTriggers, AutomationSettings, useHeldNumbers } from "./AutomationSettings";
 import { AutomationStepPanel } from "./AutomationStepPanel";
 import { AutomationTestPane, useAutomationTestRun } from "./AutomationTestPane";
@@ -151,6 +170,7 @@ import { useBoundFolders } from "../core/boundFolders";
 import { errSentence, errText, t, tf } from "../core/i18n";
 import { builtinWord } from "../core/builtinWords";
 import { Icon } from "../components/Icon";
+import { Menu, MenuItem } from "../components/Menu";
 import type { AutomationDetailDto, AutomationLaunchBlockDto } from "../bindings/bindings";
 
 /** Where the library's pick will go: after which way out of which box — or, as a role's start, before
@@ -319,7 +339,7 @@ export function AutomationBuildScreen({
     );
   };
   const saved = useSaved(
-    automation === null ? null : { saved: automation.saved, unsaved: automation.unsaved },
+    automation === null ? null : { saved: automation.saved, unsaved: automation.unsaved, counted: true },
   );
   // The headcounts and the run limit stepped on either tab and not yet written (`AMB-D-1189`): "Save"
   // writes them first, "Discard changes" drops them, and a number typed out of range holds "Save" back.
@@ -337,11 +357,17 @@ export function AutomationBuildScreen({
       setKeeping(false);
     }
   };
-  const save = () =>
-    void keep(async () => {
+  // Whether the save went through, so "Save and start" starts only on one that did.
+  const saveNow = async (): Promise<boolean> => {
+    let done = false;
+    await keep(async () => {
       await held.flush();
       await saveAutomation(id);
+      done = true;
     });
+    return done;
+  };
+  const save = () => void saveNow();
   const discard = async () => {
     const version = automation?.saved?.version;
     if (version === undefined) return;
@@ -360,6 +386,14 @@ export function AutomationBuildScreen({
   // reasons would hold back.
   const saveBlocks = automation?.unsaved === true ? automation.saveBlocks : [];
   const unsaved = automation?.unsaved === true || held.pending;
+  // Which roles hold changes not saved, and whether some are on no role: core's, with the numbers
+  // still held here added. One a role holds counts one, and those on no role one between them.
+  const changedRoles: ReadonlySet<number> = new Set([
+    ...(automation?.unsavedRoles ?? []),
+    ...(automation?.roles ?? []).filter((one) => held.holding(`role:${one.id}`)).map((one) => one.id),
+  ]);
+  const changedWhole = automation?.unsavedWhole === true || held.holding("limit");
+  const changes = changedRoles.size + (changedWhole ? 1 : 0);
   const canSave = unsaved && saveBlocks.length === 0 && !held.refused && !keeping;
   const canDiscard = automation?.saved !== undefined && unsaved && !keeping;
   // A test run saves the draft for itself (`AMB-D-1219`), so never having saved is the one reason
@@ -367,6 +401,20 @@ export function AutomationBuildScreen({
   const testable =
     check !== null &&
     (check.ready || check.blocks.every((block) => block.code === "not_ready_automation_never_saved"));
+  const folderPaths = () => folders.live.map((one) => one.path);
+  // "Start" with changes not saved asks which of the two is meant first (`AMB-D-1265`).
+  const [asking, setAsking] = useState(false);
+  const pressStart = () => {
+    if (unsaved) setAsking(true);
+    else void start(id, folderPaths());
+  };
+  const saveAndStart = async () => {
+    setAsking(false);
+    if (await saveNow()) await start(id, folderPaths());
+  };
+  // The "⋯" at the head's far end, holding "Export" and "Edit", while it is open.
+  const [moreAt, setMoreAt] = useState<{ x: number; y: number } | null>(null);
+  const more = useRef<HTMLButtonElement | null>(null);
   const launchBlocks =
     check === null || check.ready
       ? []
@@ -435,7 +483,9 @@ export function AutomationBuildScreen({
   return (
     <>
     <div className="actbuild" {...saved.capture}>
-      <div className="actbuild__head actbuild__head--wraps">
+      <div
+        className={`actbuild__head actbuild__head--wraps actbuild__head--framed${unsaved ? " actbuild__head--unsaved" : ""}`}
+      >
         <button type="button" className="btn" onClick={onBack}>
           <Icon name="chevronLeft" /> {t("auto.build.back")}
         </button>
@@ -444,15 +494,8 @@ export function AutomationBuildScreen({
         )}
         <span className="actbuild__name">{automation?.name ?? ""}</span>
         {saved.head}
+        {unsaved && <span className="actbuild__changes">{tf("auto.saved.changes", { n: changes })}</span>}
         <span className="actbuild__presses">
-          <button
-            type="button"
-            className="btn"
-            disabled={!canSave}
-            onClick={save}
-          >
-            {t("auto.saved.save")}
-          </button>
           <button
             type="button"
             className="btn"
@@ -463,21 +506,11 @@ export function AutomationBuildScreen({
           </button>
           <button
             type="button"
-            className="btn"
-            disabled={automation?.saved === undefined || keeping}
-            onClick={() => void exportOut()}
+            className={canSave ? "btn actbuild__save" : "btn"}
+            disabled={!canSave}
+            onClick={save}
           >
-            {t("auto.saved.export")}
-          </button>
-          <button
-            type="button"
-            className={showing?.kind === "about" ? "btn btn--on" : "btn"}
-            aria-pressed={showing?.kind === "about"}
-            // It opens and does not toggle: a second press while the panel stands is somebody meaning
-            // to be there, and the panel's own × is the way out of it.
-            onClick={() => setShowing({ kind: "about" })}
-          >
-            {t("auto.build.edit")}
+            {t("auto.saved.save")}
           </button>
           <button
             type="button"
@@ -486,7 +519,7 @@ export function AutomationBuildScreen({
             disabled={!testable || test.walking || projectId === null}
             onClick={() => {
               setShowing(null);
-              test.test(id, automation?.name ?? "", folders.live.map((one) => one.path));
+              test.test(id, automation?.name ?? "", folderPaths());
             }}
           >
             {t("auto.test.run")}
@@ -496,11 +529,55 @@ export function AutomationBuildScreen({
           <button
             type="button"
             className="btn btn--primary"
-            disabled={check?.ready !== true || starting || projectId === null}
-            onClick={() => void start(id, folders.live.map((one) => one.path))}
+            disabled={check?.ready !== true || starting || keeping || projectId === null}
+            onClick={pressStart}
           >
             {t("auto.start")}
           </button>
+          <button
+            ref={more}
+            type="button"
+            // Marked while "Edit" has the panel open, as the press itself was before it went in here.
+            className={showing?.kind === "about" ? "btn btn--on actbuild__more" : "btn actbuild__more"}
+            title={t("auto.build.more")}
+            aria-label={t("auto.build.more")}
+            aria-haspopup="menu"
+            aria-expanded={moreAt !== null}
+            onClick={(e) => {
+              if (moreAt !== null) {
+                setMoreAt(null);
+                return;
+              }
+              // Under the button's right end, not at the pointer: a press from the keyboard has none.
+              const box = e.currentTarget.getBoundingClientRect();
+              setMoreAt({ x: box.right, y: box.bottom + 6 });
+            }}
+          >
+            <Icon name="more" />
+          </button>
+          {moreAt !== null && (
+            <Menu at={moreAt} align="end" from={more} label={t("auto.build.more")} onClose={() => setMoreAt(null)}>
+              <MenuItem
+                off={automation?.saved === undefined || keeping}
+                onClick={() => {
+                  setMoreAt(null);
+                  void exportOut();
+                }}
+              >
+                {t("auto.saved.export")}
+              </MenuItem>
+              <MenuItem
+                // It opens and does not toggle: a second press while the panel stands is somebody
+                // meaning to be there, and the panel's own × is the way out of it.
+                onClick={() => {
+                  setMoreAt(null);
+                  setShowing({ kind: "about" });
+                }}
+              >
+                {t("auto.build.edit")}
+              </MenuItem>
+            </Menu>
+          )}
         </span>
       </div>
       {test.handing}
@@ -550,6 +627,7 @@ export function AutomationBuildScreen({
             onClick={() => setTab(one.id)}
           >
             {one.label()}
+            {(one.id === "role" ? changedRoles.size > 0 : changedWhole) && <UnsavedDot />}
           </button>
         ))}
       </div>
@@ -561,6 +639,7 @@ export function AutomationBuildScreen({
               <AutomationRoleList
                 automation={automation}
                 held={held}
+                changed={changedRoles}
                 pickedId={role?.id ?? null}
                 onPick={pickRole}
                 onAdded={setAddedAt}
@@ -641,7 +720,7 @@ export function AutomationBuildScreen({
         automation !== null && (
           <div className="autoall" role="tabpanel">
             <div className="autoall__main">
-              <AutomationRoleTable automation={automation} held={held} onOpen={pickRole} />
+              <AutomationRoleTable automation={automation} held={held} changed={changedRoles} onOpen={pickRole} />
               <AutomationLooseTriggers
                 automation={automation}
                 onOpen={(trigger) => {
@@ -731,6 +810,19 @@ export function AutomationBuildScreen({
         />
       )}
 
+      {asking && automation?.saved !== undefined && (
+        <StartUnsaved
+          version={automation.saved.version}
+          held={held.refused}
+          onSaveAndStart={() => void saveAndStart()}
+          onStart={() => {
+            setAsking(false);
+            void start(id, folderPaths());
+          }}
+          onCancel={() => setAsking(false)}
+        />
+      )}
+
       {saved.marks}
     </div>
     {/* Beside the screen's root rather than in it: React carries an event up its own tree through a
@@ -751,5 +843,54 @@ export function AutomationBuildScreen({
       />
     )}
     </>
+  );
+}
+
+/**
+ * **What "Start" asks while changes are not saved** (`AMB-D-1265`): save them and start, start on the
+ * version saved last without them, or neither. "Save and start" is held down only while a number typed
+ * is out of range, as "Save" is; a save core refuses starts nothing, and says why under the head.
+ */
+function StartUnsaved({
+  version,
+  held,
+  onSaveAndStart,
+  onStart,
+  onCancel,
+}: {
+  version: number;
+  /** Whether a number typed is out of range, which holds "Save" down. */
+  held: boolean;
+  onSaveAndStart: () => void;
+  onStart: () => void;
+  onCancel: () => void;
+}) {
+  return createPortal(
+    <div
+      className="modal__overlay modal__overlay--raised"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onCancel();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") onCancel();
+      }}
+    >
+      <div className="closeask__modal" role="dialog" aria-modal="true" aria-labelledby="startunsaved-title">
+        <div className="closeask__title" id="startunsaved-title">{t("auto.launch.unsavedTitle")}</div>
+        <div className="closeask__why">{tf("auto.launch.unsavedWhy", { version })}</div>
+        <div className="buttonrow">
+          <button type="button" className="btn btn--primary" autoFocus disabled={held} onClick={onSaveAndStart}>
+            {t("auto.launch.saveAndStart")}
+          </button>
+          <button type="button" className="btn" onClick={onStart}>
+            {t("auto.launch.startUnsaved")}
+          </button>
+          <button type="button" className="btn" onClick={onCancel}>
+            {t("dialog.cancel")}
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body,
   );
 }

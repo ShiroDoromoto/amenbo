@@ -120,6 +120,8 @@ function detail(over: Partial<AutomationDetailDto> = {}): AutomationDetailDto {
     failureValues: [],
     heldBy: [],
     unsaved: false,
+    unsavedRoles: [],
+    unsavedWhole: false,
     saveBlocks: [],
     ...over,
   };

@@ -2247,6 +2247,137 @@ pub fn unsaved(conn: &Connection, automation_id: i64) -> Result<bool> {
     }
 }
 
+/// **Where the draft differs from its newest saved version** — what [`unsaved`] answers yes to, split
+/// between the roles it is on and what belongs to none of them, so the build screen marks each role and
+/// counts how many things are left to save.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct UnsavedParts {
+    /// The roles something written since the save is on, in the order the draft defines them: a role
+    /// added since, a role whose own row changed, and a role whose round
+    /// (`automation_run::round_roles`) reaches a placement whose row, answers, chosen agents, edges out
+    /// or wires in changed.
+    pub roles: Vec<i64>,
+    /// Whether something written since belongs to no role: the run limit, a role taken off, and a placement
+    /// no round reaches. Room for what else spans the roles.
+    pub whole: bool,
+}
+
+impl UnsavedParts {
+    /// Whether anything at all is left to save — [`unsaved`]'s answer.
+    pub fn any(&self) -> bool {
+        self.whole || !self.roles.is_empty()
+    }
+}
+
+/// **[`unsaved`], told apart by role** ([`UnsavedParts`]). It answers yes exactly where [`unsaved`]
+/// does: a row that differs only in its `updated_at` counts here as there, for the role it is on.
+///
+/// For an automation nobody has saved, everything on its picture is new: every role but the one it is
+/// born with while that holds only its name, every placement for the role whose round reaches it, and the
+/// run limit for the whole.
+pub fn unsaved_parts(conn: &Connection, automation_id: i64) -> Result<UnsavedParts> {
+    let automation =
+        read::automation(conn, automation_id)?.ok_or_else(|| not_found("automation", automation_id))?;
+    let draft = Picture::read(conn, &automation)?;
+    let draft_rounds = automation_run::round_roles(conn, &draft).unwrap_or_default();
+    let mut roles = BTreeSet::new();
+    let mut whole = false;
+    let Some(latest) = read::automation_version_latest(conn, automation_id)? else {
+        if !unsaved(conn, automation_id)? {
+            return Ok(UnsavedParts::default());
+        }
+        let alone = draft.roles.len() == 1;
+        roles.extend(draft.roles.iter().filter(|r| !alone || !only_named(r)).map(|r| r.id));
+        for placement in &draft.placements {
+            match draft_rounds.get(&placement.id) {
+                Some(role) => {
+                    roles.insert(*role);
+                }
+                None => whole = true,
+            }
+        }
+        whole |= draft.run_limit.is_some();
+        return Ok(parts_in_order(&draft, roles, whole));
+    };
+    let saved = Picture::saved(&latest)?;
+    let saved_rounds = automation_run::round_roles(conn, &saved).unwrap_or_default();
+    let live: BTreeSet<i64> = draft.roles.iter().map(|r| r.id).collect();
+    // A placement's changes are its role's: the role whose round reaches it now, else the one whose round
+    // reached it when saved. One no round reaches, or whose role is gone, is the whole automation's.
+    let mut on_placement = |placement_id: i64| match draft_rounds.get(&placement_id).or(saved_rounds.get(&placement_id)) {
+        Some(role) if live.contains(role) => {
+            roles.insert(*role);
+        }
+        _ => whole = true,
+    };
+    for row in rows_changed(&draft.placements, &latest.placements)? {
+        on_placement(field_i64(&row, "id"));
+    }
+    for row in rows_changed(&draft.cfgs, &latest.cfgs)? {
+        on_placement(field_i64(&row, "owner_id"));
+    }
+    for row in rows_changed(&draft.placement_steps, &latest.placement_steps)? {
+        on_placement(field_i64(&row, "placement_id"));
+    }
+    for row in rows_changed(&draft.edges, &latest.edges)? {
+        on_placement(field_i64(&row, "from_id"));
+    }
+    for row in rows_changed(&draft.wires, &latest.wires)? {
+        on_placement(field_i64(&row, "to_id"));
+    }
+    for role in &draft.roles {
+        match saved.roles.iter().find(|r| r.id == role.id) {
+            None => {
+                roles.insert(role.id);
+            }
+            // Written since — or rewritten to what it held, which moves its `updated_at` all the same
+            // (`Picture::is`).
+            Some(before) => {
+                if serde_json::to_value(role).map_err(Error::from)?
+                    != serde_json::to_value(before).map_err(Error::from)?
+                {
+                    roles.insert(role.id);
+                }
+            }
+        }
+    }
+    whole |= saved.roles.iter().any(|r| !live.contains(&r.id));
+    whole |= draft.run_limit != saved.run_limit;
+    Ok(parts_in_order(&draft, roles, whole))
+}
+
+/// [`UnsavedParts`] with its roles in the order the draft defines them.
+fn parts_in_order(draft: &Picture, roles: BTreeSet<i64>, whole: bool) -> UnsavedParts {
+    UnsavedParts { roles: draft.roles.iter().map(|r| r.id).filter(|id| roles.contains(id)).collect(), whole }
+}
+
+/// **The rows of one table that differ between the draft and a version's copy**, by id — a row added,
+/// taken off or written since, each as JSON, both its sides where it is on both.
+fn rows_changed<T: serde::Serialize>(rows: &[T], saved: &str) -> Result<Vec<serde_json::Value>> {
+    let saved: Vec<serde_json::Value> = serde_json::from_str(saved).map_err(Error::from)?;
+    let rows: Vec<serde_json::Value> =
+        rows.iter().map(serde_json::to_value).collect::<std::result::Result<_, _>>().map_err(Error::from)?;
+    let mut changed = Vec::new();
+    for row in &rows {
+        match saved.iter().find(|s| s["id"] == row["id"]) {
+            Some(before) if before == row => {}
+            Some(before) => {
+                changed.push(row.clone());
+                changed.push(before.clone());
+            }
+            None => changed.push(row.clone()),
+        }
+    }
+    changed.extend(saved.iter().filter(|s| !rows.iter().any(|r| r["id"] == s["id"])).cloned());
+    Ok(changed)
+}
+
+/// One id-valued field of a row read as JSON, `0` where it holds none — which names no placement, so a
+/// change on it is the whole automation's.
+fn field_i64(row: &serde_json::Value, name: &str) -> i64 {
+    row[name].as_i64().unwrap_or(0)
+}
+
 /// Whether a role holds nothing but its name — the way the one an automation is born with does.
 fn only_named(role: &AutomationRole) -> bool {
     role.headcount == DEFAULT_ROLE_HEADCOUNT
@@ -6363,6 +6494,74 @@ mod tests {
 
             role_update(tx, role.id, RoleChange { headcount: Some(3), ..RoleChange::default() }).expect("change it");
             assert!(unsaved(tx.conn(), automation.id).expect("unsaved"), "the headcount is part of the version");
+        });
+    }
+
+    /// **What is left unsaved is told apart by role** (`AMB-D-1265`): a role's own row, and a placement its
+    /// round reaches, are that role's; the run limit, a role taken off and a placement no round
+    /// reaches are the whole automation's. It answers yes wherever [`unsaved`] does,
+    /// and a save or a discard leaves nothing.
+    #[test]
+    fn unsaved_changes_are_told_apart_by_role() {
+        with_tx(|tx| {
+            let automation = mk_automation(tx);
+            let parts = |tx: &WriteTx<'_>| unsaved_parts(tx.conn(), automation.id).expect("parts");
+            let agree = |tx: &WriteTx<'_>| {
+                assert_eq!(parts(tx).any(), unsaved(tx.conn(), automation.id).expect("unsaved"), "{:?}", parts(tx));
+            };
+            let born = read::automation_roles_of(tx.conn(), automation.id).expect("read").remove(0);
+            assert_eq!(parts(tx), UnsavedParts::default(), "the role it is born with is nothing to save");
+
+            let other = role_add(tx, automation.id, NewRole { name: "さくら".into(), ..NewRole::default() })
+                .expect("another");
+            assert_eq!(
+                parts(tx),
+                UnsavedParts { roles: vec![born.id, other.id], whole: false },
+                "never saved, both roles are new",
+            );
+            run_limit_set(tx, automation.id, Some(2)).expect("a limit");
+            assert!(parts(tx).whole, "the run limit is the whole automation's");
+            agree(tx);
+
+            let take = automation_builtin::action(tx, "take_task").expect("the built-in's action");
+            let taking = placement_add(tx, automation.id, take.id).expect("place it");
+            role_update(tx, born.id, RoleChange { entry_placement_id: Some(Some(taking.id)), ..RoleChange::default() })
+                .expect("start there");
+            version_add(tx, automation.id).expect("save");
+            assert_eq!(parts(tx), UnsavedParts::default(), "nothing since the save");
+
+            role_update(tx, other.id, RoleChange { headcount: Some(3), ..RoleChange::default() }).expect("headcount");
+            assert_eq!(parts(tx), UnsavedParts { roles: vec![other.id], whole: false });
+            agree(tx);
+
+            placement_add(tx, automation.id, take.id).expect("a placement no round reaches");
+            assert_eq!(
+                parts(tx),
+                UnsavedParts { roles: vec![other.id], whole: true },
+                "a placement no round reaches is the whole automation's",
+            );
+            agree(tx);
+
+            // Moved below the one just placed, so its order really changes.
+            placement_move(tx, taking.id, Position::Bottom).expect("the placement written");
+            assert_eq!(
+                parts(tx),
+                UnsavedParts { roles: vec![born.id, other.id], whole: true },
+                "the placement is in the round of the role starting there",
+            );
+            agree(tx);
+
+            discard(tx, automation.id).expect("go back");
+            assert_eq!(parts(tx), UnsavedParts::default(), "nothing after a discard");
+
+            run_limit_set(tx, automation.id, Some(3)).expect("another limit");
+            assert_eq!(parts(tx), UnsavedParts { roles: vec![], whole: true });
+            version_add(tx, automation.id).expect("save");
+
+            role_delete(tx, other.id).expect("take it off");
+            let gone = parts(tx);
+            assert!(gone.whole && !gone.roles.contains(&other.id), "a role taken off is the whole's: {gone:?}");
+            agree(tx);
         });
     }
 

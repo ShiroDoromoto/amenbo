@@ -4,9 +4,10 @@
 // screen and the action's screen say it the same way, in two places:
 //
 // - **On the head, always.** It says the definition's saved state (`SavedState`): nothing saved yet,
-//   changes not saved, or the version saved last and when. The writes land in the draft, and the
-//   screen's own "Save" press is what makes it a version. A refused write turns it red with core's
-//   reason, until the next write lands.
+//   changes not saved, or the version saved last and when. The automation's screen names the version
+//   saved last even with changes not saved, and says how many beside it in a badge of its own. The
+//   writes land in the draft, and the screen's own "Save" press is what makes it a version. A refused
+//   write turns it red with core's reason, until the next write lands.
 // - **Beside the field, for a moment.** "Written" stands next to the field the write came from for two
 //   seconds, then goes. A field made of several controls — a stepper's "−", number and "+" — marks
 //   itself `data-saved-field` and is one field: the mark stands beside the whole of it, and where the
@@ -76,13 +77,17 @@ function savedWhen(at: string): string {
   });
 }
 
-/** **A definition's saved state**: the version saved last, if any, and whether the draft holds more. */
-export type SavedState = { saved?: { version: number; savedAt: string }; unsaved: boolean };
+/**
+ * **A definition's saved state**: the version saved last, if any, and whether the draft holds more.
+ * `counted` is for a screen that says how much more beside the line (`./AutomationBuildScreen`): the
+ * line then names the version saved last whatever the draft holds.
+ */
+export type SavedState = { saved?: { version: number; savedAt: string }; unsaved: boolean; counted?: boolean };
 
 /** The head's line for a definition's saved state. */
 function stateLine(state: SavedState): string {
   if (state.saved === undefined) return t("auto.saved.never");
-  if (state.unsaved) return t("auto.saved.unsaved");
+  if (state.unsaved && state.counted !== true) return t("auto.saved.unsaved");
   return tf("auto.saved.version", { version: state.saved.version, time: savedWhen(state.saved.savedAt) });
 }
 
@@ -96,6 +101,15 @@ export function SavedMark({ saved, unsaved }: { saved?: { version: number }; uns
     <span className="savedmark">
       {saved !== undefined && tf("auto.saved.listVersion", { version: saved.version })}
       {unsaved && <span className="savedmark__unsaved">{t("auto.saved.listUnsaved")}</span>}
+    </span>
+  );
+}
+
+/** **The "●" after what holds unsaved changes** — a tab, a role's name (`./AutomationBuildScreen`). */
+export function UnsavedDot() {
+  return (
+    <span className="unsaveddot" role="img" title={t("auto.saved.changed")} aria-label={t("auto.saved.changed")}>
+      {" ●"}
     </span>
   );
 }

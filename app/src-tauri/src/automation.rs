@@ -2617,6 +2617,7 @@ pub fn automation_launch_state(launch_id: i64) -> Result<AutomationLaunchStateDt
             held_back: role.held_back.map(|held| held_back_dto(state.launch.project_id, held)),
             awaits_person: role.awaits_person.map(|awaits| AutomationAwaitsPersonDto { tasks: awaits.tasks }),
             at_run_limit: role.at_run_limit,
+            priority: role.priority,
         });
     }
     Ok(AutomationLaunchStateDto {
@@ -2630,6 +2631,9 @@ pub fn automation_launch_state(launch_id: i64) -> Result<AutomationLaunchStateDt
         run_limit: state.limit.limit,
         defined_run_limit: state.limit.defined,
         max_run_limit: amenbo_core::model::MAX_RUN_LIMIT,
+        prioritized: state.ranking.launch.on,
+        defined_prioritized: state.ranking.defined.on,
+        defined_priority_order: state.ranking.defined.order,
         under_way: state.under_way,
         roles,
         attention: state.attention.into_iter().map(attention_dto).collect(),
@@ -4253,6 +4257,26 @@ pub fn automation_launch_limit_reset(launch_id: i64) -> Result<WriteAck, CmdErro
     Ok(WriteAck::new(RUNS_MOVED))
 }
 
+/// **Change the ranking of this launch's roles alone** — whether it is on, the order (every role of the
+/// newest saved version by id, the top first), or both in one transaction, as the pane's "Apply" writes
+/// what its menu was set to ([`amenbo_core::ops::automation_run::launch_priority_set`], `AMB-D-1267`).
+/// `None` leaves that part as the launch holds it. The definition is left as it is: the menu's "Back to
+/// the default" puts the definition's in the menu, and "Apply" writes it here like any other. Core
+/// refuses an order that leaves a role out or names one twice, and a launch that has ended. The watch
+/// is woken, as the role ranked higher takes the next seat.
+#[tauri::command]
+pub fn automation_launch_priority_set(
+    launch_id: i64,
+    on: Option<bool>,
+    role_ids: Option<Vec<i64>>,
+) -> Result<WriteAck, CmdError> {
+    let mut store = crate::commands::open_store()?;
+    store.automation_launch_priority_set(launch_id, on, role_ids.as_deref())?;
+    crate::delivery::drive(&store);
+    crate::automation_watch::wake();
+    Ok(WriteAck::new(RUNS_MOVED))
+}
+
 /// **Stop one role of a launch taking tasks once the task under way is done**
 /// ([`amenbo_core::ops::automation_stop::hold_launch_role`]). Its runs waiting to take a task end on the
 /// spot; the watch is woken to settle them. A role is held apart from the whole launch's pause before
@@ -4864,6 +4888,7 @@ mod tests {
                 held_back,
                 awaits_person: None,
                 at_run_limit: false,
+                priority: 1,
             };
             serde_json::to_value(dto).expect("json")
         };

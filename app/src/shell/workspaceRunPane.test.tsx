@@ -51,7 +51,8 @@ const hoisted = vi.hoisted(() => ({
   fetched: [] as AutomationRunCardDto[],
   /** What the host answers a launch's pane with (`useLaunchState`). */
   launch: null as AutomationLaunchStateDto | null,
-  /** The launches the header was pressed on, as `pause 3`, `resume 3` or `stop 3`, in order. */
+  /** The launches the header was pressed on, as `pause 3`, `resume 3` or `stop 3`, in order — and its
+   *  menu's writes, as `limit 3 4` or `priority 3 true 2,1`. */
   launchMoves: [] as string[],
 }));
 
@@ -115,6 +116,10 @@ vi.mock("../core/automations", async (importOriginal) => ({
   },
   resetLaunchLimit: (launch: number) => {
     hoisted.launchMoves.push(`limit back ${launch}`);
+    return Promise.resolve();
+  },
+  setLaunchPriority: (launch: number, on: boolean, roleIds: readonly number[]) => {
+    hoisted.launchMoves.push(`priority ${launch} ${on} ${roleIds.join()}`);
     return Promise.resolve();
   },
   forceCancelRun: (run: number) => {
@@ -1132,11 +1137,12 @@ describe("the pane a launch is drawn in", () => {
     // Every role waits with nobody at work and no task to take.
     const idle = (id: number, name: string, headcount: number) => ({
       role: id, name, defined: headcount, headcount, underWay: 0, toLetGo: 0, held: false,
-      runs: [], waiting: 0, firstWaiting: [], atRunLimit: false,
+      runs: [], waiting: 0, firstWaiting: [], atRunLimit: false, priority: id,
     });
     hoisted.launch = {
       launch: 3, project: 1, automation: 3, automationName: "サンプル制作チーム", version: 1, status: "running",
-      maxHeadcount: 10, maxRunLimit: 100, underWay: 0, attention: [], roles: [idle(1, "エンジニア", 2), idle(2, "レビュアー", 1)],
+      maxHeadcount: 10, maxRunLimit: 100, prioritized: false, definedPrioritized: false, definedPriorityOrder: [1, 2],
+      underWay: 0, attention: [], roles: [idle(1, "エンジニア", 2), idle(2, "レビュアー", 1)],
     };
     await mount();
     await act(async () => {
@@ -1183,7 +1189,7 @@ describe("the header of a launch's pane", () => {
   function launchState(over: Partial<AutomationLaunchStateDto> = {}): AutomationLaunchStateDto {
     const role = (id: number, name: string, headcount: number, runs: AutomationRunCardDto[]) => ({
       role: id, name, defined: headcount, headcount, underWay: runs.length, toLetGo: 0, held: false, runs,
-      waiting: 0, firstWaiting: [], atRunLimit: false,
+      waiting: 0, firstWaiting: [], atRunLimit: false, priority: id,
     });
     return {
       launch: 3,
@@ -1194,6 +1200,9 @@ describe("the header of a launch's pane", () => {
       status: "running",
       maxHeadcount: 10,
       maxRunLimit: 100,
+      prioritized: false,
+      definedPrioritized: false,
+      definedPriorityOrder: [1, 2],
       underWay: 0,
       attention: [],
       roles: [
@@ -1347,6 +1356,7 @@ describe("the header of a launch's pane", () => {
     expect(more.getAttribute("aria-label")).toBe(t("auto.run.limit.menu"));
     await openMenu();
     expect(panel()!.getAttribute("aria-label")).toBe(t("auto.run.limit.menu"));
+    expect(panel()!.querySelector(".menu__head")!.textContent).toBe(t("auto.run.limit.menu"));
     expect(panel()!.querySelector(".menu__label")!.textContent).toBe(t("auto.run.limit.title"));
     expect(panel()!.textContent).toContain(t("auto.run.limit.none"));
     expect(panel()!.textContent).toContain(t("auto.run.limit.definedNone"));
@@ -1423,6 +1433,92 @@ describe("the header of a launch's pane", () => {
     await pressIn(t("auto.run.limit.clear"));
     await pressIn(t("auto.run.limit.reset"));
     expect(hoisted.launchMoves).toEqual(["limit 3 null", "limit back 3"]);
+  });
+
+  // The ranking of the launch's roles, under the limit (`AMB-D-1267`): moved in the menu alone, and
+  // written whole on "Apply".
+  const ranked = () => [...panel()!.querySelectorAll(".priolist__name")].map((one) => one.textContent);
+  const rankBox = () => panel()!.querySelector<HTMLInputElement>(".launchmenu__priority input[type=checkbox]")!;
+  const rankApply = () => inMenu(t("auto.run.priority.apply"))!;
+  const rankDiscard = () => inMenu(t("auto.run.priority.discard"))!;
+  async function tick() {
+    await act(async () => {
+      rankBox().click();
+      await new Promise((r) => setTimeout(r, 0));
+    });
+  }
+  async function moveDown(name: string) {
+    await act(async () => {
+      const row = [...panel()!.querySelectorAll<HTMLElement>(".priolist__row")]
+        .find((one) => one.querySelector(".priolist__name")!.textContent === name)!;
+      [...row.querySelectorAll<HTMLButtonElement>("button")]
+        .find((b) => b.getAttribute("aria-label") === t("auto.side.priorityDown"))!.click();
+      await new Promise((r) => setTimeout(r, 0));
+    });
+  }
+
+  it("ranks this launch's roles under the limit, writing whether and the order together only on Apply", async () => {
+    hoisted.launch = launchState();
+    await standLaunch();
+    await openMenu();
+    const sec = panel()!.querySelector(".launchmenu__priority")!;
+    expect(sec.previousElementSibling!.querySelector(".menu__label")!.textContent, "under the limit").toBe(t("auto.run.limit.title"));
+    expect(sec.textContent).toContain(t("auto.side.prioritized"));
+    expect(rankBox().checked).toBe(false);
+    expect(panel()!.querySelector(".priolist"), "a list while the roles are not ranked").toBeNull();
+    expect(sec.textContent).toContain(tf("auto.run.priority.count", { n: 2 }));
+    expect([rankApply().disabled, rankDiscard().disabled]).toEqual([true, true]);
+    expect(inMenu(t("auto.run.priority.reset")), "a way back to where it already is").toBeUndefined();
+
+    await tick();
+    expect(ranked()).toEqual(["エンジニア", "レビュアー"]);
+    await moveDown("エンジニア");
+    expect(ranked()).toEqual(["レビュアー", "エンジニア"]);
+    expect(hoisted.launchMoves, "a move reached the launch").toEqual([]);
+    expect([rankApply().disabled, rankDiscard().disabled]).toEqual([false, false]);
+    expect(inMenu(t("auto.run.priority.reset"))).toBeDefined();
+
+    await pressIn(t("auto.run.priority.apply"));
+    expect(hoisted.launchMoves).toEqual(["priority 3 true 2,1"]);
+    expect(panel()).not.toBeNull();
+  });
+
+  it("puts the menu back at the launch's on Discard, and forgets what was moved once closed unapplied", async () => {
+    hoisted.launch = launchState({ prioritized: true, definedPrioritized: true });
+    await standLaunch();
+    await openMenu();
+    expect(ranked()).toEqual(["エンジニア", "レビュアー"]);
+    await moveDown("エンジニア");
+    await pressIn(t("auto.run.priority.discard"));
+    expect(ranked()).toEqual(["エンジニア", "レビュアー"]);
+    expect(rankApply().disabled).toBe(true);
+
+    await moveDown("エンジニア");
+    await tick();
+    expect(panel()!.querySelector(".priolist"), "the list while unticked").toBeNull();
+    await openMenu();
+    expect(panel(), "the menu closed on its \"⋯\"").toBeNull();
+    await openMenu();
+    expect(rankBox().checked).toBe(true);
+    expect(ranked()).toEqual(["エンジニア", "レビュアー"]);
+    expect(hoisted.launchMoves).toEqual([]);
+  });
+
+  it("puts the definition's ranking in the menu on Back to the default, written only on Apply", async () => {
+    hoisted.launch = launchState({
+      prioritized: false,
+      definedPrioritized: true,
+      definedPriorityOrder: [2, 1],
+    });
+    await standLaunch();
+    await openMenu();
+    await pressIn(t("auto.run.priority.reset"));
+    expect(rankBox().checked).toBe(true);
+    expect(ranked()).toEqual(["レビュアー", "エンジニア"]);
+    expect(inMenu(t("auto.run.priority.reset")), "a way back once there").toBeUndefined();
+    expect(hoisted.launchMoves).toEqual([]);
+    await pressIn(t("auto.run.priority.apply"));
+    expect(hoisted.launchMoves).toEqual(["priority 3 true 2,1"]);
   });
 
   it("is not drawn on a run's own pane", async () => {

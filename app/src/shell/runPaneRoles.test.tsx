@@ -111,7 +111,7 @@ const liveRun = (run: number, more: Partial<AutomationRunCardDto> = {}): Automat
 /** A role of a launch, with the runs `runs` in its seats. */
 const launchRole = (role: number, name: string, runs: AutomationRunCardDto[], headcount = runs.length): AutomationLaunchRoleStateDto => ({
   role, name, defined: headcount, headcount, underWay: runs.length, toLetGo: 0, held: false, runs, waiting: 0, firstWaiting: [],
-  atRunLimit: false,
+  atRunLimit: false, priority: 1,
 });
 
 /** Three tasks waiting for a person. */
@@ -120,6 +120,7 @@ const AWAITS: AutomationAwaitsPersonDto = { tasks: 3 };
 /** The launch 5, with the roles `roles` and what needs a person's hand `attention`. */
 const launchOf = (roles: AutomationLaunchRoleStateDto[], attention: AutomationLaunchAttentionDto[] = []): AutomationLaunchStateDto => ({
   launch: 5, project: 1, automation: 3, automationName: "Nightly", version: 1, status: "running", maxHeadcount: 10, maxRunLimit: 100,
+  prioritized: false, definedPrioritized: false, definedPriorityOrder: roles.map((role) => role.role),
   underWay: roles.reduce((sum, role) => sum + role.underWay, 0), roles, attention,
 });
 
@@ -636,12 +637,25 @@ describe("the desks of a launch", () => {
     const bob = desks()[0]!;
     expect(bob.querySelector(".runroles__head > svg.identicon")).not.toBeNull();
     expect(bob.querySelector(".runroles__name")?.textContent).toBe("Bob");
-    expect(bob.querySelector(".runroles__staff")?.textContent).toBe(tf("auto.run.roles.staff", { n: 2, m: 3 }));
+    expect(bob.querySelector(".runroles__staff")?.textContent).toBe("2 / 3");
+    expect(bob.querySelector(".runroles__staff")?.getAttribute("title"), "said whole on hover").toBe(tf("auto.run.roles.staff", { n: 2, m: 3 }));
     expect([...bob.querySelectorAll<HTMLElement>(".runroles__squares > i")].map((one) => one.dataset.state ?? "free"))
       .toEqual(["on", "asks", "free"]);
     const more = bob.querySelector<HTMLButtonElement>(".runroles__more")!;
     expect([more.getAttribute("aria-haspopup"), more.getAttribute("aria-label")]).toEqual(["dialog", tf("auto.run.roles.menu", { name: "Bob" })]);
     expect(bob.querySelector(".runroles__held"), "a role taking tasks says it stops").toBeNull();
+    expect(bob.querySelector(".runroles__rank"), "a place where the launch ranks no role").toBeNull();
+  });
+
+  it("says a desk's place in the launch's ranking after its name where the launch ranks its roles", async () => {
+    launched = { ...busy(), prioritized: true, roles: busy().roles.map((one, at) => ({ ...one, priority: at + 1 })) };
+    await pane(FRONT, { launch: 5 });
+    const placeOf = (role: string | undefined) => busy().roles.findIndex((one) => String(one.role) === role) + 1;
+    expect(desks().length).toBeGreaterThan(0);
+    for (const desk of desks()) {
+      expect(desk.querySelector(".runroles__rank")?.textContent).toBe(tf("auto.run.roles.rank", { n: placeOf(desk.dataset.role) }));
+    }
+    expect(desks()[0]!.querySelector(".runroles__name + .runroles__rank")).not.toBeNull();
   });
 
   it("counts no failed or paused seat as at work, and frames a failed seat's square in the stop colour", async () => {
@@ -652,7 +666,7 @@ describe("the desks of a launch", () => {
     ], 3)]);
     await pane(FRONT, { launch: 5 });
     const bob = desks()[0]!;
-    expect(bob.querySelector(".runroles__staff")?.textContent).toBe(tf("auto.run.roles.staff", { n: 1, m: 3 }));
+    expect(bob.querySelector(".runroles__staff")?.textContent).toBe("1 / 3");
     expect([...bob.querySelectorAll<HTMLElement>(".runroles__squares > i")].map((one) => one.dataset.state ?? "free"))
       .toEqual(["failed", "free", "on"]);
   });
@@ -691,7 +705,7 @@ describe("the desks of a launch", () => {
     launched = busy();
     await pane(FRONT, { launch: 5 });
     const carol = desks()[1]!;
-    expect(carol.querySelector(".runroles__staff")?.textContent).toBe(tf("auto.run.roles.staff", { n: 0, m: 1 }));
+    expect(carol.querySelector(".runroles__staff")?.textContent).toBe("0 / 1");
     expect(carol.querySelectorAll("button.runseat")).toHaveLength(0);
     expect(carol.querySelector(".runroles__seats"), "a role with no seat at work drew its free seats").toBeNull();
     const head = carol.querySelector(".runroles__stackhead")!;
@@ -733,8 +747,7 @@ describe("the desks of a launch", () => {
     await pane(FRONT, { launch: 5 });
     expect(desks().map((one) => one.dataset.held ?? null)).toEqual([null, null, "true"]);
     expect(desks().map((one) => one.querySelector(".runroles__held") !== null)).toEqual([false, false, true]);
-    expect(desks()[0]!.querySelector(".runroles__staff")?.textContent, "the count is said whole")
-      .toBe(tf("auto.run.roles.staff", { n: 2, m: 3 }));
+    expect(desks()[0]!.querySelector(".runroles__staff")?.textContent, "the count is shown whole").toBe("2 / 3");
   });
 
   it("says beside a role on the bar how many of its tasks wait for a person, and nothing to press", async () => {
@@ -1164,6 +1177,16 @@ describe("desksOf", () => {
     expect(got.desks.map((one) => [one.role, one.atLimit])).toEqual([[1, 2], [2, null]]);
   });
 
+  it("carries each role's place in the launch's ranking onto its desk where the launch ranks them, leaving the desks as defined", () => {
+    const roles = [
+      { ...launchRole(1, "A", [liveRun(4)], 1), priority: 2 },
+      { ...launchRole(2, "B", [liveRun(5)], 1), priority: 1 },
+    ];
+    expect(desksOf(launchOf(roles), FRONT).desks.map((one) => [one.role, one.rank])).toEqual([[1, null], [2, null]]);
+    const ranked = desksOf({ ...launchOf(roles), prioritized: true }, FRONT);
+    expect(ranked.desks.map((one) => [one.role, one.rank])).toEqual([[1, 2], [2, 1]]);
+  });
+
   it("draws the launch with no seat in front, every role on the bar while none has a task", () => {
     const got = desksOf(launchOf([launchRole(1, "A", [], 2), launchRole(2, "B", [], 1)]), null);
     expect(got.desks).toEqual([]);
@@ -1185,7 +1208,7 @@ describe("runDesks", () => {
   it("draws the run's role as a desk with the run its one seat, and the rest on the bar, in the order they are defined in", () => {
     const got = runDesks(RUNNING, [role(3, "C"), role(2, "B", 3, "seed"), role(1, "A"), role(9, "Elsewhere", 9)]);
     expect(got.desks).toEqual([{
-      role: 2, order: 1, name: "B", icon: "seed", headcount: 1, held: false, heldAlone: false, waiting: 0, first: [], stopped: [], awaits: null, atLimit: null,
+      role: 2, order: 1, name: "B", icon: "seed", headcount: 1, rank: null, held: false, heldAlone: false, waiting: 0, first: [], stopped: [], awaits: null, atLimit: null,
       control: null,
       seats: [{ run: 15, task: "AMB-T-7 Fix", step: "check", by: null, cleanRoom: false, state: "running", since: 1000, to: [], pausing: false, next: null }],
     }]);

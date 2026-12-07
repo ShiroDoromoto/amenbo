@@ -81,6 +81,7 @@ pub const ON_WORKER: &[&str] = &[
     "automation_launch_pause", "automation_launch_pause_before_next_task", "automation_launch_resume",
     "automation_launch_cancel", "automation_launch_stop", "automation_launch_headcount_set",
     "automation_launch_headcount_reset", "automation_launch_limit_set", "automation_launch_limit_reset",
+    "automation_launch_priority_set",
     "automation_launch_role_hold", "automation_launch_role_release",
     "store_signature", "version_status", "check_updates_fresh",
     "activity_page", "changes_since", "change_cursor", "task_activity", "task_page", "task_search", "tasks_by_ids",

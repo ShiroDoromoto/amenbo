@@ -992,7 +992,12 @@ awaitsPerson?: AutomationAwaitsPersonDto,
  * **It waits for the run limit** (`AMB-D-1145`): a task or a pending start waits for it and a seat of
  * it is free, but the launch has as many runs under way as it lets go at once.
  */
-atRunLimit: boolean, };
+atRunLimit: boolean, 
+/**
+ * **Its place in the launch's ranking** (`AMB-D-1267`), 1 the top, no two roles sharing one — given
+ * whether or not the launch ranks its roles ([`AutomationLaunchStateDto::prioritized`]).
+ */
+priority: number, };
 
 /**
  * **One launch as its pane draws it, read at once** ([`amenbo_core::ops::automation_run::launch_state`])
@@ -1032,6 +1037,20 @@ definedRunLimit?: number,
  * The most the run limit may be set to for the launch ([`amenbo_core::model::MAX_RUN_LIMIT`]).
  */
 maxRunLimit: number, 
+/**
+ * **Whether the launch ranks its roles** (`AMB-D-1267`): where the run limit holds the runs back, the
+ * role ranked higher takes the next. Each role's place is its [`AutomationLaunchRoleStateDto::priority`].
+ * Back at `defined_prioritized` once the launch has ended.
+ */
+prioritized: boolean, 
+/**
+ * Whether the newest saved version ranks the roles — what the next launch starts with.
+ */
+definedPrioritized: boolean, 
+/**
+ * **The ranking the newest saved version gives**: every role by id, once each, the top first.
+ */
+definedPriorityOrder: Array<number>, 
 /**
  * How many runs of the automation are under way, in every role — the ones the run limit counts.
  * 0 once the launch has ended.

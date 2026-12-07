@@ -251,7 +251,7 @@ describe("removing a launch's pane", () => {
   /** The launch 5, standing as `status`, with no roles drawn. */
   const launchOf = (status: AutomationLaunchStateDto["status"]): AutomationLaunchStateDto => ({
     launch: 5, project: 1, automation: 3, automationName: "Nightly", version: 1, status, maxHeadcount: 10, maxRunLimit: 100,
-    underWay: 0, roles: [], attention: [],
+    underWay: 0, roles: [], attention: [], prioritized: false, definedPrioritized: false, definedPriorityOrder: [],
   } as AutomationLaunchStateDto);
 
   it("can be pressed while the seat in front is going, and asks whether to stop the launch", async () => {

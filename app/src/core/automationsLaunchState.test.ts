@@ -53,10 +53,11 @@ describe("counting one launch", () => {
   const run = (over: Partial<AutomationRunCardDto>) => ({ status: "running", waiting: false, ...over }) as unknown as AutomationRunCardDto;
   const role = (headcount: number, runs: AutomationRunCardDto[], held = false) => ({
     role: headcount, name: "Alice", defined: headcount, headcount, underWay: runs.length, toLetGo: 0, held, runs,
-    waiting: 0, firstWaiting: [], atRunLimit: false,
+    waiting: 0, firstWaiting: [], atRunLimit: false, priority: 1,
   });
   const state = (over: Partial<AutomationLaunchStateDto> = {}): AutomationLaunchStateDto => ({
     launch: 3, project: 1, automation: 2, automationName: "Alice", version: 1, status: "running", maxHeadcount: 10, maxRunLimit: 100, underWay: 0, attention: [],
+    prioritized: false, definedPrioritized: false, definedPriorityOrder: [],
     roles: [
       role(3, [run({ run: 1 }), run({ run: 2, waiting: true }), run({ run: 3, pauseBeforeNextTask: true })]),
       role(2, [run({ run: 4, status: "paused" })], true),

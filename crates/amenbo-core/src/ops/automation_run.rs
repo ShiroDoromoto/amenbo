@@ -2544,30 +2544,50 @@ fn about_to_take(conn: &Connection, seats: &Seats) -> Result<bool> {
     Ok(false)
 }
 
-/// **Of these seats, the one whose work has waited longest** (`AMB-D-1145`) — of the sets with work of
-/// their role waiting where their round starts on `pic` ([`RoleWaits`]), a task to take or a pending
-/// start, and no run of them standing about to take it ([`about_to_take`]), the one whose work has waited
-/// since the earliest ([`RoleWaits::since`]), with that time. Weighed this way rather than by the order
-/// the roles are defined in, so a role late in a line of work is not left behind the ones before it, and
-/// a role started by a task and one started by a trigger are weighed alike (`AMB-D-1260`). Seats whose
-/// work came to wait at the same time go in the order given. `None` where none has work waiting, or
-/// where none of them waits for any.
+/// **Of these seats, the one whose work goes next** — of the sets with work of their role waiting where
+/// their round starts on `pic` ([`RoleWaits`]), a task to take or a pending start, and no run of them
+/// standing about to take it ([`about_to_take`]), the one highest in `ranked` ([`ranked`], `AMB-D-1267`),
+/// or, where the roles are not ranked, the one whose work has waited since the earliest
+/// ([`RoleWaits::since`], `AMB-D-1145`) — answered with the time its work has waited since either way.
+/// Weighed by the time rather than by the order the roles are defined in, so a role late in a line of
+/// work is not left behind the ones before it. Either way a role started by a task and one started by a
+/// trigger are weighed alike (`AMB-D-1260`). The seats of no role come below every ranked role. Seats
+/// weighed the same, by their place and by the time their work came to wait, go in the order given.
+/// `None` where none has work waiting, or where none of them waits for any.
 fn with_a_task<'s>(
     conn: &Connection,
     project_id: i64,
     pic: &Picture,
+    ranked: Option<&[i64]>,
     seats: &[&'s Seats],
 ) -> Result<Option<(&'s Seats, Timestamp)>> {
-    let mut longest: Option<(&'s Seats, Timestamp)> = None;
+    let place = |s: &Seats| match ranked {
+        Some(order) => s.role_id.and_then(|id| order.iter().position(|&r| r == id)).unwrap_or(usize::MAX),
+        None => 0,
+    };
+    let mut next: Option<(&'s Seats, Timestamp)> = None;
     for &s in seats {
         let Some(waits) = RoleWaits::at(conn, pic, s.role_id)? else { continue };
         let Some(since) = waits.since(conn, project_id)? else { continue };
-        if longest.is_some_and(|(_, best)| best <= since) || about_to_take(conn, s)? {
+        if next.is_some_and(|(best, at)| (place(best), at) <= (place(s), since)) || about_to_take(conn, s)? {
             continue;
         }
-        longest = Some((s, since));
+        next = Some((s, since));
     }
-    Ok(longest)
+    Ok(next)
+}
+
+/// **The order the roles of an automation take free seats in, where it is ranked** (`AMB-D-1267`) — the
+/// order of the launch standing ([`ranking_of`]), its roles' own numbers rather than the definition's,
+/// top first: where the launch ranks its roles and holds a run limit. `None` otherwise, where the work
+/// that has waited longest goes first (`AMB-D-1145`): with no launch standing, with its roles not ranked,
+/// or with no limit, where no role waits for another's seat.
+fn ranked(conn: &Connection, automation_id: i64, pic: &Picture) -> Result<Option<Vec<i64>>> {
+    let Some(launch) = read::automation_launch_standing(conn, automation_id)? else { return Ok(None) };
+    if !launch.prioritized || launch.run_limit.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(ranking_of(conn, &launch, pic)?.launch.order))
 }
 
 /// **What the seats of one role wait for where its round starts** — the one place a role's waiting is
@@ -3121,11 +3141,13 @@ fn seat_roles(pic: &Picture) -> Vec<Option<i64>> {
 
 /// **The role a run launched from `pic` sits in** ([`AutomationRun::role_id`]) — of the seats it may
 /// take (`open`, in the order the roles are defined in), the one whose work to take where its round
-/// starts has waited longest ([`with_a_task`]), or the first of them where none has any. `None` for the
-/// seats of no role. `open` is never empty.
-fn seat(conn: &Connection, project_id: i64, pic: &Picture, open: &[&Seats]) -> Result<Option<i64>> {
+/// starts goes next ([`with_a_task`]): the role highest in the launch's ranking where it ranks them and
+/// holds a run limit ([`ranked`]), the one whose work has waited longest otherwise. The first of them
+/// where none has any. `None` for the seats of no role. `open` is never empty.
+fn seat(conn: &Connection, automation: &Automation, pic: &Picture, open: &[&Seats]) -> Result<Option<i64>> {
     let Some(first) = open.first() else { return Ok(None) };
-    if let Some((s, _)) = with_a_task(conn, project_id, pic, open)? {
+    let ranked = ranked(conn, automation.id, pic)?;
+    if let Some((s, _)) = with_a_task(conn, automation.project_id, pic, ranked.as_deref(), open)? {
         return Ok(s.role_id);
     }
     Ok(first.role_id)
@@ -3235,10 +3257,11 @@ pub(crate) fn launches_to_top_up(conn: &Connection, launches: &[i64]) -> Result<
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TopUpDue {
     pub launch_id: i64,
-    /// Since when the work the run would take has waited — the task of the role that has waited longest
-    /// since it stood takeable, or the pending start since it was written ([`with_a_task`]). What a look
-    /// weighs it by against the other launches waiting for room, longest waiting first (`AMB-D-1145`,
-    /// `AMB-D-1260`).
+    /// Since when the work the run would take has waited — the task of the role whose work goes next
+    /// ([`with_a_task`]: the one highest in the launch's ranking where it ranks them and holds a run
+    /// limit, `AMB-D-1267`, the one that has waited longest otherwise) since it stood takeable, or the
+    /// pending start since it was written. What a look weighs it by against the other launches waiting
+    /// for room, longest waiting first (`AMB-D-1145`, `AMB-D-1260`).
     pub since: Timestamp,
 }
 
@@ -3262,9 +3285,11 @@ pub fn top_ups_due(conn: &Connection, launches: &[i64]) -> Result<Vec<TopUpDue>>
 /// newest saved version — a task to take at the built-in that takes one, or, for a role started by a
 /// trigger, a pending start (`AMB-D-1259`); a role starting anywhere else is never topped up, its run
 /// walking the picture once — and no run of it standing about to take it, which would take the work found
-/// here ([`with_a_task`]). Where several have, the one whose work has waited longest is the one answered,
-/// a task and a pending start weighed alike (`AMB-D-1260`). The seats are as many as the launch holds for
-/// each role ([`seats`]), so a headcount raised on the launch takes hold at once
+/// here ([`with_a_task`]). Where several have, the one whose work goes next is the one answered, a task
+/// and a pending start weighed alike (`AMB-D-1260`): the role highest in the launch's ranking where it
+/// ranks them and holds a run limit (`AMB-D-1267`, [`ranked`]), the one whose work has waited longest
+/// otherwise — answered with the time its work has waited since either way. The seats are as many as
+/// the launch holds for each role ([`seats`]), so a headcount raised on the launch takes hold at once
 /// ([`launch_headcount_set`]). Nor while the automation has as many runs under way as the most that go at
 /// once (`AMB-D-1145`, [`RunTotal`]), whatever seats are free: nothing is written of it, and the next look
 /// asks again.
@@ -3283,12 +3308,13 @@ fn tops_up(conn: &Connection, launch_id: i64) -> Result<Option<Timestamp>> {
     }
     let seats = seats_of(conn, automation.id, &pic)?;
     let free: Vec<&Seats> = seats.iter().filter(|s| s.free()).collect();
-    Ok(with_a_task(conn, automation.project_id, &pic, &free)?.map(|(_, since)| since))
+    let ranked = ranked(conn, automation.id, &pic)?;
+    Ok(with_a_task(conn, automation.project_id, &pic, ranked.as_deref(), &free)?.map(|(_, since)| since))
 }
 
 /// **Start one more run in a running launch**, where a role has a free seat and work to take
 /// ([`tops_up`]) — a task, or a pending start of a role started by a trigger — the run sitting in the
-/// seat of the role whose work has waited longest ([`seat`]), `Some(run)` where it did, `None` where
+/// seat of the role whose work goes next ([`seat`]), `Some(run)` where it did, `None` where
 /// there was nothing to start, and nothing is written then. This is how one launch keeps its runs going
 /// side by side, how a run that ended makes room for the next, and how a trigger's start comes to a
 /// run (`AMB-D-1259`). The run takes its work where its round starts.
@@ -3925,11 +3951,13 @@ pub(crate) fn over_run_limit(conn: &Connection, run: &AutomationRun) -> Result<b
 /// **Whether a run gives its seat back for another role's work** (`AMB-D-1145`) — the automation at the
 /// most runs that go at once, and another role with work waiting in a free seat of it: a task of its own
 /// to take where its round starts, or a pending start of a role started by a trigger ([`with_a_task`], as
-/// [`tops_up`] finds one). Asked as the run comes to where its round starts, once it has finished a
-/// round: such a run ends there without starting another ([`crate::ops::automation_step::Opened::LetGo`]),
-/// so the seat goes to whatever has waited longest instead of the run keeping it round after round. A
-/// run that has taken no task and holds no pending start yet keeps its seat, and so does a run in the
-/// seats of no role, there being no other role to give it to. Nothing is recorded of it: work taken by
+/// [`tops_up`] finds one). Where the launch ranks its roles ([`ranked`], `AMB-D-1267`), only a role above
+/// the run's own counts: with work waiting only below it, or nowhere, the run keeps its seat and takes
+/// its next. Asked as the run comes to where its round starts, once it has finished a round: such a run
+/// ends there without starting another ([`crate::ops::automation_step::Opened::LetGo`]), so the seat goes
+/// to whatever goes next ([`seat`]) instead of the run keeping it round after round. A run that has taken
+/// no task and holds no pending start yet keeps its seat, and so does a run in the seats of no role,
+/// there being no other role to give it to. Nothing is recorded of it: work taken by
 /// another run before then leaves the run in its seat.
 pub(crate) fn yields_at_run_limit(conn: &Connection, run: &AutomationRun) -> Result<bool> {
     let Some(role_id) = run.role_id else { return Ok(false) };
@@ -3946,8 +3974,16 @@ pub(crate) fn yields_at_run_limit(conn: &Connection, run: &AutomationRun) -> Res
         return Ok(false);
     }
     let seats = seats_of(conn, automation.id, &pic)?;
-    let others: Vec<&Seats> = seats.iter().filter(|s| s.role_id != Some(role_id) && s.free()).collect();
-    Ok(with_a_task(conn, automation.project_id, &pic, &others)?.is_some())
+    let ranked = ranked(conn, automation.id, &pic)?;
+    let above = |other: Option<i64>| match &ranked {
+        Some(order) => {
+            let place = |id: i64| order.iter().position(|&r| r == id).unwrap_or(usize::MAX);
+            other.is_some_and(|other| place(other) < place(role_id))
+        }
+        None => other != Some(role_id),
+    };
+    let others: Vec<&Seats> = seats.iter().filter(|s| above(s.role_id) && s.free()).collect();
+    Ok(with_a_task(conn, automation.project_id, &pic, ranked.as_deref(), &others)?.is_some())
 }
 
 /// **Whether the seats of a trigger's role leave it room to start** ([`room_of`]) — `under_way` being the
@@ -4874,7 +4910,7 @@ enum Sit {
     /// handed a task. A role started by a trigger is left to its pending starts (`AMB-D-1127`,
     /// [`Sit::Waiting`]).
     Free,
-    /// A free seat of any role, the one whose work waiting where its round starts has waited longest
+    /// A free seat of any role, the one whose work waiting where its round starts goes next
     /// ([`with_a_task`]) — a task, or a pending start of a role started by a trigger. What [`top_up`]
     /// starts.
     Waiting,
@@ -5039,7 +5075,7 @@ fn launch_asking(
     let role_id = match (sit, filed_under.and_then(|role| open.iter().find(|s| s.role_id == Some(role)))) {
         (Sit::Rehearsal(role_id), _) => role_id,
         (Sit::Free | Sit::Waiting, Some(s)) => s.role_id,
-        (Sit::Free | Sit::Waiting, None) => seat(tx.conn(), automation.project_id, &pic, &open)?,
+        (Sit::Free | Sit::Waiting, None) => seat(tx.conn(), &automation, &pic, &open)?,
     };
     let now = Timestamp::now();
     let run = AutomationRun {
@@ -9318,6 +9354,56 @@ mod tests {
             let held = read::automation_pending_starts_taken_by(tx.conn(), second.id).expect("read");
             assert_eq!(held.iter().map(|h| h.id).collect::<Vec<_>>(), vec![pending.id], "and takes it");
         });
+    }
+
+    /// **A trigger's pending start is weighed by the launch's ranking as a task is** (`AMB-D-1267`,
+    /// `AMB-D-1260`): with room under the run limit again, the seat goes to the role started by a trigger
+    /// where the launch ranks it above the role started by a task, though the task has waited longer —
+    /// and to the task where the ranking is off.
+    #[test]
+    fn a_pending_start_takes_the_seat_by_the_ranking_as_a_task_does() {
+        use crate::ops::test_support::mk_task_in;
+        for (on, goes_first) in [(false, "the task"), (true, "the pending start")] {
+            with_tx(|tx| {
+                let (automation, role, _) = with_a_role_started_by_a_trigger(tx);
+                let taking = born(tx, &automation);
+                for title in ["一件", "もう一件"] {
+                    let task = mk_task_in(tx, title, Some(automation.project_id));
+                    give_to(tx, task, taking.id);
+                    crate::ops::task::set_assignee(tx, task, Some(ActorKind::Ai), ActorKind::Ai)
+                        .expect("give it to the AI");
+                    tx.conn()
+                        .execute(
+                            "UPDATE task SET created_at = ?1, status_changed_at = ?1 WHERE id = ?2",
+                            rusqlite::params!["2026-01-01T00:00:00Z", task],
+                        )
+                        .expect("made long ago");
+                }
+                let startable = claude();
+                let by = here(&startable);
+                let first = start(tx, automation.id, &by).expect("start").run().expect("a run");
+                assert_eq!(first.role_id, Some(taking.id));
+                crate::ops::test_support::open_next(tx, first.id, Some(&startable));
+                let launch = first.launch_id.expect("a launch");
+                launch_headcount_set(tx, launch, taking.id, 2).expect("a second seat");
+                launch_limit_set(tx, launch, Some(1)).expect("one at once");
+                let mut order = launch_ranking(tx.conn(), launch).expect("read").launch.order;
+                order.retain(|&id| id != role.id);
+                order.insert(0, role.id);
+                launch_priority_set(tx, launch, Some(on), Some(&order)).expect("the trigger's role first");
+
+                let trigger = aimed_at(tx, &automation, role.id);
+                let Some(Fired::PendingStart(_)) =
+                    fire(tx, trigger.id, &by, trigger.next_at, None, None, &[]).expect("fire")
+                else {
+                    panic!("a pending start is written at the limit");
+                };
+                launch_limit_set(tx, launch, Some(2)).expect("room for one more");
+                let next = top_up(tx, launch, &by).expect("top up").expect("a run");
+                let expected = if on { role.id } else { taking.id };
+                assert_eq!(next.role_id, Some(expected), "{goes_first} goes first");
+            });
+        }
     }
 
     /// **What was handed is refused before the most runs under way is**: a launch handed the wrong

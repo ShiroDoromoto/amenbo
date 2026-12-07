@@ -1881,8 +1881,9 @@ pub enum AutomationCmd {
         project: Option<String>,
     },
     /// Change an automation's name, notes, whether it is archived, where a failed round is filed, the
-    /// classification its task is filed with, or the most runs that go at once (only the given fields
-    /// change). The most runs is written on the draft and taken up by the next launch once saved
+    /// classification its task is filed with, the most runs that go at once, or whether and how its
+    /// roles are ranked (only the given fields change). The most runs and the ranking are written on
+    /// the draft and taken up by the next launch once saved
     Update {
         /// automation id
         id: i64,
@@ -1917,6 +1918,15 @@ pub enum AutomationCmd {
         /// no limit again: as many go at once as the roles' headcounts come to
         #[arg(long, conflicts_with = "run_limit")]
         no_run_limit: bool,
+        /// rank its roles (`on`): where the run limit holds them back, the role higher in the ranking
+        /// takes the next seat; `off`: the longest waiting does. Turned on for the first time, the
+        /// roles are ranked in the order they are defined in. Written on the draft
+        #[arg(long, value_parser = ["on", "off"])]
+        priority: Option<String>,
+        /// rank the roles in this order, the first the top: every role of the automation once, by id
+        /// (one left out or named twice is refused). Whether they are ranked is left to --priority
+        #[arg(long, value_name = "ROLE_ID,…", value_delimiter = ',')]
+        priority_order: Option<Vec<i64>>,
     },
     /// Add a trigger to an automation, after the ones it has: every so many minutes, whenever no seat
     /// of its role is taken, whenever few enough tasks match a filter, or whenever a program says so,
@@ -2534,7 +2544,8 @@ pub enum AutomationCmd {
         #[arg(long, requires = "agent")]
         model: Option<String>,
     },
-    /// The roles defined in one automation, in the order they are defined in
+    /// The roles defined in one automation, in the order they are defined in, with whether they are
+    /// ranked and each one's place in the ranking
     RoleList {
         /// automation id
         automation: i64,
@@ -2577,6 +2588,10 @@ pub enum AutomationCmd {
         /// leave the agent's own default model
         #[arg(long)]
         clear_model: bool,
+        /// move it to this place in its automation's ranking of roles, 1 the top; the roles between
+        /// each move one place. Up to how many roles there are. Whether they are ranked is left as it is
+        #[arg(long, value_name = "N")]
+        priority: Option<u32>,
     },
     /// Take a role out of its automation — confirms unless -y. The last role is not taken out: rewrite it with `role-update`, or archive the automation and delete it
     RoleRm {

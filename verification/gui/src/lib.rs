@@ -6738,8 +6738,9 @@ impl Instructor {
                     step_field(req(with, "field")?)?
                 ),
             },
-            // One cell of the table under the automation's picture. The ● and the muted colour are drawn,
-            // not written, so whether the step chose the value itself is an eye's.
+            // One cell of the table of every step's agent and model, which the "Agent and model" card on
+            // the "Roles" tab opens. The ● and the muted colour are drawn, not written, so whether the
+            // step chose the value itself is an eye's.
             (Domain::Automation, "carrier-shows") => {
                 let column = carrier_column(req(with, "field")?)?;
                 let mark = match step_mark(with, "marked")? {
@@ -6750,10 +6751,10 @@ impl Instructor {
                 let row = req(with, "step")?;
                 match arg_str(with, "value") {
                     Some(value) => format!(
-                        "On the automation's build screen, in the table under the picture listing who carries out each step, confirm the row for \"{row}\" reads \"{value}\" in its {column} column{mark}."
+                        "On the automation's build screen, on its \"Roles\" tab, open the table listing who carries out each step by pressing \"Overridden by steps: …\" on the \"Agent and model\" card, unless it is open already. In that table, confirm the row for \"{row}\" reads \"{value}\" in its {column} column{mark}."
                     ),
                     None => format!(
-                        "On the automation's build screen, in the table under the picture listing who carries out each step, confirm there is a row for \"{row}\" and that its {column} column is filled in{mark}."
+                        "On the automation's build screen, on its \"Roles\" tab, open the table listing who carries out each step by pressing \"Overridden by steps: …\" on the \"Agent and model\" card, unless it is open already. In that table, confirm there is a row for \"{row}\" and that its {column} column is filled in{mark}."
                     ),
                 }
             }

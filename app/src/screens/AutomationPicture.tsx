@@ -59,9 +59,7 @@
 // the round closes is not read as filing after it. A round that files nothing ends at its last
 // action. The row never wraps: in a frame too narrow the words of the sources wrap first, and only
 // then does the picture scroll across inside it. A frame handed on to keeps its width, so the role's name and the task's title read whole. Each box is
-// as big as what it says (`roundSize`), so the actions of a round are seen side by side. How wide the
-// row has to be for the whole picture to be seen is told to the screen (`onRowNeeds`, `rowNeeds`),
-// which gives the row the screen's whole width where the middle of its three places is narrower. A
+// as big as what it says (`roundSize`), so the actions of a round are seen side by side. A
 // line going back is no line there but a loop under the box it goes back to, saying which box and
 // which way out it comes back from.
 //
@@ -377,28 +375,6 @@ function Legend({ inAction, inRound }: { inAction: boolean; inRound: boolean }) 
   );
 }
 
-/**
- * How wide a role's row (`.autopic__flow`) has to be for its picture to be seen whole, without
- * scrolling across: its frame, the gaps and arrows, the waiting tasks, the picture at its own width,
- * each frame it hands on to at its own width — those do not give way — and the sources at their
- * narrowest (their `min-width`): they give way before the picture does, their words wrapping.
- */
-function rowNeeds(flow: HTMLElement): number {
-  const px = (value: string) => Number.parseFloat(value) || 0;
-  const style = getComputedStyle(flow);
-  let needs =
-    px(style.paddingLeft) + px(style.paddingRight) + px(style.borderLeftWidth) + px(style.borderRightWidth) +
-    px(style.columnGap) * Math.max(0, flow.children.length - 1);
-  for (const child of Array.from(flow.children)) {
-    if (!(child instanceof HTMLElement)) continue;
-    const own = getComputedStyle(child);
-    if (child.classList.contains("autopic")) needs += child.scrollWidth + px(own.borderLeftWidth) + px(own.borderRightWidth);
-    else if (child.classList.contains("autopic__sources")) needs += px(own.minWidth);
-    else needs += child.offsetWidth;
-  }
-  return Math.ceil(needs);
-}
-
 export function AutomationPicture({
   graph,
   insertLabel,
@@ -408,7 +384,6 @@ export function AutomationPicture({
   onOpenExit,
   onPickPart,
   selectedPart,
-  onRowNeeds,
 }: {
   graph: PicGraph | null;
   /**
@@ -435,9 +410,6 @@ export function AutomationPicture({
   onPickPart?: (part: "in" | "out") => void;
   /** Which of the action's two frames the panel is showing, if either. */
   selectedPart?: "in" | "out";
-  /** How wide a role's row has to be for its picture to be seen whole (`rowNeeds`), told each time it
-   *  is laid out again. Only a role's round has the row. */
-  onRowNeeds?: (width: number) => void;
 }) {
   // Arrowheads are looked up by id, and two pictures on one page must not answer for each other's.
   const ids = useId();
@@ -449,7 +421,6 @@ export function AutomationPicture({
   // two draws, as the filings' lines are measured again whenever theirs change.
   const outs = useMemo(() => round?.passes.filter((pass) => pass.task === undefined) ?? [], [round]);
   const filings = useMemo(() => round?.passes.filter((pass) => pass.task !== undefined) ?? [], [round]);
-  const flowRef = useRef<HTMLDivElement | null>(null);
   // **A role's sheet is as wide as what is drawn on it.** The layout sizes the sheet from estimates of
   // how wide its words are, and a press or name drawn a few pixels wider than estimated stood past the
   // sheet's right edge: the picture then scrolled across by those few pixels with nothing hidden. The
@@ -463,12 +434,6 @@ export function AutomationPicture({
     const width = Math.ceil(sheet.scrollWidth);
     setReach(width > picture.width ? { of: picture, width } : null);
   }, [picture, round]);
-  // Told again once the sheet is widened to what is drawn on it, so the screen makes room for that too.
-  useEffect(() => {
-    const flow = flowRef.current;
-    // A picture with no row — an empty one, or not a role's — needs nothing of the screen.
-    onRowNeeds?.(flow === null ? 0 : rowNeeds(flow));
-  }, [picture, sheetW, onRowNeeds]);
   // What a card says it takes in and hands on — a step's on an action's picture, an action's on a
   // role's — each input with the number of the box that hands it its value, or the action's own input.
   // On a role's picture that box may be on another role's round, and is numbered as the whole
@@ -605,7 +570,7 @@ export function AutomationPicture({
     // that is said in words, so the middle is not left blank; with nothing on the automation, the
     // screen's press that gives the role its start says it.
     return round !== undefined ? (
-      <div className="autopic__flow" ref={flowRef}>
+      <div className="autopic__flow">
         {waiting}
         {round.whole.boxes.length > 0 && <p className="autopic__roundempty">{t("auto.pic.roundEmpty")}</p>}
       </div>
@@ -936,7 +901,6 @@ export function AutomationPicture({
       ) : (
         <div
           className="autopic__flow"
-          ref={flowRef}
           // Room under the row for the filings' lines to run along, one under another.
           style={
             filings.length > 0

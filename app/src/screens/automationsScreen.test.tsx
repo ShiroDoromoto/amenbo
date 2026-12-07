@@ -66,6 +66,10 @@ vi.mock("../core/automations", () => ({
   answerAutomationCfg: () => Promise.resolve(),
   setAutomationWire: () => Promise.resolve(),
   clearAutomationWire: () => Promise.resolve(),
+  // A trigger's card, opened on the "Roles" tab. What it writes is its own test
+  // (`./automationTrigger.test.tsx`); here it is where the card opens, and for which role.
+  useTriggerCount: () => null,
+  useTriggerAxesEmpty: () => [],
 }));
 vi.mock("../mock/adapter", () => ({
   dataAdapter: {
@@ -308,9 +312,9 @@ describe("the automations screen", () => {
     expect(container.querySelector(".actpanel")).toBeNull();
   });
 
-  // The middle of the build screen goes as the mock has it: the picked role's head, then how it works
-  // (the picture), then its agent and model.
-  it("puts the picture of how the role works between the role's head and its agent and model", async () => {
+  // The "Roles" tab goes as the mock has it (`AMB-D-1265`): the picked role's head, its three cards,
+  // the triggers aimed at it, then how it works.
+  it("puts the picked role's head, its cards, its triggers and then the picture of how it works", async () => {
     hoisted.automations = [card()];
     hoisted.detail = detail({ roles: [{ id: 1, name: "Alice", headcount: 1, startsBy: "task", passes: [] }] });
     hoisted.check = { ready: true, blocks: [] };
@@ -318,19 +322,104 @@ describe("the automations screen", () => {
     await act(async () => { button("Morning round").click(); });
     const main = container.querySelector(".actbuild__main")!;
     const parts = [...main.children].map((one) =>
-      one.classList.contains("autorole--who")
-        ? "who"
-        : one.classList.contains("autorole")
-          ? "head"
-          : one.classList.contains("actbuild__canvashead")
-            ? "heading"
-            : one.classList.contains("actbuild__canvas")
-              ? "picture"
+      one.classList.contains("autorole")
+        ? "head"
+        : one.classList.contains("autocards")
+          ? "cards"
+          : one.classList.contains("autocard--picture")
+            ? "picture"
+            : one.classList.contains("autocard--wrap")
+              ? "triggers"
               : one.className,
     );
-    expect(parts).toEqual(["head", "heading", "picture", "who"]);
-    expect(main.querySelector(".actbuild__canvashead")?.textContent).toBe(t("auto.build.picture"));
-    expect(main.querySelector(".autorole--who .actbuild__sec")?.textContent).toBe(t("auto.build.roleWho"));
+    expect(parts).toEqual(["head", "cards", "triggers", "picture"]);
+    const cards = [...main.querySelectorAll(".autocards > .autocard > .autocard__label")].map((one) => one.textContent);
+    expect(cards).toEqual([t("auto.build.roleStartsBy"), t("auto.side.headcount"), t("auto.build.roleWho")]);
+    expect(main.querySelector(".autocard--picture .autocard__label")?.textContent).toBe(t("auto.build.picture"));
+  });
+
+  describe("the build screen's two tabs (AMB-D-1265)", () => {
+    const alice: AutomationDetailDto["roles"][number] = { id: 1, name: "Alice", headcount: 2, startsBy: "task", passes: [] };
+    const bob: AutomationDetailDto["roles"][number] = { id: 2, name: "Bob", headcount: 1, startsBy: "trigger", passes: [] };
+    const aimed = {
+      id: 31,
+      enabled: true,
+      name: "Top up",
+      roleId: 2,
+      when: { kind: "every" as const, minutes: 30 },
+      task: { kind: "fixed" as const, title: "Look", notes: "" },
+      values: [],
+      nextAt: "2026-11-07T00:00:00Z",
+    };
+    const loose = { ...aimed, id: 32, name: "Nobody's", roleId: undefined };
+    async function open() {
+      hoisted.automations = [card()];
+      hoisted.detail = detail({ roles: [alice, bob], triggers: [aimed, loose] });
+      hoisted.check = { ready: true, blocks: [] };
+      await render();
+      await act(async () => { button("Morning round").click(); });
+    }
+    const tabs = () => [...container.querySelectorAll<HTMLButtonElement>(".actbuild__tab")];
+
+    it("opens on the roles tab, with nothing across the roles on it", async () => {
+      await open();
+      expect(tabs().map((one) => [one.textContent, one.getAttribute("aria-selected")])).toEqual([
+        [t("auto.build.roles"), "true"],
+        [t("auto.build.all"), "false"],
+      ]);
+      expect(container.querySelector(".autoroles")).not.toBeNull();
+      expect(container.querySelector(".autotable")).toBeNull();
+      expect(container.querySelector(".autoside")).toBeNull();
+      expect([...container.querySelectorAll(".autoroles__count")].map((one) => one.textContent)).toEqual([
+        tf("auto.side.headcountValue", { n: 2 }),
+        tf("auto.side.headcountValue", { n: 1 }),
+      ]);
+    });
+
+    it("shows the table of roles, the limit and who failures go to on the whole tab, and nothing of one role", async () => {
+      await open();
+      await act(async () => { tabs()[1].click(); });
+      expect(tabs()[1].getAttribute("aria-selected")).toBe("true");
+      expect(container.querySelector(".autoroles")).toBeNull();
+      expect(container.querySelector(".actbuild__canvas")).toBeNull();
+      const rows = [...container.querySelectorAll<HTMLButtonElement>("button.autotable__row")];
+      expect(rows.map((one) => [...one.children].map((cell) => cell.textContent))).toEqual([
+        ["Alice", t("auto.build.roleStartsTask"), tf("auto.side.headcountValue", { n: 2 }), "—"],
+        ["Bob", t("auto.build.roleStartsTrigger"), tf("auto.side.headcountValue", { n: 1 }), tf("auto.build.roleTriggerCount", { n: 1 })],
+      ]);
+      const side = [...container.querySelectorAll(".autoside > .autocard > .autocard__label")].map((one) => one.textContent);
+      expect(side).toEqual([t("auto.side.runLimit"), `${t("auto.side.failuresTo")}${t("auto.side.required")}`]);
+    });
+
+    it("picks the role of a row pressed on the whole tab, on the roles tab", async () => {
+      await open();
+      await act(async () => { tabs()[1].click(); });
+      const rows = [...container.querySelectorAll<HTMLButtonElement>("button.autotable__row")];
+      await act(async () => { rows[1].click(); });
+      expect(tabs()[0].getAttribute("aria-selected")).toBe("true");
+      expect(container.querySelector(".autoroles__row[aria-current]")?.textContent).toContain("Bob");
+      expect(container.querySelector<HTMLInputElement>(".autorole__name")?.value).toBe("Bob");
+    });
+
+    it("lists the triggers aimed at the picked role, and opens a new one aimed at it", async () => {
+      await open();
+      await act(async () => { button("Bob").click(); });
+      const card = container.querySelector(".autocard--wrap")!;
+      expect([...card.querySelectorAll(".autorole__trigger")]).toHaveLength(1);
+      await act(async () => { button(t("auto.side.triggerAdd")).click(); });
+      expect(container.querySelector(".autocard--picture")).toBeNull();
+      expect(container.querySelector(".trigstage")).not.toBeNull();
+      const picked = container.querySelector<HTMLSelectElement>(`.trigstage select[aria-label="${t("auto.trigger.role")}"]`);
+      expect(picked?.value).toBe("2");
+    });
+
+    it("opens a trigger aimed at no role from the whole tab, on the roles tab", async () => {
+      await open();
+      await act(async () => { tabs()[1].click(); });
+      await act(async () => { container.querySelector<HTMLButtonElement>(".autoall .autorole__trigger")!.click(); });
+      expect(tabs()[0].getAttribute("aria-selected")).toBe("true");
+      expect(container.querySelector(".trigstage")).not.toBeNull();
+    });
   });
 
   // The tabs stay over the build screen (`AMB-T-5419`), with the automation's own tab lit.

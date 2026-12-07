@@ -5225,7 +5225,7 @@ impl Scenario {
                 driver: Some(Driver::Gui),
                 step: Some(i),
                 message: format!(
-                    "the panel of a step inside an action has no `{field}` row — who carries a step out is chosen where the action is placed, so `open` the automation and `pick-box` the placement, or read `carrier-shows` under its picture"
+                    "the panel of a step inside an action has no `{field}` row — who carries a step out is chosen where the action is placed, so `open` the automation and `pick-box` the placement, or read `carrier-shows` in the table its role's \"Agent and model\" card opens"
                 ),
             });
         }

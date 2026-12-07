@@ -233,6 +233,31 @@ pub fn automation_run_limit_set(id: i64, limit: Option<u32>) -> Result<WriteAck,
     Ok(WriteAck::new(&["automations"]))
 }
 
+/// **Turn the ranking of an automation's roles on or off** ([`amenbo_core::ops::automation::prioritized_set`],
+/// `AMB-D-1267`). Turned on with no role numbered yet, core numbers them in the order they are defined in;
+/// turned off, the numbers stay. Part of the draft, like the run limit.
+#[tauri::command]
+pub fn automation_prioritized_set(id: i64, on: bool) -> Result<WriteAck, CmdError> {
+    with_store_mut(|store| {
+        store.automation_prioritized_set(id, on)?;
+        Ok(())
+    })?;
+    Ok(WriteAck::new(&["automations"]))
+}
+
+/// **Rank an automation's roles in the order `role_ids` names them**, the first the top
+/// ([`amenbo_core::ops::automation::priority_order_set`]). The build screen sends the whole order,
+/// whether a role was dragged or moved one place. Core refuses a role left out, named twice or of
+/// another automation, writing nothing.
+#[tauri::command]
+pub fn automation_priority_order_set(id: i64, role_ids: Vec<i64>) -> Result<WriteAck, CmdError> {
+    with_store_mut(|store| {
+        store.automation_priority_order_set(id, &role_ids)?;
+        Ok(())
+    })?;
+    Ok(WriteAck::new(&["automations"]))
+}
+
 /// **Add a trigger to an automation**, after the ones it already has and enabled — what files a task on
 /// its own and starts a run of this automation with it ([`amenbo_core::ops::automation::trigger_add`]).
 ///
@@ -4335,6 +4360,7 @@ fn detail_dto(
         run_limit: a.run_limit,
         saved_run_limit: view.saved_run_limit,
         max_run_limit: amenbo_core::model::MAX_RUN_LIMIT,
+        prioritized: a.prioritized,
         placements: view.placements.into_iter().map(|p| placement_dto(p, &mut who)).collect(),
         held_by,
         saved: view.saved.map(saved_dto),
@@ -4552,6 +4578,7 @@ fn role_dto(
         entry_placement_id: role.entry_placement_id,
         agent: role.agent,
         model: role.model,
+        priority: role.priority,
         passes,
     }
 }

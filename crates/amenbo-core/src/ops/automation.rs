@@ -1687,16 +1687,16 @@ pub(crate) fn rank_order(roles: &mut [AutomationRole]) {
 }
 
 /// Number `roles` 1, 2, 3… in the order given, writing only the ones whose number moves. Answers them
-/// as they now stand.
+/// as they now stand. A role's `updated_at` stays where it was: the ranking is the automation's, not the
+/// role's own, so roles ranked back to the order saved leave nothing to save ([`unsaved`]).
 fn rerank(tx: &WriteTx<'_>, roles: Vec<AutomationRole>) -> Result<Vec<AutomationRole>> {
-    let now = Timestamp::now();
     let mut ranked = Vec::with_capacity(roles.len());
     for (n, before) in (1u32..).zip(roles) {
         if before.priority == Some(n) {
             ranked.push(before);
             continue;
         }
-        let after = AutomationRole { priority: Some(n), updated_at: now, ..before.clone() };
+        let after = AutomationRole { priority: Some(n), ..before.clone() };
         emit_update(tx, record::automation_role(&before), record::automation_role(&after))?;
         ranked.push(after);
     }
@@ -2363,8 +2363,8 @@ pub struct UnsavedParts {
     /// (`automation_run::round_roles`) reaches a placement whose row, answers, chosen agents, edges out
     /// or wires in changed.
     pub roles: Vec<i64>,
-    /// Whether something written since belongs to no role: the run limit, a role taken off, and a placement
-    /// no round reaches. Room for what else spans the roles.
+    /// Whether something written since belongs to no role: the run limit, whether the roles are ranked and
+    /// their ranking, a role taken off, and a placement no round reaches.
     pub whole: bool,
 }
 
@@ -2380,7 +2380,7 @@ impl UnsavedParts {
 ///
 /// For an automation nobody has saved, everything on its picture is new: every role but the one it is
 /// born with while that holds only its name, every placement for the role whose round reaches it, and the
-/// run limit for the whole.
+/// run limit and the ranking for the whole.
 pub fn unsaved_parts(conn: &Connection, automation_id: i64) -> Result<UnsavedParts> {
     let automation =
         read::automation(conn, automation_id)?.ok_or_else(|| not_found("automation", automation_id))?;
@@ -2393,7 +2393,7 @@ pub fn unsaved_parts(conn: &Connection, automation_id: i64) -> Result<UnsavedPar
             return Ok(UnsavedParts::default());
         }
         let alone = draft.roles.len() == 1;
-        roles.extend(draft.roles.iter().filter(|r| !alone || !only_named(r)).map(|r| r.id));
+        roles.extend(draft.roles.iter().filter(|r| !alone || !only_named(&unranked(r))).map(|r| r.id));
         for placement in &draft.placements {
             match draft_rounds.get(&placement.id) {
                 Some(role) => {
@@ -2403,6 +2403,7 @@ pub fn unsaved_parts(conn: &Connection, automation_id: i64) -> Result<UnsavedPar
             }
         }
         whole |= draft.run_limit.is_some();
+        whole |= draft.prioritized || draft.roles.iter().any(|r| r.priority.is_some());
         return Ok(parts_in_order(&draft, roles, whole));
     };
     let saved = Picture::saved(&latest)?;
@@ -2437,19 +2438,27 @@ pub fn unsaved_parts(conn: &Connection, automation_id: i64) -> Result<UnsavedPar
                 roles.insert(role.id);
             }
             // Written since — or rewritten to what it held, which moves its `updated_at` all the same
-            // (`Picture::is`).
+            // (`Picture::is`). Its number in the ranking is the whole automation's, not the role's.
             Some(before) => {
-                if serde_json::to_value(role).map_err(Error::from)?
-                    != serde_json::to_value(before).map_err(Error::from)?
+                if serde_json::to_value(unranked(role)).map_err(Error::from)?
+                    != serde_json::to_value(unranked(before)).map_err(Error::from)?
                 {
                     roles.insert(role.id);
                 }
+                whole |= role.priority != before.priority;
             }
         }
     }
     whole |= saved.roles.iter().any(|r| !live.contains(&r.id));
     whole |= draft.run_limit != saved.run_limit;
+    whole |= draft.prioritized != saved.prioritized;
     Ok(parts_in_order(&draft, roles, whole))
+}
+
+/// A role as [`unsaved_parts`] weighs its own row: without its number in the ranking, which is the whole
+/// automation's.
+fn unranked(role: &AutomationRole) -> AutomationRole {
+    AutomationRole { priority: None, ..role.clone() }
 }
 
 /// [`UnsavedParts`] with its roles in the order the draft defines them.
@@ -6692,6 +6701,40 @@ mod tests {
             let gone = parts(tx);
             assert!(gone.whole && !gone.roles.contains(&other.id), "a role taken off is the whole's: {gone:?}");
             agree(tx);
+        });
+    }
+
+    /// **The ranking is the whole automation's to save, not a role's** (`AMB-D-1267`): turning it on or off
+    /// and moving a role in it mark the whole and no role, and moving the roles back to the order saved
+    /// leaves nothing to save.
+    #[test]
+    fn the_ranking_is_unsaved_for_the_whole_and_gone_once_put_back() {
+        with_tx(|tx| {
+            let automation = mk_automation(tx);
+            let parts = |tx: &WriteTx<'_>| unsaved_parts(tx.conn(), automation.id).expect("parts");
+            let agree = |tx: &WriteTx<'_>| {
+                assert_eq!(parts(tx).any(), unsaved(tx.conn(), automation.id).expect("unsaved"), "{:?}", parts(tx));
+            };
+            prioritized_set(tx, automation.id, true).expect("rank them");
+            assert_eq!(parts(tx), UnsavedParts { roles: vec![], whole: true }, "never saved, the ranking is the whole's");
+            agree(tx);
+
+            let alice = role_add(tx, automation.id, NewRole { name: "Alice".into(), ..NewRole::default() }).expect("a role");
+            version_add(tx, automation.id).expect("save");
+            assert_eq!(parts(tx), UnsavedParts::default(), "nothing since the save");
+
+            role_priority_set(tx, alice.id, 1).expect("Alice to the top");
+            assert_eq!(parts(tx), UnsavedParts { roles: vec![], whole: true }, "a new ranking marks no role");
+            agree(tx);
+            role_priority_set(tx, alice.id, 2).expect("back where it was saved");
+            assert_eq!(parts(tx), UnsavedParts::default(), "put back, nothing is left to save");
+            agree(tx);
+
+            prioritized_set(tx, automation.id, false).expect("unranked");
+            assert_eq!(parts(tx), UnsavedParts { roles: vec![], whole: true }, "turned off is the whole's");
+            agree(tx);
+            prioritized_set(tx, automation.id, true).expect("ranked again");
+            assert_eq!(parts(tx), UnsavedParts::default());
         });
     }
 

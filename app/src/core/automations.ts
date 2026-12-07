@@ -179,6 +179,25 @@ export async function setAutomationRunLimit(id: number, limit: number | null): P
 }
 
 /**
+ * **Turn the ranking of an automation's roles on or off** (`AMB-D-1267`). Turned on with no role
+ * numbered yet, core numbers them in the order they are defined in; turned off, the numbers stay. Part of
+ * the draft, like the run limit.
+ */
+export async function setAutomationPrioritized(id: number, on: boolean): Promise<void> {
+  if (!inTauri()) return;
+  return ack("automation_prioritized_set", { id, on });
+}
+
+/**
+ * **Rank an automation's roles in the order `roleIds` names them**, the first the top (`AMB-D-1267`).
+ * Every role is named once: core refuses one left out or named twice, writing nothing.
+ */
+export async function setAutomationPriorityOrder(id: number, roleIds: readonly number[]): Promise<void> {
+  if (!inTauri()) return;
+  return ack("automation_priority_order_set", { id, roleIds });
+}
+
+/**
  * **Add a trigger to an automation**, after the ones it already has and enabled — what files a task
  * on its own and starts a run of this automation with it. When it is next asked is counted from the
  * write, so it is not passed. What core refuses — a wait under a minute, a task with no title, a role

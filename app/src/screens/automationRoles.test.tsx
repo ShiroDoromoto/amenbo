@@ -102,6 +102,7 @@ function detail(over: Partial<AutomationDetailDto> = {}): AutomationDetailDto {
     wires: [],
     maxHeadcount: 10,
     maxRunLimit: 100,
+    prioritized: false,
     failureValues: [],
     heldBy: [],
     unsaved: false,

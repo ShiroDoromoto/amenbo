@@ -63,7 +63,7 @@ pub const ON_WORKER: &[&str] = &[
     "automation_step_mcp_remove", "automation_edge_add", "automation_edge_edit", "automation_edge_remove",
     "automation_cfg_answer", "automation_placement_step_set", "automation_placement_version_set",
     "automation_role_add", "automation_role_start_take_task", "automation_role_start_at",
-    "automation_role_start_at_builtin", "automation_role_start_new", "automation_role_edit", "automation_role_move",
+    "automation_role_start_at_builtin", "automation_role_start_new", "automation_role_edit",
     "automation_role_remove", "automation_run_limit_set",
     "automation_exit_declare",
     "automation_exit_rename", "automation_exit_remove", "automation_cfg_declare", "automation_cfg_edit",

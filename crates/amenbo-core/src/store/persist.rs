@@ -1821,17 +1821,6 @@ impl Store {
         self.write_one(&targets, |tx| crate::ops::automation::role_start_new(tx, id, shelf, name))
     }
 
-    /// Reorder a role among its automation's roles (one operation = one transaction).
-    pub fn automation_role_move(
-        &mut self,
-        id: i64,
-        pos: crate::ops::Position,
-    ) -> Result<crate::model::AutomationRole> {
-        self.write_one(&[WriteTarget::AutomationPart(AutomationPart::Role, id)], |tx| {
-            crate::ops::automation::role_move(tx, id, pos)
-        })
-    }
-
     /// Take a role out of its automation (one operation = one transaction).
     pub fn automation_role_delete(&mut self, id: i64) -> Result<()> {
         self.write_one(&[WriteTarget::AutomationPart(AutomationPart::Role, id)], |tx| {

@@ -357,6 +357,8 @@ fn open_as(
     // taking tasks**: it stays empty until the role is taken up again, and is filled then. **So is a
     // run at the most that go at once while another role has work waiting** (`AMB-D-1145`), once it has
     // finished a task: the seat goes to whatever has waited longest rather than round to the same role.
+    // Where the launch ranks its roles (`AMB-D-1267`), only work waiting for a role above it counts, and
+    // the seat goes to the highest of them; with none above, the run keeps its seat and takes its next.
     if !rehearsing
         && round_starts
         && (super::automation_run::over_headcount(conn, &run)?

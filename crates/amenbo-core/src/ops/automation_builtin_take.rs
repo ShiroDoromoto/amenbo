@@ -2006,6 +2006,82 @@ mod tests {
         }
     }
 
+    /// **Where the launch ranks its roles, a run gives its seat back only for a role above its own**
+    /// (`AMB-D-1267`): at the run limit, with the reviewer's task waiting longer than the builder's next,
+    /// the builder keeps its seat and takes its next where it is ranked above the reviewer, and gives it
+    /// back for the reviewer where it is ranked below.
+    #[test]
+    fn a_ranked_run_gives_its_seat_back_only_for_a_role_above_its_own() {
+        use crate::ops::automation_run::{launch_priority_set, top_up};
+        for builder_first in [true, false] {
+            with_tx(|tx| {
+                let project = mk_project(tx, "amenbo");
+                let (_, launch, [builder, reviewer], run) = a_builder_launched(tx, project, Some(1));
+                let order = match builder_first {
+                    true => [builder, reviewer],
+                    false => [reviewer, builder],
+                };
+                launch_priority_set(tx, launch, Some(true), Some(&order)).expect("rank them on the launch");
+                let reviewed = to_review(tx, project, reviewer);
+
+                let came_round = builder_comes_round(tx, &run);
+                if builder_first {
+                    assert!(matches!(came_round, Opened::Carried { .. }), "only a role below has work waiting");
+                    return;
+                }
+                let Opened::LetGo { .. } = came_round else { panic!("the reviewer is above, so the seat goes") };
+                let next = top_up(tx, launch, &launcher()).expect("top up").expect("a run for the reviewer");
+                assert_eq!(next.role_id, Some(reviewer));
+                open_entry(tx, &next);
+                assert_eq!(status(tx, reviewed), TaskStatus::InProgress);
+            });
+        }
+    }
+
+    /// **Where the launch ranks its roles and holds a run limit, the free seat goes to the role highest
+    /// in its ranking** (`AMB-D-1267`), not to the one whose task has waited longest, and the launch is
+    /// weighed against others by since when that role's task has waited. The launch's order counts, not
+    /// the definition's. With the ranking off, or with no limit, the task that has waited longest goes
+    /// first as before (`AMB-D-1145`).
+    #[test]
+    fn a_ranked_launch_seats_the_role_highest_in_its_ranking() {
+        use crate::ops::automation_run::{
+            launch_headcount_set, launch_limit_set, launch_priority_set, top_up, top_ups_due, TopUpDue,
+        };
+        for (on, limit, builder_seated) in [(true, Some(2), true), (false, Some(2), false), (true, None, false)] {
+            with_tx(|tx| {
+                let project = mk_project(tx, "amenbo");
+                let (automation, [(builder, _), (reviewer, _)]) = by_role(tx, project);
+                automation::prioritized_set(tx, automation.id, true).expect("rank them");
+                automation::priority_order_set(tx, automation.id, &[reviewer, builder]).expect("the reviewer first");
+                automation::version_add(tx, automation.id).expect("save it");
+                for (title, at) in [("build one", "2026-01-01T00:00:00Z"), ("build two", "2026-01-03T00:00:00Z")] {
+                    let built = for_ai(tx, title, project, None);
+                    give_to(tx, built, builder);
+                    made_at(tx, built, at);
+                }
+                let run = launched(tx, &automation);
+                assert_eq!(run.role_id, Some(builder), "only the builder has a task yet");
+                open_entry(tx, &run);
+                let launch = run.launch_id.expect("a launch");
+                launch_headcount_set(tx, launch, builder, 2).expect("a second seat");
+                launch_limit_set(tx, launch, limit).expect("the run limit");
+                launch_priority_set(tx, launch, Some(on), Some(&[builder, reviewer])).expect("the builder first");
+                to_review(tx, project, reviewer);
+
+                let (role, since) = match builder_seated {
+                    true => (builder, "2026-01-03T00:00:00Z"),
+                    false => (reviewer, "2026-01-02T00:00:00Z"),
+                };
+                let since = crate::time::Timestamp::parse_rfc3339(since).expect("a time");
+                let due = top_ups_due(tx.conn(), &[launch]).expect("ask");
+                assert_eq!(due, vec![TopUpDue { launch_id: launch, since }]);
+                let next = top_up(tx, launch, &launcher()).expect("top up").expect("a run");
+                assert_eq!(next.role_id, Some(role), "on {on}, limit {limit:?}");
+            });
+        }
+    }
+
     /// **A run that has taken no task yet keeps its seat** at the run limit, another role's task waiting
     /// or not: it gives the seat back only once it has finished one.
     #[test]

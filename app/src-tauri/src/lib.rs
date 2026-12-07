@@ -550,7 +550,6 @@ pub fn run() {
       automation::automation_role_start_new,
       automation::automation_role_edit,
       automation::automation_run_limit_set,
-      automation::automation_role_move,
       automation::automation_role_remove,
       automation::automation_exit_declare,
       automation::automation_exit_rename,

@@ -51,7 +51,6 @@ use amenbo_core::model::{
 use amenbo_core::ops::automation::{
     ActionShelf, EdgeTarget, NewAutomation, NewRole, NewScript, NewStep, RoleChange,
 };
-use amenbo_core::ops::Position;
 use amenbo_core::ops::automation_builtin;
 use amenbo_core::ops::automation_builtin_split::SPLIT_BY_VALUE;
 use amenbo_core::ops::automation_rehearse::Cut;
@@ -1615,30 +1614,6 @@ pub fn automation_role_start_new(id: i64, name: String, shelf: String) -> Result
     let shelf = action_shelf(&shelf)?;
     let started = with_store_mut(|store| Ok(store.automation_role_start_new(id, shelf, &name)?))?;
     Ok(WriteAck::new(&["automations", "automationActions"]).action(started.placement.action_id))
-}
-
-/// **Reorder a role among its automation's roles** ([`amenbo_core::ops::automation::role_move`]).
-/// `position` is one of `top` / `bottom` / `before` / `after`, the last two placed against
-/// `anchor_id` — another role of the same automation. No index is taken: the order is the roles'
-/// order keys (`AMB-D-42`).
-#[tauri::command]
-pub fn automation_role_move(
-    id: i64,
-    position: String,
-    anchor_id: Option<i64>,
-) -> Result<WriteAck, CmdError> {
-    let pos = match position.as_str() {
-        "top" => Position::Top,
-        "bottom" => Position::Bottom,
-        "before" => Position::Before(anchor_id.ok_or("position 'before' needs an anchor_id to place against")?),
-        "after" => Position::After(anchor_id.ok_or("position 'after' needs an anchor_id to place against")?),
-        other => return Err(format!("position '{other}' is not one of top / bottom / before / after").into()),
-    };
-    with_store_mut(|store| {
-        store.automation_role_move(id, pos)?;
-        Ok(())
-    })?;
-    Ok(WriteAck::new(&["automations"]))
 }
 
 /// **Take a role out of its automation** ([`amenbo_core::ops::automation::role_delete`]). The
@@ -5272,18 +5247,13 @@ mod tests {
         assert_eq!((listed[1].agent.as_deref(), listed[1].model.as_deref()), (Some("claude"), Some("opus")));
         assert_eq!((listed[1].headcount, listed[2].headcount), (1, 2), "one in a role unless given");
 
-        automation_role_move(bob, "before".into(), Some(alice)).unwrap();
-        assert_eq!(names(&roles()), ["Devの係", "Bob", "Alice"]);
-        assert!(automation_role_move(bob, "before".into(), None).is_err(), "before needs an anchor");
-        assert!(automation_role_move(bob, "middle".into(), None).is_err());
-
         automation_role_edit(bob, Some("Carol".into()), Some(3), None, None, Some(true), None, None, None, None, None, None).unwrap();
         automation_role_edit(alice, None, None, None, None, None, None, None, None, Some(true), None, None).unwrap();
         let listed = roles();
-        assert_eq!(names(&listed), ["Devの係", "Carol", "Alice"]);
-        assert_eq!(listed[1].icon, None, "the clear takes the icon away");
-        assert_eq!(listed[1].headcount, 3);
-        assert_eq!((listed[2].agent.as_deref(), listed[2].model.as_deref()), (None, None), "the model goes with the agent");
+        assert_eq!(names(&listed), ["Devの係", "Alice", "Carol"]);
+        assert_eq!(listed[2].icon, None, "the clear takes the icon away");
+        assert_eq!(listed[2].headcount, 3);
+        assert_eq!((listed[1].agent.as_deref(), listed[1].model.as_deref()), (None, None), "the model goes with the agent");
         assert!(
             automation_role_edit(alice, None, None, None, None, None, None, None, None, None, Some("opus".into()), None).is_err(),
             "a model with no agent is refused on an edit too"

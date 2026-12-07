@@ -3671,18 +3671,6 @@ pub fn role_start_new(tx: &WriteTx<'_>, role_id: i64, shelf: ActionShelf, name: 
     role_start_at(tx, role_id, action.id)
 }
 
-/// Reorder a role among the roles of its automation — the order they are defined in.
-pub fn role_move(tx: &WriteTx<'_>, id: i64, pos: Position) -> Result<AutomationRole> {
-    let before = live_role(tx, id)?;
-    rewritable(tx, Def::Automation(before.automation_id))?;
-    let sibs = read::automation_role_siblings(tx.conn(), before.automation_id, Some(id))?;
-    let mut after = before.clone();
-    after.order_key = place(&sibs, &pos)?;
-    after.updated_at = Timestamp::now();
-    emit_update(tx, record::automation_role(&before), record::automation_role(&after))?;
-    Ok(after)
-}
-
 /// Take a role out of its automation, with its pending starts and their files. The placement its round
 /// started at stays on the picture, and the tasks worked under it are left with no role, and so are the
 /// runs that are seats of it (`automation_run.role_id` is `SET NULL`) — one still under way then takes what its copies start, as a
@@ -7192,8 +7180,6 @@ mod tests {
             let cleared = role_update(tx, first.id, change).expect("take the agent away");
             assert_eq!((cleared.agent, cleared.model), (None, None), "the model goes with the agent");
 
-            role_move(tx, second.id, Position::Top).expect("move it up");
-            assert_eq!(names(tx), ["レビュー", "1件やりきるの係", "見る"]);
             role_delete(tx, second.id).expect("take it out");
             assert_eq!(names(tx), ["1件やりきるの係", "見る"]);
             assert!(matches!(role_delete(tx, second.id), Err(Error::NotFound(_))));

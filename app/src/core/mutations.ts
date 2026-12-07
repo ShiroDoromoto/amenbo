@@ -163,7 +163,7 @@ export const ACK_WATCHERS: Readonly<Record<string, AckWatcher>> = {
   // What a launch asks for: read off the entry's settings, and off the axes and values the project
   // has — an edit to those acks with "tasks", as `dimAssign`'s note says.
   automationLaunchAsks: (_k, scopes) => scopes.has("automations") || scopes.has("tasks"),
-  // The roles the task editor offers: a role added, removed or reordered on the build screen acks
+  // The roles the task editor offers: a role added, edited or removed on the build screen acks
   // with "automations".
   projectRoles: (_k, scopes) => scopes.has("automations"),
   // The run's rows, what keeps a waiting run waiting, and one launch as its pane draws it. A press on

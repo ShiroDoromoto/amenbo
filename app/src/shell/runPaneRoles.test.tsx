@@ -687,7 +687,7 @@ describe("the desks of a launch", () => {
     expect(bob.querySelectorAll(".runroles__seats > li")).toHaveLength(2);
   });
 
-  it("counts the tasks waiting for a role, the first three of them and how many more, and says which was passed on", async () => {
+  it("counts the tasks waiting for a role, the first of them and how many more, and says which was passed on", async () => {
     launched = busy();
     await pane(FRONT, { launch: 5 });
     const carol = desks()[1]!;
@@ -700,11 +700,17 @@ describe("the desks of a launch", () => {
     const lines = [...carol.querySelectorAll<HTMLElement>(".runroles__waiting")];
     expect(lines.map((one) => one.textContent)).toEqual([
       `AMB-T-8 Review the filter\u3000${tf("auto.run.roles.from", { role: "Bob" })}`,
-      "AMB-T-10 Check the docs",
-      "AMB-T-11 Read the plan",
-      tf("auto.run.roles.more", { n: 2 }),
+      tf("auto.run.roles.more", { n: 4 }),
     ]);
-    expect(lines.map((one) => one.dataset.from ?? null)).toEqual(["true", null, null, null]);
+    expect(lines.map((one) => one.dataset.from ?? null)).toEqual(["true", null]);
+  });
+
+  it("names the one task waiting for a role and says no more", async () => {
+    launched = launchOf([{ ...launchRole(13, "Carol", [], 1), waiting: 1, firstWaiting: [waiting(8, "Review the filter")] }]);
+    await pane(FRONT, { launch: 5 });
+    expect([...desks()[0]!.querySelectorAll(".runroles__waiting")].map((one) => one.textContent)).toEqual([
+      "AMB-T-8 Review the filter",
+    ]);
   });
 
   it("says a held role stops after the task, on its head and its seats at work", async () => {
@@ -1101,7 +1107,7 @@ describe("desksOf", () => {
     expect(got.idle).toEqual([{ role: 2, name: "B", icon: null, headcount: 3, awaits: null }]);
   });
 
-  it("names a pending start waiting by the trigger that wrote it and the title it hands on", () => {
+  it("names the first pending start waiting by the trigger that wrote it and the title it hands on", () => {
     const got = desksOf(launchOf([
       {
         ...launchRole(1, "A", [], 1),
@@ -1111,7 +1117,6 @@ describe("desksOf", () => {
     ], []), FRONT);
     expect(got.desks[0]!.first).toEqual([
       { key: "start-5", ref: "Nightly check", title: "Issue 12", from: null },
-      { key: "start-6", ref: "Nightly check", title: "", from: null },
     ]);
   });
 

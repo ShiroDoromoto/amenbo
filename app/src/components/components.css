@@ -3043,8 +3043,8 @@ button.runseat:focus-visible { outline: 2px solid var(--c-accent); outline-offse
 .runseat__chip[data-state="pausing"] { border-color: var(--c-heed); color: var(--c-heed); }
 .runseat__chip[data-quiet="1"] { border-color: var(--c-heed); color: var(--c-heed); background: var(--c-heed-weak); }
 .runseat__chip[data-quiet="2"] { border-color: var(--c-stop); color: var(--c-on-stop); background: var(--c-stop); }
-/* The tasks waiting for the role, under its seats: how many, and the first three on a line each; its
-   tasks stopped, how many and each on a line; and how many of its tasks wait for a person. */
+/* The tasks waiting for the role, under its seats: how many, the first on a line and the rest as one
+   more line; its tasks stopped, how many and each on a line; and how many of its tasks wait for a person. */
 .runroles__stack { display: flex; flex-direction: column; gap: 2px; padding-top: 6px; border-top: 1px dashed var(--c-rule); }
 .runroles__stackhead { display: flex; align-items: center; gap: 6px; font-size: var(--fs-xs); color: var(--c-text-muted); }
 .runroles__stackhead b { color: var(--c-text); font-variant-numeric: tabular-nums; }

@@ -74,9 +74,9 @@
 // another role says "→ role" under its step. Where the role is held — by itself, or the whole launch
 // paused — each seat at work says it stops after this task. **A free seat has no row**: the squares in
 // the head say how many there are. **The tasks waiting** for the role are counted under the seats, with
-// the first three of them by reference and title; one passed on from another role says which. A role
-// started by a trigger counts its pending starts instead, each by the trigger that wrote it and the title
-// it hands on. **The
+// the first of them — the one the role takes next — by reference and title, and the rest as "and N more";
+// one passed on from another role says which. A role started by a trigger counts its pending starts
+// instead, the first by the trigger that wrote it and the title it hands on. **The
 // tasks stopped** until the task their round's failure was filed as closes are counted under those, each
 // by reference and title, and the desk's border is in the stop colour.
 //
@@ -245,7 +245,7 @@ export type Desk = {
    *  launch's head and on the seats, not on every desk. */
   readonly heldAlone: boolean;
   readonly seats: readonly Seat[];
-  /** How many tasks are waiting for it, and the first three of them. */
+  /** How many tasks are waiting for it, and the first of them — the one it takes next. */
   readonly waiting: number;
   readonly first: readonly Waiting[];
   /** Its tasks stopped until the task their round's failure was filed as closes. */
@@ -332,7 +332,7 @@ export function desksOf(launch: AutomationLaunchStateDto, front: Say | null): { 
         }))],
       })),
       waiting: role.waiting,
-      first: role.firstWaiting.map((work) => ({
+      first: role.firstWaiting.slice(0, 1).map((work) => ({
         key: work.task === undefined ? `start-${work.pendingStart}` : `task-${work.task}`,
         ref: work.taskRef ?? work.trigger ?? "",
         title: work.title,

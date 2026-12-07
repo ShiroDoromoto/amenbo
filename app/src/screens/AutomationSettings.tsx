@@ -19,6 +19,11 @@
 // limit, or setting one, is a single press and writes at once. The build screen keeps what is held, so
 // the headcount on the "Roles" tab and the limit here are held the same way.
 //
+// **Whether the roles are ranked, and their ranking** (`AMB-D-1267`): a box to tick, and while it is
+// ticked the roles in their ranking under it (`./PriorityList`), moved by a drag or by "▴" and "▾". It
+// is set whether there is a run limit or not, and acts only where the limit holds the runs back. Like
+// the run limit it is part of the draft: each change is written at once, and "Save" saves it.
+//
 // **Who failures are filed to, and the classification its task is filed with** (`AMB-D-1129`), are
 // shown as they stand: who, and a chip for each value chosen, "axis: value". "Change" opens the
 // pulldown and the rows of values. A setting kept apart from the saved versions (`AMB-D-1119`), it is
@@ -41,12 +46,19 @@
 // **A trigger aimed at no role** leaves its task to a session, and the "Roles" tab lists none of it.
 // So the tab lists those under the table of roles (`AutomationLooseTriggers`), each opening its card.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { editAutomation, editAutomationRole, setAutomationRunLimit } from "../core/automations";
+import {
+  editAutomation,
+  editAutomationRole,
+  setAutomationPrioritized,
+  setAutomationPriorityOrder,
+  setAutomationRunLimit,
+} from "../core/automations";
 import { errText, t, tf } from "../core/i18n";
 import { ErrorNote } from "../components/ErrorNote";
 import { Stepper } from "../components/Stepper";
 import { ClassRows, classAxes } from "./automationParts";
 import { triggerLabel } from "./AutomationTrigger";
+import { PriorityList, rankedRoles } from "./PriorityList";
 import type { FromField } from "./AutomationSaved";
 import type {
   AutomationDetailDto,
@@ -213,6 +225,26 @@ function RunLimitCard({ automation, limit, total, write, step, refuse }: {
   );
 }
 
+/**
+ * **Whether the roles are ranked, and their ranking**, as a card: the box to tick, and under it while it
+ * is ticked the roles in their ranking.
+ */
+function PriorityCard({ automation, setOn, setOrder }: {
+  automation: AutomationDetailDto;
+  setOn: (on: boolean) => void;
+  setOrder: (roleIds: number[]) => void;
+}) {
+  return (
+    <div className="autocard autoside__priority">
+      <label className="autoside__prioritized">
+        <input type="checkbox" checked={automation.prioritized} onChange={(e) => setOn(e.target.checked)} />
+        <span>{t("auto.side.prioritized")}</span>
+      </label>
+      {automation.prioritized && <PriorityList roles={rankedRoles(automation.roles)} onOrder={setOrder} />}
+    </div>
+  );
+}
+
 /** How long a number stands unchanged before it is written (`AMB-D-1189`). */
 export const HOLD_MS = 800;
 
@@ -374,8 +406,8 @@ export function useHeldNumbers(
 }
 
 /**
- * The cards down the "Whole" tab's right: the run limit, then who failures are filed to. A card is put
- * between the two by adding it here.
+ * The cards down the "Whole" tab's right: the run limit, the ranking of the roles, then who failures are
+ * filed to.
  */
 export function AutomationSettings({
   automation,
@@ -396,6 +428,10 @@ export function AutomationSettings({
     held.drop("limit");
     setAutomationRunLimit(automation.id, limit).catch((e: unknown) => setRefused(errText(e)));
   };
+  const writeRanking = (send: () => Promise<void>) => {
+    setRefused(null);
+    send().catch((e: unknown) => setRefused(errText(e)));
+  };
   const headcounts = automation.roles.reduce((sum, role) => sum + held.headcount(role.id, role.headcount), 0);
   const shownRefusal = refused ?? held.failed;
 
@@ -412,6 +448,11 @@ export function AutomationSettings({
           held.hold("limit", next);
         }}
         refuse={(no) => held.refuse("limit", no)}
+      />
+      <PriorityCard
+        automation={automation}
+        setOn={(on) => writeRanking(() => setAutomationPrioritized(automation.id, on))}
+        setOrder={(roleIds) => writeRanking(() => setAutomationPriorityOrder(automation.id, roleIds))}
       />
       <FailuresCard automation={automation} write={write} />
     </div>

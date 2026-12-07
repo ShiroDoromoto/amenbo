@@ -2,7 +2,8 @@
 // What the automation holds across its roles, down the build screen's "Whole" tab. The writes are
 // stubbed; every press and pulldown runs for real.
 //
-// What these guard: **the column holds two cards — the run limit, then who failures are filed to**;
+// What these guard: **the column holds three cards — the run limit, the ranking of the roles, then who
+// failures are filed to**;
 // **the run limit is "no limit" until one is set, at the headcounts added up, stepped between 1 and the
 // cap and taken back to no limit**; **a number stepped moves the box on the press and is written once,
 // 0.8 seconds after the last change — each change counting again; what is held is written at once when
@@ -12,7 +13,9 @@
 // picked; with one chosen it says who, and "Change" opens the pulldown**; **the classification shows a
 // chip for each value chosen, and "Change" opens a row per task axis, which writes the whole
 // classification one value an axis; each required axis core finds empty is said, open or not**; **a
-// trigger aimed at no role is listed by when and what it files, and a press asks for its card**; and
+// trigger aimed at no role is listed by when and what it files, and a press asks for its card**;
+// **the ranking is a box to tick, and while it is ticked the roles in their ranking, with or without a
+// run limit; "▴" and "▾" and a drag each write the whole order, and nothing past either end**; and
 // **a refusal is drawn in core's words**.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -41,6 +44,14 @@ vi.mock("../core/automations", () => ({
   },
   setAutomationRunLimit: (_id: number, limit: number | null) => {
     hoisted.edits.push({ runLimit: limit });
+    return hoisted.refuse === null ? Promise.resolve() : Promise.reject(new Error(hoisted.refuse));
+  },
+  setAutomationPrioritized: (_id: number, on: boolean) => {
+    hoisted.edits.push({ prioritized: on });
+    return hoisted.refuse === null ? Promise.resolve() : Promise.reject(new Error(hoisted.refuse));
+  },
+  setAutomationPriorityOrder: (_id: number, roleIds: readonly number[]) => {
+    hoisted.edits.push({ order: [...roleIds] });
     return hoisted.refuse === null ? Promise.resolve() : Promise.reject(new Error(hoisted.refuse));
   },
   addAutomationTrigger: () => Promise.resolve(),
@@ -77,6 +88,7 @@ const automation: AutomationDetailDto = {
   wires: [],
   maxHeadcount: 10,
   maxRunLimit: 100,
+  prioritized: false,
   failureValues: [],
   heldBy: [],
   unsaved: false,
@@ -138,12 +150,13 @@ const pick = (value: string) =>
   });
 
 describe("the column", () => {
-  it("holds the run limit, then who failures are filed to, each a card of its own", async () => {
+  it("holds the run limit, the ranking, then who failures are filed to, each a card of its own", async () => {
     await render();
     const cards = Array.from(container.querySelectorAll(".autoside > .autocard"));
-    expect(cards).toHaveLength(2);
+    expect(cards).toHaveLength(3);
     expect(cards[0]!.textContent).toContain(t("auto.side.runLimit"));
-    expect(cards[1]!.textContent).toContain(t("auto.side.failuresTo"));
+    expect(cards[1]!.textContent).toContain(t("auto.side.prioritized"));
+    expect(cards[2]!.textContent).toContain(t("auto.side.failuresTo"));
     // Nothing of one role: no headcount, no trigger.
     expect(container.textContent).not.toContain(t("auto.side.headcount"));
     expect(container.textContent).not.toContain(t("auto.side.triggerAdd"));
@@ -282,6 +295,117 @@ describe("a number held", () => {
     await more();
     await wait(HOLD_MS);
     expect(container.textContent).toContain("the run limit is from 1 to 100, not 101");
+  });
+});
+
+const ranked: AutomationDetailDto = {
+  ...automation,
+  prioritized: true,
+  roles: [
+    { id: 1, name: "Alice", headcount: 1, startsBy: "task", priority: 2, passes: [] },
+    { id: 2, name: "Bob", headcount: 1, startsBy: "task", priority: 3, passes: [] },
+    { id: 3, name: "Carol", headcount: 1, startsBy: "task", priority: 1, passes: [] },
+  ],
+};
+const priority = () => container.querySelector<HTMLElement>(".autoside__priority")!;
+const ranking = () => priority().querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+const rows = () => Array.from(priority().querySelectorAll<HTMLElement>(".priolist__row"));
+const rowNames = () => rows().map((row) => row.querySelector(".priolist__name")!.textContent);
+const step = (name: string, label: string) =>
+  rows()
+    .find((row) => row.querySelector(".priolist__name")!.textContent === name)!
+    .querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+const pointer = (target: Element, type: string, y: number) =>
+  act(async () => {
+    target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: 10, clientY: y }));
+  });
+
+describe("the ranking", () => {
+  it("is a box to tick, with no list while it is not ticked", async () => {
+    await render();
+    expect(ranking().checked).toBe(false);
+    expect(rows()).toHaveLength(0);
+    await act(async () => { ranking().click(); });
+    expect(hoisted.edits).toEqual([{ prioritized: true }]);
+  });
+
+  it("lists the roles in their ranking while ticked, with a run limit or without, and is unticked", async () => {
+    for (const shown of [ranked, { ...ranked, runLimit: 2 }]) {
+      await render(shown);
+      expect(ranking().checked).toBe(true);
+      expect(rowNames()).toEqual(["Carol", "Alice", "Bob"]);
+      expect(rows().map((row) => row.querySelector(".priolist__rank")!.textContent)).toEqual(["1", "2", "3"]);
+    }
+    await act(async () => { ranking().click(); });
+    expect(hoisted.edits).toEqual([{ prioritized: false }]);
+  });
+
+  it("moves a role one place with ▴ and ▾, writing the whole order, and not past either end", async () => {
+    await render(ranked);
+    await press(step("Alice", t("auto.side.priorityUp")));
+    await press(step("Alice", t("auto.side.priorityDown")));
+    expect(hoisted.edits).toEqual([{ order: [1, 3, 2] }, { order: [3, 2, 1] }]);
+    expect(step("Carol", t("auto.side.priorityUp")).disabled).toBe(true);
+    expect(step("Bob", t("auto.side.priorityDown")).disabled).toBe(true);
+  });
+
+  it("moves a role dragged onto another to its place, the ones between moving one, written on release", async () => {
+    vi.stubGlobal("requestAnimationFrame", () => 1);
+    vi.stubGlobal("cancelAnimationFrame", () => undefined);
+    const was = document.elementFromPoint;
+    try {
+      await render(ranked);
+      const [carol, , bob] = rows();
+      bob!.getBoundingClientRect = () => ({ top: 40, height: 20, bottom: 60, left: 0, right: 100, width: 100, x: 0, y: 40, toJSON: () => ({}) });
+      document.elementFromPoint = () => bob!;
+      await pointer(carol!, "pointerdown", 5);
+      expect(hoisted.edits).toEqual([]);
+      await pointer(carol!, "pointermove", 55);
+      await pointer(carol!, "pointerup", 55);
+      expect(hoisted.edits).toEqual([{ order: [1, 2, 3] }]);
+
+      // A press that never travels is no drag, and asks nothing.
+      await pointer(rows()[0]!, "pointerdown", 5);
+      await pointer(rows()[0]!, "pointerup", 6);
+      expect(hoisted.edits).toHaveLength(1);
+    } finally {
+      document.elementFromPoint = was;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("writes a drag released off the rows, and ends it there", async () => {
+    vi.stubGlobal("requestAnimationFrame", () => 1);
+    vi.stubGlobal("cancelAnimationFrame", () => undefined);
+    const was = document.elementFromPoint;
+    try {
+      await render(ranked);
+      const [carol, , bob] = rows();
+      bob!.getBoundingClientRect = () => ({ top: 40, height: 20, bottom: 60, left: 0, right: 100, width: 100, x: 0, y: 40, toJSON: () => ({}) });
+      document.elementFromPoint = () => bob!;
+      await pointer(carol!, "pointerdown", 5);
+      await pointer(carol!, "pointermove", 55);
+      // Released on the page rather than on a row.
+      await pointer(document.body, "pointerup", 55);
+      expect(hoisted.edits).toEqual([{ order: [1, 2, 3] }]);
+      expect(priority().querySelector(".priolist__row--held")).toBeNull();
+
+      // The drag is over: a move after the release moves nothing.
+      await pointer(document.body, "pointermove", 55);
+      await pointer(document.body, "pointerup", 55);
+      expect(hoisted.edits).toHaveLength(1);
+      expect(rowNames()).toEqual(["Carol", "Alice", "Bob"]);
+    } finally {
+      document.elementFromPoint = was;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("is drawn in core's words where its write is refused", async () => {
+    hoisted.refuse = "role '9' is left out";
+    await render(ranked);
+    await press(step("Alice", t("auto.side.priorityUp")));
+    expect(container.textContent).toContain("role '9' is left out");
   });
 });
 

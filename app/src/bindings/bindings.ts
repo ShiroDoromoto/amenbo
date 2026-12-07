@@ -627,7 +627,12 @@ savedRunLimit?: number,
  * **The most the run limit may be set to** ([`amenbo_core::model::MAX_RUN_LIMIT`]), so the build
  * screen stops its "+" where core would refuse.
  */
-maxRunLimit: number, placements: Array<AutomationPlacementDto>, edges: Array<AutomationEdgeDto>, wires: Array<AutomationWireDto>, 
+maxRunLimit: number, 
+/**
+ * **Whether its roles are ranked** (`AMB-D-1267`), as written here: where the run limit holds the
+ * runs back, the role ranked higher takes the next. Each role's place is its `priority`.
+ */
+prioritized: boolean, placements: Array<AutomationPlacementDto>, edges: Array<AutomationEdgeDto>, wires: Array<AutomationWireDto>, 
 /**
  * **The runs going on this definition** — its own that are running or paused. The definition is
  * written all the same, and each run goes on from its snapshot (`AMB-D-1015`), so the build screen
@@ -648,8 +653,9 @@ unsaved: boolean,
  */
 unsavedRoles: Array<number>, 
 /**
- * **Whether some of what is left unsaved is on no role** — the run limit, a role taken off, the
- * order of the roles, a placement no round reaches. The build screen marks its Whole tab by it.
+ * **Whether some of what is left unsaved is on no role** — the run limit, whether the roles are
+ * ranked and their ranking, a role taken off, a placement no round reaches. The build screen marks
+ * its Whole tab by it.
  */
 unsavedWhole: boolean, 
 /**
@@ -1245,6 +1251,11 @@ agent?: string,
  * The model beside `agent`. Absent leaves the agent's own default.
  */
 model?: string, 
+/**
+ * **Its place in the ranking of the automation's roles**, 1 the top (`AMB-D-1267`), no two roles
+ * sharing one. Absent while the roles have never been ranked.
+ */
+priority?: number, 
 /**
  * **The tasks its round files for another role**, in the order the spots are
  * ([`amenbo_core::ops::automation_run::passes_by_role`]) — what the build screen draws beside the

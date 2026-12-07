@@ -2000,6 +2000,13 @@ pub struct Automation {
     /// ([`AutomationLaunch::run_limit`]).
     #[serde(default)]
     pub run_limit: Option<u32>,
+    /// **Whether its roles are ranked** (`AMB-D-1267`): `true` lets the role higher in
+    /// [`AutomationRole::priority`] take the next seat where the run limit holds the roles back. Off
+    /// until a person turns it on, and on no automation written before it existed (v170), which leaves
+    /// the longest waiting first (`AMB-D-1145`). Set apart from `run_limit`, and with no limit too.
+    /// Unlike `archived`, part of a saved version, as `run_limit` is.
+    #[serde(default)]
+    pub prioritized: bool,
     pub order_key: String,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
@@ -2503,6 +2510,19 @@ pub struct AutomationRole {
     /// The model beside `agent`, or `None` for the agent's own default.
     #[serde(default)]
     pub model: Option<String>,
+    /// **Its place in the ranking of the automation's roles** ([`Automation::prioritized`],
+    /// `AMB-D-1267`): 1 is the top. Either every role of an automation has one, 1 to how many there are
+    /// with none shared, or none has: none is ranked until a person first turns the ranking on, which
+    /// numbers them in the order they are defined in. Turned off, the numbers stay, so turning it on
+    /// again finds the order it left. A role added to a ranked automation goes to the bottom, and one
+    /// deleted closes the gap. Apart from `order_key` (`AMB-D-1266`). It is part of the role, so a saved
+    /// version keeps it.
+    ///
+    /// **Left out of the JSON when `None`**, for the reason [`AutomationPort::place_at`] is: a saved
+    /// version is compared with the live roles as JSON, and one saved before roles were ranked has no
+    /// such key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<u32>,
     /// The order the roles are defined in.
     pub order_key: String,
     pub created_at: Timestamp,
@@ -2522,6 +2542,7 @@ impl Default for AutomationRole {
             entry_placement_id: None,
             agent: None,
             model: None,
+            priority: None,
             order_key: String::new(),
             created_at: Timestamp::default(),
             updated_at: Timestamp::default(),
@@ -2883,6 +2904,10 @@ pub struct AutomationVersion {
     /// before automations had one.
     #[serde(default)]
     pub run_limit: Option<u32>,
+    /// [`Automation::prioritized`] as it stood when this version was saved. `false` on a version saved
+    /// before automations had it. The ranking itself is on the roles ([`AutomationRole::priority`]).
+    #[serde(default)]
+    pub prioritized: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

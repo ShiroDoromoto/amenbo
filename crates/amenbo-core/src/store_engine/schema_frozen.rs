@@ -194,7 +194,8 @@
 //! | v166 | `c60cc45fd` | |
 //! | v167 | `433e7b218` | byte-identical to v166 (v167 rewrites rows only) |
 //! | v168 | `725a11dde` | |
-//! | v169 | this commit | held equal to the live registry by the test below |
+//! | v169 | `e05a86f02` | |
+//! | v170 | this commit | held equal to the live registry by the test below |
 //!
 //! [`super::migrate::BASELINE_VERSION`] itself is **not** here: this repository's history begins with the
 //! chain already at [`OLDEST_FROZEN_VERSION`], so no build in it ever emitted a v2 store and there is no
@@ -385,6 +386,7 @@ pub fn frozen(version: i64) -> Option<&'static str> {
         167 => include_str!("schema_frozen/v167.sql"),
         168 => include_str!("schema_frozen/v168.sql"),
         169 => include_str!("schema_frozen/v169.sql"),
+        170 => include_str!("schema_frozen/v170.sql"),
         _ => return None,
     })
 }

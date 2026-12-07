@@ -59,6 +59,11 @@ pub struct AutomationFile {
     /// it as any other run limit written.
     #[serde(default)]
     pub run_limit: Option<u32>,
+    /// Whether the roles are ranked ([`crate::model::Automation::prioritized`]); the ranking is on
+    /// each role ([`RoleFile::priority`]). A file written before rankings were carried reads as
+    /// unranked.
+    #[serde(default)]
+    pub prioritized: bool,
 }
 
 /// **One role defined in the automation.** Taken in as a new role, never matched to one already there
@@ -85,6 +90,11 @@ pub struct RoleFile {
     pub entry: Option<usize>,
     pub agent: Option<String>,
     pub model: Option<String>,
+    /// Its place in the ranking of the roles ([`crate::model::AutomationRole::priority`]), 1 the top,
+    /// or `None` where the roles are not numbered. A file written before rankings were carried reads as
+    /// none numbered; the import refuses a file that numbers only some of its roles, or two the same.
+    #[serde(default)]
+    pub priority: Option<u32>,
 }
 
 /// **One placement**: what it stands on, the answers written for its settings and who carries out each
@@ -431,9 +441,11 @@ pub fn export(conn: &Connection, automation_id: i64) -> Result<AutomationFile> {
                 entry: r.entry_placement_id.and_then(at),
                 agent: r.agent.clone(),
                 model: r.model.clone(),
+                priority: r.priority,
             })
             .collect(),
         run_limit: picture.run_limit(),
+        prioritized: picture.prioritized(),
     })
 }
 

@@ -1157,6 +1157,10 @@ datasets! {
         // limit. Unlike `archived`, part of a saved version, as the roles' headcounts are. Its range is
         // checked where it is written (`ops::automation`), not here, as the headcount's is.
         run_limit: col(INT_OPT),
+        // Whether the roles are ranked (`automation_role.priority`, `AMB-D-1267`): the role ranked higher
+        // takes the next seat where the run limit holds them back. 0 is the longest waiting first. Set
+        // apart from `run_limit`. Part of a saved version, as `run_limit` is.
+        prioritized: bool_col,
         order_key: col(ORDER_KEY),
     }
 
@@ -1281,6 +1285,12 @@ datasets! {
         headcount: col(HEADCOUNT),
         take_order: col(TAKE_ORDER),
         starts_by: col(ROLE_START),
+        // Its place in the ranking of the automation's roles (`automation.prioritized`), 1 the top.
+        // Either every role of one automation has one, 1 to how many there are with none shared, or none
+        // has (NULL), until the ranking is first turned on. That rule is held where it is written
+        // (`ops::automation`), not here. Apart from `order_key` (`AMB-D-1266`). A saved version keeps it
+        // with the role.
+        priority: col(INT_OPT),
     }
 
     // **One trigger of an automation**: what files a task on its own and starts a run with it, in three
@@ -1604,6 +1614,9 @@ datasets! {
         // `automation.run_limit` as it stood when the version was saved. NULL is no limit, and is what a
         // version saved before v144 holds.
         run_limit: col(INT_OPT),
+        // `automation.prioritized` as it stood when the version was saved. 0 on a version saved before
+        // v170.
+        prioritized: bool_col,
     } => "UNIQUE (automation_id, version)"
 
     // ───────────────────────── automation: what ran ─────────────────────────

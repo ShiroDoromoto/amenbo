@@ -966,8 +966,6 @@ export const de: Translation = {
     "auto.build.roleNew": "Rolle {n}",
     "auto.build.roleName": "Name der Rolle",
     "auto.build.roleIconRedo": "Symbol neu erstellen",
-    "auto.build.roleUp": "Nach oben",
-    "auto.build.roleDown": "Nach unten",
     "auto.build.roleRemove": "Rolle entfernen",
     "auto.build.roleRemoveConfirm": "Rolle „{name}“ entfernen? Ihre Platzierungen bleiben im Bild.",
     "auto.build.roleStartsBy": "Wie sie beginnt",

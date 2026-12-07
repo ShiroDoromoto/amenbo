@@ -959,8 +959,6 @@ export const ko: Translation = {
     "auto.build.roleNew": "역할 {n}",
     "auto.build.roleName": "역할 이름",
     "auto.build.roleIconRedo": "아이콘 다시 만들기",
-    "auto.build.roleUp": "위로",
-    "auto.build.roleDown": "아래로",
     "auto.build.roleRemove": "역할 삭제",
     "auto.build.roleRemoveConfirm": "역할 “{name}”을(를) 삭제할까요? 배치는 그림에 남습니다.",
     "auto.build.roleStartsBy": "시작 방식",

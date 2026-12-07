@@ -4,15 +4,16 @@
 // write doors are stubbed; every row, field and press runs for real.
 //
 // What these guard: **each row says how many its role has**, the number held where one is; **the
-// picked row is marked and a press picks another**; **"+ Add a role" writes one named after where it
-// goes** and says so once it is written; **the head renames and moves the role**, a blank name going
-// back to what it was, and **its "⋯" redraws the icon and removes the role**; **the first card says how
-// the role's round starts and switches it** (`AMB-D-1127`); **the second steps how many it has, written
-// once the reader stops** (`AMB-D-1189`); **the third chooses the default agent and model the way a
-// step's are** (`AMB-D-960`) — the empty choice clears each, and with no agent there is no model to
-// pick — and counts the steps that chose for themselves, opening the table of every step's; **the
-// triggers aimed at the role are listed whatever it starts by**, each opening its card, with the press
-// that adds one; and **the table lists each role's start, headcount and triggers**, a press asking for
+// picked row is marked and a press picks another**; **"+ Add a role" writes one named after where
+// it goes** and says so once it is written; **the head renames the role**, a blank name going back
+// to what it was, and has no press that moves it (`AMB-D-1266`); **its "⋯" redraws the icon and
+// removes the role**; **the first card says how the role's round starts and switches it**
+// (`AMB-D-1127`); **the second steps how many it has, written once the reader stops**
+// (`AMB-D-1189`); **the third chooses the default agent and model the way a step's are**
+// (`AMB-D-960`) — the empty choice clears each, and with no agent there is no model to pick — and
+// counts the steps that chose for themselves, opening the table of every step's; **the triggers
+// aimed at the role are listed whatever it starts by**, each opening its card, with the press that
+// adds one; and **the table lists each role's start, headcount and triggers**, a press asking for
 // that role.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -27,14 +28,12 @@ import type {
 const hoisted = vi.hoisted(() => ({
   add: vi.fn(),
   edit: vi.fn(),
-  move: vi.fn(),
   remove: vi.fn(),
 }));
 
 vi.mock("../core/automations", () => ({
   addAutomationRole: hoisted.add,
   editAutomationRole: hoisted.edit,
-  moveAutomationRole: hoisted.move,
   removeAutomationRole: hoisted.remove,
   editAutomation: () => Promise.resolve(),
   setAutomationRunLimit: () => Promise.resolve(),
@@ -133,7 +132,7 @@ beforeEach(() => {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
-  for (const one of [hoisted.add, hoisted.edit, hoisted.move, hoisted.remove]) {
+  for (const one of [hoisted.add, hoisted.edit, hoisted.remove]) {
     one.mockReset();
     one.mockResolvedValue(undefined);
   }
@@ -192,8 +191,8 @@ describe("the role list", () => {
 });
 
 describe("the picked role's head", () => {
-  const head = (role: AutomationRoleDto, onRemoved = () => undefined, automation = detail()) =>
-    draw(createElement(AutomationRoleHead, { automation, role, onRemoved }));
+  const head = (role: AutomationRoleDto, onRemoved = () => undefined) =>
+    draw(createElement(AutomationRoleHead, { role, onRemoved }));
   const nameBox = () => container.querySelector<HTMLInputElement>(".autorole__name")!;
   /** Open the head's "⋯" and press the item named. */
   async function fromMore(words: string) {
@@ -224,15 +223,12 @@ describe("the picked role's head", () => {
     expect(nameBox().value).toBe("Alice");
   });
 
-  it("moves the role past its neighbours, and not past either end", async () => {
+  it("has no press that moves the role: the roles stay in the order they were added", async () => {
     await head(alice);
-    expect(buttonNamed(t("auto.build.roleUp")).disabled).toBe(true);
-    await press(buttonNamed(t("auto.build.roleDown")));
-    expect(hoisted.move).toHaveBeenCalledWith(1, "after", 2);
-    await head(bob);
-    expect(buttonNamed(t("auto.build.roleDown")).disabled).toBe(true);
-    await press(buttonNamed(t("auto.build.roleUp")));
-    expect(hoisted.move).toHaveBeenCalledWith(2, "before", 1);
+    const bar = container.querySelector(".autorole__head")!;
+    expect([...bar.querySelectorAll("button")].map((one) => one.getAttribute("aria-label"))).toEqual([
+      t("auto.build.roleMore"),
+    ]);
   });
 
   it("keeps the redraw and the remove behind its \u22ef, not on the head", async () => {

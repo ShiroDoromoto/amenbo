@@ -36,7 +36,6 @@ import { useRef, useState } from "react";
 import {
   addAutomationRole,
   editAutomationRole,
-  moveAutomationRole,
   removeAutomationRole,
 } from "../core/automations";
 import { confirmDialog } from "../core/dialog";
@@ -127,15 +126,12 @@ export function AutomationRoleList({
 }
 
 /**
- * The picked role's head: its icon and name, where it stands in the list, and the "⋯" that redraws
- * the icon or removes the role.
+ * The picked role's head: its icon and name, and the "⋯" that redraws the icon or removes the role.
  */
 export function AutomationRoleHead({
-  automation,
   role,
   onRemoved,
 }: {
-  automation: AutomationDetailDto;
   role: AutomationRoleDto;
   onRemoved: () => void;
 }) {
@@ -158,9 +154,6 @@ export function AutomationRoleHead({
       setRefused(errText(e));
     });
   };
-  const at = automation.roles.findIndex((one) => one.id === role.id);
-  const before = automation.roles[at - 1];
-  const after = automation.roles[at + 1];
   const remove = async () => {
     if (!(await confirmDialog(tf("auto.build.roleRemoveConfirm", { name: role.name })))) return;
     try {
@@ -183,22 +176,6 @@ export function AutomationRoleHead({
           onChange={(e) => setName(e.target.value)}
           onBlur={rename}
         />
-        <button
-          type="button"
-          className="btn"
-          disabled={before === undefined}
-          onClick={() => before !== undefined && run(moveAutomationRole(role.id, "before", before.id))}
-        >
-          {t("auto.build.roleUp")}
-        </button>
-        <button
-          type="button"
-          className="btn"
-          disabled={after === undefined}
-          onClick={() => after !== undefined && run(moveAutomationRole(role.id, "after", after.id))}
-        >
-          {t("auto.build.roleDown")}
-        </button>
         <button
           ref={more}
           type="button"

@@ -1201,8 +1201,6 @@ const ui = {
   "auto.build.roleNew": "Role {n}",
   "auto.build.roleName": "Role name",
   "auto.build.roleIconRedo": "Redraw the icon",
-  "auto.build.roleUp": "Move up",
-  "auto.build.roleDown": "Move down",
   "auto.build.roleRemove": "Remove the role",
   "auto.build.roleRemoveConfirm": "Remove the role “{name}”? Its placements stay on the picture.",
   "auto.build.roleStartsBy": "How it starts",

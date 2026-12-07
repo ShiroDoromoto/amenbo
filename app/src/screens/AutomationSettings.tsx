@@ -20,7 +20,7 @@
 // the headcount on the "Roles" tab and the limit here are held the same way.
 //
 // **Whether the roles are ranked, and their ranking** (`AMB-D-1267`): a box to tick, and while it is
-// ticked the roles in their ranking under it (`./PriorityList`), moved by a drag or by "▴" and "▾". It
+// ticked the roles in their ranking under it (`./PriorityList`), moved by a drag or by its up and down chevrons. It
 // is set whether there is a run limit or not, and acts only where the limit holds the runs back. Like
 // the run limit it is part of the draft: each change is written at once, and "Save" saves it.
 //

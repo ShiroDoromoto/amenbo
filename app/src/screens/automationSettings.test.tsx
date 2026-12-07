@@ -15,7 +15,7 @@
 // classification one value an axis; each required axis core finds empty is said, open or not**; **a
 // trigger aimed at no role is listed by when and what it files, and a press asks for its card**;
 // **the ranking is a box to tick, and while it is ticked the roles in their ranking, with or without a
-// run limit; "▴" and "▾" and a drag each write the whole order, and nothing past either end**; and
+// run limit; the up and down chevrons and a drag each write the whole order, and nothing past either end**; and
 // **a refusal is drawn in core's words**.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -340,7 +340,7 @@ describe("the ranking", () => {
     expect(hoisted.edits).toEqual([{ prioritized: false }]);
   });
 
-  it("moves a role one place with ▴ and ▾, writing the whole order, and not past either end", async () => {
+  it("moves a role one place with the up and down chevrons, writing the whole order, and not past either end", async () => {
     await render(ranked);
     await press(step("Alice", t("auto.side.priorityUp")));
     await press(step("Alice", t("auto.side.priorityDown")));

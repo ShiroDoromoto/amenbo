@@ -1832,6 +1832,18 @@ export async function resetLaunchLimit(launch: number): Promise<void> {
 }
 
 /**
+ * **Change the ranking of this launch's roles alone** (`AMB-D-1267`) — whether it is on, and the order
+ * (every role of the newest saved version by id, the top first), written in one go as the launch's menu
+ * applies what it was set to (`amenbo_core::ops::automation_run::launch_priority_set`). The definition
+ * is left as it is, and the next launch copies it again. Core refuses an order that leaves a role out or
+ * names one twice.
+ */
+export async function setLaunchPriority(launch: number, on: boolean, roleIds: readonly number[]): Promise<void> {
+  if (!inTauri()) return;
+  return invokeAck("automation_launch_priority_set", { launchId: launch, on, roleIds });
+}
+
+/**
  * **Stop one role of a launch once its tasks under way are done** — the role menu's press. Its runs
  * finish the task they are on and take no new one; one waiting to take a task ends at once
  * (`amenbo_core::ops::automation_stop::hold_launch_role`). It is apart from the whole launch's pause

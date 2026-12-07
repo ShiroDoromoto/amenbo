@@ -30,6 +30,15 @@
 // it where the two differ. Setting a limit, taking it off and going back to the default are one press
 // each and are written at once. It is not drawn once the launch has ended either.
 //
+// **Under the limit, the ranking of the launch's roles** (`AMB-D-1267`): a box to tick, and while it is
+// ticked the roles in their ranking (`../screens/PriorityList`), moved by a drag or one place at a time,
+// with how many roles there are under it. Both are moved in the menu alone and written to the launch
+// together on "Apply": a launch reranked at each move would fill a seat freed on the way by a role the
+// reader did not mean to put first. "Discard changes" puts the menu back at the launch's; "Back to the
+// default" puts it at the definition's, and is there only where the two differ — written, again, on
+// "Apply". Closed unapplied, the menu forgets what was moved, as the limit's box does. The ranking that
+// is applied is what the roles' desks say (`./RunPicture`).
+//
 // **Under the header, what needs a person's hand now** (`LaunchAttention`): a task stopped until the
 // task its round's failure was filed as closes, and a seat on a step that waits for a person — one line
 // each, the stopped tasks first. Nothing is drawn where there is none.
@@ -40,6 +49,7 @@ import {
   resetLaunchLimit,
   resumeLaunch,
   setLaunchLimit,
+  setLaunchPriority,
   stopLaunch,
   useLaunchState,
 } from "../core/automations";
@@ -49,6 +59,7 @@ import { pushNotice } from "../core/notice";
 import { useRefNav } from "../core/refNav";
 import { Menu } from "../components/Menu";
 import { Stepper } from "../components/Stepper";
+import { PriorityList, rankedRoles, type RankedRole } from "../screens/PriorityList";
 import { Dots, underEnd } from "./RunPicture";
 import type { AutomationLaunchStateDto } from "../bindings/bindings";
 
@@ -60,11 +71,84 @@ function definedLimit(limit: number | undefined): string {
   return limit === undefined ? t("auto.run.limit.definedNone") : tf("auto.run.limit.defined", { n: limit });
 }
 
+/** Whether the roles are ranked, and their order by id, the top first. */
+type Ranking = { on: boolean; order: readonly number[] };
+
+/** Whether two rankings rank the roles alike: the order counts only where they are ranked. */
+function sameRanking(a: Ranking, b: Ranking): boolean {
+  return a.on === b.on && (!a.on || identical(a, b));
+}
+
+/** Whether two rankings are the same, the order counted whether or not they are ranked. */
+function identical(a: Ranking, b: Ranking): boolean {
+  return a.on === b.on && a.order.length === b.order.length && a.order.every((id, i) => id === b.order[i]);
+}
+
+/**
+ * **The ranking of the launch's roles**, held in the menu until "Apply" writes it whole. It follows the
+ * launch's where the reader has not moved it off it. `press` is the menu's one press at a time.
+ */
+function PrioritySec({ state, pressing, press }: {
+  state: AutomationLaunchStateDto;
+  pressing: boolean;
+  press: (act: () => Promise<void>) => Promise<void>;
+}) {
+  const launched: Ranking = { on: state.prioritized, order: rankedRoles(state.roles).map((role) => role.role) };
+  const defined: Ranking = { on: state.definedPrioritized, order: state.definedPriorityOrder };
+  const [draft, setDraft] = useState<Ranking>(launched);
+  const [seen, setSeen] = useState<Ranking>(launched);
+  if (!identical(launched, seen)) {
+    setSeen(launched);
+    if (identical(draft, seen)) setDraft(launched);
+  }
+  const [applying, setApplying] = useState(false);
+  const clean = sameRanking(draft, launched);
+  const byId = new Map(state.roles.map((role) => [role.role, role] as const));
+  const rows: RankedRole[] = draft.order.flatMap((id) => {
+    const role = byId.get(id);
+    return role === undefined ? [] : [{ id, name: role.name, icon: role.icon ?? null }];
+  });
+  const apply = () => {
+    if (pressing || clean) return;
+    setApplying(true);
+    void press(() => setLaunchPriority(state.launch, draft.on, draft.order)).finally(() => setApplying(false));
+  };
+  return (
+    <div className="menu__sec launchmenu__priority">
+      <label className="autoside__prioritized">
+        <input
+          type="checkbox"
+          checked={draft.on}
+          onChange={(e) => setDraft({ ...draft, on: e.target.checked })}
+        />
+        <span>{t("auto.side.prioritized")}</span>
+      </label>
+      {draft.on && <PriorityList roles={rows} onOrder={(order) => setDraft({ ...draft, order })} />}
+      <span className="menu__hint">{tf("auto.run.priority.count", { n: state.roles.length })}</span>
+      <div className="launchmenu__acts">
+        {!sameRanking(draft, defined) && (
+          <button type="button" className="menu__reset" onClick={() => setDraft(defined)}>
+            {t("auto.run.priority.reset")}
+          </button>
+        )}
+        <span className="launchmenu__gap" />
+        <button type="button" className="btn" disabled={clean} onClick={() => setDraft(launched)}>
+          {t("auto.run.priority.discard")}
+        </button>
+        <button type="button" className="btn launchmenu__apply" disabled={pressing || clean} onClick={apply}>
+          {t(applying ? "auto.run.priority.applying" : "auto.run.priority.apply")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /**
  * **The launch's menu**, hung under the right end of its "⋯" at `at`: the run limit for this launch
- * alone. The stepper moves the number in the menu and "Apply" writes it, as a role's menu does. One
- * press at a time, as a role's menu: a second landing while the first is on its way would be answered
- * off a launch that has already moved. A refusal is said on the toast.
+ * alone, and the ranking of its roles. The stepper moves the number in the menu and "Apply" writes it,
+ * as a role's menu does; the ranking is held in the menu the same way (`PrioritySec`). One press at a
+ * time, as a role's menu: a second landing while the first is on its way would be answered off a launch
+ * that has already moved. A refusal is said on the toast.
  */
 function LaunchMenu({ state, at, from, onClose }: {
   state: AutomationLaunchStateDto; at: { x: number; y: number };
@@ -118,11 +202,11 @@ function LaunchMenu({ state, at, from, onClose }: {
       kind="dialog"
       label={t("auto.run.limit.menu")}
       from={from}
-      className="menu--panel runmenu"
+      className="menu--panel runmenu launchmenu"
       onClose={onClose}
     >
       <div className="menu__head">
-        <span>{state.automationName}</span>
+        <span>{t("auto.run.limit.menu")}</span>
       </div>
       <div className="menu__sec">
         <span className="menu__label">{t("auto.run.limit.title")}</span>
@@ -188,6 +272,7 @@ function LaunchMenu({ state, at, from, onClose }: {
           </button>
         )}
       </div>
+      <PrioritySec state={state} pressing={pressing} press={press} />
     </Menu>
   );
 }

@@ -597,6 +597,7 @@ pub fn run() {
       automation::automation_launch_headcount_reset,
       automation::automation_launch_limit_set,
       automation::automation_launch_limit_reset,
+      automation::automation_launch_priority_set,
       automation::automation_launch_role_hold,
       automation::automation_launch_role_release,
       commands::store_signature,

@@ -1333,6 +1333,23 @@ button.feed__target:hover { color: var(--c-accent); }
 }
 .menu__reset:disabled { color: var(--c-text-faint); cursor: default; }
 .menu__reset:focus-visible { outline: 2px solid var(--c-accent); outline-offset: 2px; }
+/* The launch's menu (`app/src/shell/LaunchHead.tsx`) is wider, for the ranking of its roles under the
+   run limit: the list held to a height of its own between two rules, the one part that scrolls, and
+   under it "Back to the default" on the left, "Discard changes" and "Apply" on the right. "Apply" is in
+   the yellow of what is not written yet, as the build screen's "Save" is. */
+.menu--panel.launchmenu { width: min(380px, calc(100vw - 32px)); }
+.launchmenu__priority > .priolist {
+  max-height: 330px; padding: 6px 4px 6px 0;
+  border-block: var(--border-w) var(--border-style) var(--c-rule);
+}
+.launchmenu__acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 4px; }
+.launchmenu__acts > .menu__reset { align-self: center; }
+.launchmenu__gap { flex: 1; }
+.btn.launchmenu__apply {
+  background: var(--c-unsaved); color: var(--c-on-unsaved); border-color: var(--c-unsaved);
+  font-weight: var(--fw-bold); padding-inline: 18px;
+}
+.btn.launchmenu__apply:disabled { background: var(--c-surface-pic) var(--c-surface); color: var(--c-text-faint); border-color: var(--c-rule); opacity: 1; }
 .menu--panel .menu__item {
   display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 2px 10px; align-items: start;
   width: calc(100% + 8px); margin: -4px -4px 0; padding: 8px; border-radius: 6px;
@@ -2313,6 +2330,7 @@ button.autotable__row:hover { background: var(--c-hover); }
 }
 .priolist__row--held { border-color: var(--c-accent); box-shadow: 0 2px 8px rgb(0 0 0 / 0.25); }
 body.dragging-row .priolist__row { cursor: grabbing; }
+.priolist__grip { flex: none; color: var(--c-text-muted); }
 .priolist__rank {
   width: 22px; flex: none; text-align: end; font-size: var(--fs-md); font-weight: var(--fw-bold); color: var(--c-accent-text);
   font-variant-numeric: tabular-nums;
@@ -2320,6 +2338,7 @@ body.dragging-row .priolist__row { cursor: grabbing; }
 .priolist__name { flex: 1; min-width: 0; font-size: var(--fs-md); overflow-wrap: anywhere; }
 .priolist__step {
   width: 32px; height: 32px; flex: none; padding: 0; font: inherit; border: 0; border-radius: var(--r-sm);
+  display: inline-flex; align-items: center; justify-content: center;
   background: none; color: var(--c-text); cursor: pointer;
 }
 .priolist__step:hover:not(:disabled) { background: var(--c-hover); }
@@ -2955,14 +2974,24 @@ body.dragging-row .priolist__row { cursor: grabbing; }
 .runroles__desk[data-state="stop"] { border-color: var(--c-stop); }
 .runroles__desk[data-state="stall"] { border-color: var(--c-heed); }
 .runroles__desk[data-held] { border-style: dashed; }
-/* The head, on one line within the desk whatever the width. The count is never cut ("2 / 3 working" is
-   how many are at work); the "stops after the task" chip gives up its room instead, down to an ellipsis,
-   never the name, the squares or the "⋯", which stay inside the desk. */
+/* The head, on one line within the desk whatever the width: the role's name, its place in the ranking,
+   how many are at work of the headcount ("2 / 3", said whole on hover), the squares and the "⋯". Only the
+   name gives up its room, down to an ellipsis, so the rest stays inside the desk. */
 .runroles__head { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; min-width: 0; }
 .runroles__head > .identicon { flex: none; }
-.runroles__name { flex: none; font-weight: var(--fw-bold); white-space: nowrap; }
+.runroles__name {
+  flex: 0 1 auto; min-width: 2em; overflow: hidden; text-overflow: ellipsis;
+  font-weight: var(--fw-bold); white-space: nowrap;
+}
+/* Its place in the launch's ranking, where the launch ranks its roles: a ring in the accent. */
+.runroles__rank {
+  flex: none; padding: 0 8px; border: var(--border-w) solid var(--c-accent); border-radius: 999px; line-height: 18px;
+  color: var(--c-accent-text); font-size: var(--fs-xs); white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+/* "Stops after the task", on a line of its own under the head, so it takes no room from the name. */
 .runroles__held {
-  flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 0 8px; border-radius: 999px; line-height: 20px;
+  align-self: flex-start; max-width: 100%; box-sizing: border-box; overflow: hidden; text-overflow: ellipsis;
+  padding: 0 8px; border-radius: 999px; line-height: 20px;
   background: var(--c-heed-weak); color: var(--c-heed); font-size: var(--fs-xs); white-space: nowrap;
 }
 .runroles__staff {

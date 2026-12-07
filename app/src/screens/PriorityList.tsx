@@ -1,5 +1,5 @@
-// **The roles of an automation in their ranking** (`AMB-D-1267`): one row a role, its number, its icon
-// and its name, the top first, moved by a drag or one place at a time by "▴" and "▾". The list alone
+// **The roles of an automation in their ranking** (`AMB-D-1267`): one row a role, a grip, its number,
+// its icon and its name, the top first, moved by a drag or one place at a time by its two chevrons. The list alone
 // scrolls, held to a height of its own, and flows while a row is held against its top or bottom edge
 // (`../core/edgeScroll`).
 //
@@ -108,7 +108,7 @@ export function PriorityList({ roles, onOrder }: {
   };
 
   const onDown = (e: ReactPointerEvent<HTMLElement>, id: number) => {
-    // The primary button alone, and not on "▴" or "▾", which are pressed rather than dragged.
+    // The primary button alone, and not on the chevrons, which are pressed rather than dragged.
     if (e.button !== 0 || (e.target instanceof Element && e.target.closest("button") !== null)) return;
     stopPress.current?.();
     press.current = { id, from: { x: e.clientX, y: e.clientY }, dragging: false, start: given };
@@ -175,6 +175,13 @@ export function PriorityList({ roles, onOrder }: {
             data-priority-row={id}
             onPointerDown={(e) => onDown(e, id)}
           >
+            <svg className="priolist__grip" width="10" height="14" viewBox="0 0 12 16" aria-hidden="true">
+              <g fill="currentColor">
+                <circle cx="3" cy="3" r="1.5" /><circle cx="9" cy="3" r="1.5" />
+                <circle cx="3" cy="8" r="1.5" /><circle cx="9" cy="8" r="1.5" />
+                <circle cx="3" cy="13" r="1.5" /><circle cx="9" cy="13" r="1.5" />
+              </g>
+            </svg>
             <span className="priolist__rank">{at + 1}</span>
             <RoleIcon role={role} size={12} />
             <span className="priolist__name">{role.name}</span>
@@ -185,7 +192,9 @@ export function PriorityList({ roles, onOrder }: {
               disabled={at === 0}
               onClick={() => step(at, at - 1)}
             >
-              ▴
+              <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+                <path d="M3 9l4-4 4 4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
             </button>
             <button
               type="button"
@@ -194,7 +203,9 @@ export function PriorityList({ roles, onOrder }: {
               disabled={at === order.length - 1}
               onClick={() => step(at, at + 1)}
             >
-              ▾
+              <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+                <path d="M3 5l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
             </button>
           </li>
         );

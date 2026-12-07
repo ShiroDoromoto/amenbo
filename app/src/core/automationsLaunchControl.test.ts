@@ -24,6 +24,7 @@ import {
   resumeLaunch,
   setLaunchHeadcount,
   setLaunchLimit,
+  setLaunchPriority,
   stopLaunch,
 } from "./automations";
 import type { QueryKey } from "./query";
@@ -88,6 +89,11 @@ describe("acting on a whole launch", () => {
   it("puts the run limit back at its definition's", async () => {
     await resetLaunchLimit(4);
     expect(invoke).toHaveBeenCalledWith("automation_launch_limit_reset", { launchId: 4 });
+  });
+
+  it("writes whether this launch ranks its roles and their order in one press", async () => {
+    await setLaunchPriority(4, true, [12, 10, 11]);
+    expect(invoke).toHaveBeenCalledWith("automation_launch_priority_set", { launchId: 4, on: true, roleIds: [12, 10, 11] });
   });
 
   it("pauses it before each run takes its next task", async () => {

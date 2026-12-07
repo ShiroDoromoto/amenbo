@@ -643,6 +643,16 @@ saved?: AutomationSavedDto,
  */
 unsaved: boolean, 
 /**
+ * **The roles what is left unsaved is on**, by id, in the order they are defined in
+ * ([`amenbo_core::ops::automation::unsaved_parts`]) — the roles the build screen marks with "●".
+ */
+unsavedRoles: Array<number>, 
+/**
+ * **Whether some of what is left unsaved is on no role** — the run limit, a role taken off, the
+ * order of the roles, a placement no round reaches. The build screen marks its Whole tab by it.
+ */
+unsavedWhole: boolean, 
+/**
  * **Why a save would be refused** — the launch check asked the way the save asks it, without this
  * machine's agents and models ([`amenbo_core::ops::automation::save`]). Empty when it would pass.
  */

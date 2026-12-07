@@ -59,6 +59,8 @@ function detail(steps: AutomationPlacementDto[], wires: AutomationDetailDto["wir
     failureValues: [],
     heldBy: [],
     unsaved: false,
+    unsavedRoles: [],
+    unsavedWhole: false,
     saveBlocks: [],
   })!;
 }

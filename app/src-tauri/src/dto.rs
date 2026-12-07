@@ -3612,6 +3612,13 @@ pub struct AutomationDetailDto {
     pub(crate) saved: Option<AutomationSavedDto>,
     /// Does what is written here hold anything the newest saved version does not?
     pub(crate) unsaved: bool,
+    /// **The roles what is left unsaved is on**, by id, in the order they are defined in
+    /// ([`amenbo_core::ops::automation::unsaved_parts`]) — the roles the build screen marks with "●".
+    #[ts(type = "Array<number>")]
+    pub(crate) unsaved_roles: Vec<i64>,
+    /// **Whether some of what is left unsaved is on no role** — the run limit, a role taken off, the
+    /// order of the roles, a placement no round reaches. The build screen marks its Whole tab by it.
+    pub(crate) unsaved_whole: bool,
     /// **Why a save would be refused** — the launch check asked the way the save asks it, without this
     /// machine's agents and models ([`amenbo_core::ops::automation::save`]). Empty when it would pass.
     pub(crate) save_blocks: Vec<AutomationLaunchBlockDto>,

@@ -105,6 +105,8 @@ function detail(over: Partial<AutomationDetailDto> = {}): AutomationDetailDto {
     failureValues: [],
     heldBy: [],
     unsaved: false,
+    unsavedRoles: [],
+    unsavedWhole: false,
     saveBlocks: [],
     ...over,
   };
@@ -145,12 +147,14 @@ afterEach(() => {
 
 /** The numbers held, as the build screen keeps them: none, so each role shows what it holds. */
 const nothingHeld = { headcount: (_roleId: number, now: number) => now };
+/** No role holds changes not saved. */
+const noneChanged: ReadonlySet<number> = new Set();
 
 describe("the role list", () => {
   it("draws a row per role with how many it has, marks the picked one, and picks another", async () => {
     const picked = vi.fn();
     const automation = detail({ roles: [{ ...alice, headcount: 3 }, bob] });
-    await draw(createElement(AutomationRoleList, { automation, held: nothingHeld, pickedId: 2, onPick: picked, onAdded: () => undefined }));
+    await draw(createElement(AutomationRoleList, { automation, held: nothingHeld, changed: noneChanged, pickedId: 2, onPick: picked, onAdded: () => undefined }));
     const rows = [...container.querySelectorAll<HTMLButtonElement>(".autoroles__row")];
     expect(rows.map((one) => one.querySelector(".autoroles__name")!.textContent)).toEqual(["Alice", "Bob"]);
     expect(rows.map((one) => one.querySelector(".autoroles__count")!.textContent)).toEqual([
@@ -165,16 +169,24 @@ describe("the role list", () => {
 
   it("shows the number held for a role, not yet written", async () => {
     const held = { headcount: (roleId: number, now: number) => (roleId === 2 ? 4 : now) };
-    await draw(createElement(AutomationRoleList, { automation: detail(), held, pickedId: 1, onPick: () => undefined, onAdded: () => undefined }));
+    await draw(createElement(AutomationRoleList, { automation: detail(), held, changed: noneChanged, pickedId: 1, onPick: () => undefined, onAdded: () => undefined }));
     expect([...container.querySelectorAll(".autoroles__count")].map((one) => one.textContent)).toEqual([
       tf("auto.side.headcountValue", { n: 1 }),
       tf("auto.side.headcountValue", { n: 4 }),
     ]);
   });
 
+  it("marks with a yellow ● each role holding changes not saved, and no other", async () => {
+    await draw(createElement(AutomationRoleList, { automation: detail(), held: nothingHeld, changed: new Set([2]), pickedId: 1, onPick: () => undefined, onAdded: () => undefined }));
+    const names = [...container.querySelectorAll(".autoroles__name")];
+    expect(names.map((one) => one.textContent)).toEqual(["Alice", "Bob ●"]);
+    expect(names[0].querySelector(".unsaveddot")).toBeNull();
+    expect(names[1].querySelector(".unsaveddot")?.getAttribute("aria-label")).toBe(t("auto.saved.changed"));
+  });
+
   it("adds a role after the ones there and says how many there were", async () => {
     const added = vi.fn();
-    await draw(createElement(AutomationRoleList, { automation: detail(), held: nothingHeld, pickedId: 1, onPick: () => undefined, onAdded: added }));
+    await draw(createElement(AutomationRoleList, { automation: detail(), held: nothingHeld, changed: noneChanged, pickedId: 1, onPick: () => undefined, onAdded: added }));
     await press(buttonNamed(t("auto.build.roleAdd")));
     expect(hoisted.add).toHaveBeenCalledWith(7, tf("auto.build.roleNew", { n: 3 }));
     expect(added).toHaveBeenCalledWith(2);
@@ -183,7 +195,7 @@ describe("the role list", () => {
   it("puts a refused add on the column", async () => {
     hoisted.add.mockRejectedValue("no room");
     const added = vi.fn();
-    await draw(createElement(AutomationRoleList, { automation: detail(), held: nothingHeld, pickedId: 1, onPick: () => undefined, onAdded: added }));
+    await draw(createElement(AutomationRoleList, { automation: detail(), held: nothingHeld, changed: noneChanged, pickedId: 1, onPick: () => undefined, onAdded: added }));
     await press(buttonNamed(t("auto.build.roleAdd")));
     expect(container.querySelector("[role=alert]")!.textContent).toContain("no room");
     expect(added).not.toHaveBeenCalled();
@@ -501,7 +513,7 @@ describe("the table of roles", () => {
   it("gives each role a row: its start, how many it has, and how many triggers are aimed at it", async () => {
     const automation = detail({ roles: [alice, { ...bob, startsBy: "trigger" }], triggers: [aimed, { ...aimed, id: 6 }] });
     const held = { headcount: (roleId: number, now: number) => (roleId === 1 ? 5 : now) };
-    await draw(createElement(AutomationRoleTable, { automation, held, onOpen: () => undefined }));
+    await draw(createElement(AutomationRoleTable, { automation, held, changed: noneChanged, onOpen: () => undefined }));
     const head = container.querySelector(".autotable__row--head")!;
     expect([...head.children].map((one) => one.textContent)).toEqual([
       t("auto.build.roles"),
@@ -516,9 +528,16 @@ describe("the table of roles", () => {
     ]);
   });
 
+  it("marks with a ● each role holding changes not saved, after its name", async () => {
+    await draw(createElement(AutomationRoleTable, { automation: detail(), held: nothingHeld, changed: new Set([1]), onOpen: () => undefined }));
+    const rows = [...container.querySelectorAll<HTMLButtonElement>("button.autotable__row")];
+    expect(rows.map((row) => row.querySelector(".autotable__name")!.textContent)).toEqual(["Alice ●", "Bob"]);
+    expect(rows[0].querySelector(".unsaveddot")).not.toBeNull();
+  });
+
   it("asks for the role of the row pressed", async () => {
     const opened = vi.fn();
-    await draw(createElement(AutomationRoleTable, { automation: detail(), held: nothingHeld, onOpen: opened }));
+    await draw(createElement(AutomationRoleTable, { automation: detail(), held: nothingHeld, changed: noneChanged, onOpen: opened }));
     await press(container.querySelectorAll<HTMLButtonElement>("button.autotable__row")[1]);
     expect(opened).toHaveBeenCalledWith(2);
   });

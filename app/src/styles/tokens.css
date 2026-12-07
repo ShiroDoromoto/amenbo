@@ -134,6 +134,10 @@
   --c-stop-weak: #fcefed;
   --c-heed-weak: #faf3e8;
   --c-plain: var(--c-text-muted); /* nothing is asked */
+  /* Changes written and not saved yet (`AMB-D-1265`): the build screen's "Save", its head's frame and
+     badge, and the "●" after a tab or role holding some. One yellow on both sides, with its own ink. */
+  --c-unsaved: #f2c14e;
+  --c-on-unsaved: #1c1b19;
 
   /* ----- the ink on a fill -----
      A fill and the words on it are one pairing, so each fill carries the ink it is read with

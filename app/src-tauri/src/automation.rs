@@ -4339,6 +4339,8 @@ fn detail_dto(
         held_by,
         saved: view.saved.map(saved_dto),
         unsaved: view.unsaved,
+        unsaved_roles: view.unsaved_parts.roles,
+        unsaved_whole: view.unsaved_parts.whole,
         save_blocks: save_blocks.iter().map(block_dto).collect(),
         default_agent,
     }

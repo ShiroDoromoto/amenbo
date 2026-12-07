@@ -86,6 +86,8 @@ function detail(...triggers: AutomationTriggerDto[]): AutomationDetailDto {
     failureValues: [],
     heldBy: [],
     unsaved: false,
+    unsavedRoles: [],
+    unsavedWhole: false,
     saveBlocks: [],
   };
 }

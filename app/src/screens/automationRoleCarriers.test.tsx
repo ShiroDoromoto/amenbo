@@ -150,6 +150,8 @@ function detail(): AutomationDetailDto {
     failureValues: [],
     heldBy: [],
     unsaved: false,
+    unsavedRoles: [],
+    unsavedWhole: false,
     saveBlocks: [],
     defaultAgent: "codex",
   };

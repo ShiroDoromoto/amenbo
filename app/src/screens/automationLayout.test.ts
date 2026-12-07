@@ -108,6 +108,8 @@ function detail({ entryId, ...over }: Partial<AutomationDetailDto> & { entryId?:
     failureValues: [],
     heldBy: [],
     unsaved: false,
+    unsavedRoles: [],
+    unsavedWhole: false,
     saveBlocks: [],
     ...over,
   })!;
@@ -2364,6 +2366,8 @@ describe("one role's round, as the build screen draws it", () => {
     failureValues: [],
     heldBy: [],
     unsaved: false,
+    unsavedRoles: [],
+    unsavedWhole: false,
     saveBlocks: [],
   };
 

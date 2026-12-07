@@ -63,7 +63,7 @@ INKS = [
 GROUNDS = ["--c-bg", "--c-surface", "--c-sunken", "--c-hover", "--c-pane-frame", "--c-ai-weak"]
 # A fill and the ink it carries; the pair is read together and travels together.
 FILLS = [("--c-accent", "--c-on-accent"), ("--c-heed", "--c-on-heed"), ("--c-stop", "--c-on-stop"),
-         ("--c-done", "--c-on-done"), ("--c-ai", "--c-on-ai")]
+         ("--c-done", "--c-on-done"), ("--c-ai", "--c-on-ai"), ("--c-unsaved", "--c-on-unsaved")]
 # The colours a file's own text is drawn in, and the two grounds a file is read on.
 CODE_INKS = [
     "--c-code-attribute", "--c-code-comment", "--c-code-constant", "--c-code-function",

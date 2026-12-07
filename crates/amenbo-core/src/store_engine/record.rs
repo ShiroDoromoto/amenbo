@@ -93,8 +93,9 @@ fn kv(n: i64) -> Value {
 fn kv_opt(n: &Option<i64>) -> Value {
     n.map(Value::Integer).unwrap_or(Value::Null)
 }
-/// A run limit ([`crate::model::Automation::run_limit`]) or a role's place in the ranking
-/// ([`crate::model::AutomationRole::priority`]): the number, or NULL for none.
+/// A run limit ([`crate::model::Automation::run_limit`]) or a role's place in a ranking
+/// ([`crate::model::AutomationRole::priority`], [`crate::model::AutomationLaunchRole::priority`]): the
+/// number, or NULL for none.
 fn number_opt(n: Option<u32>) -> Value {
     n.map(|n| Value::Integer(i64::from(n))).unwrap_or(Value::Null)
 }
@@ -974,6 +975,7 @@ pub fn automation_launch(l: &AutomationLaunch) -> Record {
                 ("started_by_kind", kov(&l.started_by_kind)),
                 ("ended_at", tsov(&l.ended_at)),
                 ("run_limit", number_opt(l.run_limit)),
+                ("prioritized", bv(l.prioritized)),
             ],
             &l.created_at,
             &l.updated_at,
@@ -1015,6 +1017,7 @@ pub fn automation_launch_role(l: &AutomationLaunchRole) -> Record {
                 ("role_id", kv(l.role_id)),
                 ("headcount", iv(i64::from(l.headcount))),
                 ("held", bv(l.held)),
+                ("priority", number_opt(l.priority)),
             ],
             &l.created_at,
             &l.updated_at,

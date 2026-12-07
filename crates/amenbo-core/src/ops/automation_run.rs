@@ -3168,7 +3168,8 @@ pub(crate) fn end_with_no_task(tx: &WriteTx<'_>, run: AutomationRun) -> Result<A
 /// one opened by `by` where none is ([`AutomationLaunch`]). A new one copies the headcount of each role
 /// of `pic`, the definition launched ([`crate::model::AutomationLaunchRole`]): from then on its seats
 /// are as many as it holds, changed on it alone ([`launch_headcount_set`]). It copies the run limit of
-/// `pic` the same way ([`launch_limit_set`]).
+/// `pic` the same way ([`launch_limit_set`]), and whether its roles are ranked and each role's place in
+/// the ranking ([`launch_priority_set`]).
 ///
 /// **A paused launch is refused.** A person paused it, and a run started in it would not be paused.
 fn join_launch(
@@ -3193,6 +3194,7 @@ fn join_launch(
                 started_by_kind: by,
                 ended_at: None,
                 run_limit: pic.run_limit(),
+                prioritized: pic.prioritized(),
                 created_at: now,
                 updated_at: now,
             };
@@ -3204,6 +3206,7 @@ fn join_launch(
                     role_id: role.id,
                     headcount: role.headcount,
                     held: false,
+                    priority: role.priority,
                     created_at: now,
                     updated_at: now,
                 };
@@ -3398,6 +3401,60 @@ pub fn launch_limit(conn: &Connection, launch_id: i64) -> Result<LaunchLimit> {
     })
 }
 
+/// **One ranking of an automation's roles** (`AMB-D-1267`) — whether it is on, and the order it puts
+/// the roles in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Ranking {
+    /// Whether the roles are ranked: the role higher in `order` takes the next seat where the run limit
+    /// holds the roles back. Off, the longest waiting does (`AMB-D-1145`).
+    pub on: bool,
+    /// The ids of every role of the newest saved version, once each, the top first. Kept while `on` is
+    /// false. Where no role is numbered, the order they are defined in.
+    pub order: Vec<i64>,
+}
+
+/// **The ranking of one launch's roles, beside its definition's** ([`launch_ranking`]) — read beside
+/// [`launch_limit`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LaunchRanking {
+    /// The ranking the newest saved version gives — what the next launch starts with.
+    pub defined: Ranking,
+    /// The ranking this launch holds. `defined` once the launch has ended.
+    pub launch: Ranking,
+}
+
+/// **The ranking of one launch's roles, beside its definition's** ([`LaunchRanking`]). The launch's
+/// order is its rows' numbers ([`AutomationLaunchRole::priority`]); a role of the newest saved version
+/// it holds no number for (one saved after it opened) comes at the bottom, in the order they are defined
+/// in. Once the launch has ended, it is back at its definition, as its run limit is ([`launch_limit`]).
+pub fn launch_ranking(conn: &Connection, launch_id: i64) -> Result<LaunchRanking> {
+    let launch = read::automation_launch(conn, launch_id)?.ok_or_else(|| not_found("launch", launch_id))?;
+    let automation =
+        read::automation(conn, launch.automation_id)?.ok_or_else(|| not_found("automation", launch.automation_id))?;
+    let (pic, _) = definition(conn, &automation, ReadsFrom::Saved)?;
+    ranking_of(conn, &launch, &pic)
+}
+
+/// [`launch_ranking`], with the launch and its definition already read.
+fn ranking_of(conn: &Connection, launch: &AutomationLaunch, pic: &Picture) -> Result<LaunchRanking> {
+    let mut roles = pic.roles().to_vec();
+    crate::ops::automation::rank_order(&mut roles);
+    let defined = Ranking { on: pic.prioritized(), order: roles.iter().map(|r| r.id).collect() };
+    if launch.status == AutomationLaunchStatus::Ended {
+        return Ok(LaunchRanking { launch: defined.clone(), defined });
+    }
+    let rows = read::automation_launch_roles(conn, launch.id)?;
+    let mut numbered: Vec<(Option<u32>, i64)> = pic
+        .roles()
+        .iter()
+        .map(|role| (rows.iter().find(|r| r.role_id == role.id).and_then(|r| r.priority), role.id))
+        .collect();
+    // Stable, so the ones with no number stay in the order they are defined in.
+    numbered.sort_by_key(|(n, _)| (n.is_none(), *n));
+    let order = numbered.into_iter().map(|(_, id)| id).collect();
+    Ok(LaunchRanking { defined, launch: Ranking { on: launch.prioritized, order } })
+}
+
 /// **How many of a role's tasks or pending starts waiting to be taken a launch's pane names** — the rest
 /// it counts.
 pub const WAITING_NAMED: usize = 3;
@@ -3418,6 +3475,9 @@ pub struct LaunchState {
     pub roles: Vec<LaunchRoleState>,
     /// **The most runs that go at once in it, beside its definition** ([`launch_limit`], `AMB-D-1145`).
     pub limit: LaunchLimit,
+    /// **The ranking of its roles, beside its definition's** ([`launch_ranking`], `AMB-D-1267`) — what
+    /// its pane lists under the limit, and puts back at the definition's.
+    pub ranking: LaunchRanking,
     /// **How many runs of its automation are under way**, in every role — the ones the limit counts
     /// ([`RunTotal`]). 0 once the launch has ended.
     pub under_way: usize,
@@ -3434,6 +3494,9 @@ pub struct LaunchRoleState {
     /// The icon it is drawn with, by the name the GUI knows it under. `None` for none chosen.
     pub icon: Option<String>,
     pub headcount: RoleHeadcount,
+    /// **Its place in the launch's ranking** ([`LaunchState::ranking`]), 1 the top — read whether or not
+    /// the ranking is on, which says whether to draw it.
+    pub priority: u32,
     /// **How many of its tasks or pending starts are waiting to be taken** — the ones a seat of it would
     /// take where its round starts now ([`start_of`]). For a role started by a task, its tasks not
     /// started, ready, and matching the filter the "take a task" built-in placed there is answered with;
@@ -3504,7 +3567,8 @@ pub enum WaitingWork {
 }
 
 /// **One launch as its pane draws it** ([`LaunchState`]) — the number of its automation's newest saved
-/// version ([`LaunchState::version`]), its headcounts as [`launch_headcounts`] reads them, each role's
+/// version ([`LaunchState::version`]), its headcounts as [`launch_headcounts`] reads them, the ranking
+/// of its roles as [`launch_ranking`] reads it, each role's
 /// tasks or pending starts waiting to be taken ([`RoleWaits`]), and what keeps the tasks from being taken
 /// where none is
 /// ([`LaunchRoleState::held_back`]), how many of them wait for a person's hand
@@ -3520,6 +3584,7 @@ pub fn launch_state(conn: &Connection, launch_id: i64) -> Result<LaunchState> {
     let on = roles_on(&pic);
     let mut headcounts = launch_headcounts(conn, launch_id)?.into_iter();
     let limit = launch_limit(conn, launch_id)?;
+    let ranking = ranking_of(conn, &launch, &pic)?;
     let total = RunTotal {
         under_way: match launch.status {
             AutomationLaunchStatus::Ended => Vec::new(),
@@ -3548,10 +3613,12 @@ pub fn launch_state(conn: &Connection, launch_id: i64) -> Result<LaunchState> {
             None => RoleWaiting { waiting: 0, first_waiting: Vec::new(), held_back: None, awaits_person: None },
         };
         let seat_free = !headcount.held && headcount.under_way.len() < headcount.headcount as usize;
+        let place = ranking.launch.order.iter().position(|&id| id == role.id).unwrap_or(i);
         roles.push(LaunchRoleState {
             name: role.name.clone(),
             icon: role.icon.clone(),
             headcount,
+            priority: u32::try_from(place + 1).unwrap_or(u32::MAX),
             waiting,
             first_waiting,
             held_back,
@@ -3561,7 +3628,16 @@ pub fn launch_state(conn: &Connection, launch_id: i64) -> Result<LaunchState> {
     }
     let attention = attention_in_launch(conn, launch.id)?;
     let under_way = total.under_way.len();
-    Ok(LaunchState { launch, automation_name: automation.name, version, roles, limit, under_way, attention })
+    Ok(LaunchState {
+        launch,
+        automation_name: automation.name,
+        version,
+        roles,
+        limit,
+        ranking,
+        under_way,
+        attention,
+    })
 }
 
 /// **The role a task was last passed on to `role_id` from** ([`WaitingWork::Task`]).
@@ -3600,8 +3676,9 @@ pub fn launch_headcount_set(
 }
 
 /// **Write one role's row for a launch**, as `change` leaves it — the row the launch holds for it, or
-/// a new one at the definition's headcount where it holds none (a role saved after the launch opened).
-/// A row `change` leaves as it was is answered as it stands, and nothing is written.
+/// a new one at the definition's headcount where it holds none (a role saved after the launch opened),
+/// at the bottom of the launch's ranking where its roles are numbered (`AMB-D-1267`). A row `change`
+/// leaves as it was is answered as it stands, and nothing is written.
 pub(crate) fn launch_role_write(
     tx: &WriteTx<'_>,
     launch: &AutomationLaunch,
@@ -3613,7 +3690,10 @@ pub(crate) fn launch_role_write(
         Some(before) => {
             let mut after = before.clone();
             change(&mut after);
-            if after.headcount == before.headcount && after.held == before.held {
+            let same = after.headcount == before.headcount
+                && after.held == before.held
+                && after.priority == before.priority;
+            if same {
                 return Ok(before);
             }
             after.updated_at = now;
@@ -3625,12 +3705,14 @@ pub(crate) fn launch_role_write(
             Ok(after)
         }
         None => {
+            let bottom = read::automation_launch_roles(tx.conn(), launch.id)?.iter().filter_map(|r| r.priority).max();
             let mut row = AutomationLaunchRole {
                 id: read::next_id(tx.conn(), "automation_launch_role")?,
                 launch_id: launch.id,
                 role_id: role.id,
                 headcount: role.headcount,
                 held: false,
+                priority: bottom.map(|n| n + 1),
                 created_at: now,
                 updated_at: now,
             };
@@ -3658,7 +3740,7 @@ pub fn launch_headcount_reset(tx: &WriteTx<'_>, launch_id: i64, role_id: i64) ->
 /// launch that has ended.
 pub fn launch_limit_set(tx: &WriteTx<'_>, launch_id: i64, limit: Option<u32>) -> Result<AutomationLaunch> {
     let limit = limit.map(crate::ops::automation::checked_run_limit).transpose()?;
-    let before = launch_under_way(tx.conn(), launch_id)?;
+    let before = launch_under_way(tx.conn(), launch_id, "the most runs that go at once")?;
     if before.run_limit == limit {
         return Ok(before);
     }
@@ -3674,14 +3756,96 @@ pub fn launch_limit_reset(tx: &WriteTx<'_>, launch_id: i64) -> Result<Automation
     launch_limit_set(tx, launch_id, defined)
 }
 
-/// **A launch that has not ended** — what its run limit is changed on. A launch that does not exist is
-/// not_found (`AMB-D-986`).
-fn launch_under_way(conn: &Connection, launch_id: i64) -> Result<AutomationLaunch> {
+/// **Change the ranking of this launch's roles alone** (`AMB-D-1267`) — whether it is on (`on`), the
+/// order it puts them in (`order`, the top first), or both at once, as a pane applies what it was set
+/// to. `None` leaves that part as the launch holds it. The definition is left as it is, and once the
+/// launch ends the next one copies the definition again, as its run limit is ([`launch_limit_set`]).
+///
+/// - **`order` names every role of the newest saved version once, and nothing else**: one left out,
+///   named twice or not among them is refused, and nothing is written. The roles are numbered 1, 2, 3…
+///   in that order. A row the launch holds for a role no longer saved loses its number.
+/// - **Turned on, the roles are numbered as the launch orders them** where no order is given, so every
+///   role it holds a row for has a number. Turned off, the numbers stay, so turning it on again finds
+///   the order it left.
+/// - **No run under way is stopped**: what is written takes hold the next time a seat is filled.
+///
+/// Answers the ranking as it now stands, beside the definition's. A value the launch already holds is
+/// not written again. Refused for a launch that has ended.
+pub fn launch_priority_set(
+    tx: &WriteTx<'_>,
+    launch_id: i64,
+    on: Option<bool>,
+    order: Option<&[i64]>,
+) -> Result<LaunchRanking> {
+    let before = launch_under_way(tx.conn(), launch_id, "the ranking of the roles")?;
+    let automation = read::automation(tx.conn(), before.automation_id)?
+        .ok_or_else(|| not_found("automation", before.automation_id))?;
+    let (pic, _) = definition(tx.conn(), &automation, ReadsFrom::Saved)?;
+    let ranked = match order {
+        Some(ids) => checked_launch_order(&pic, &automation, ids)?,
+        None => ranking_of(tx.conn(), &before, &pic)?.launch.order,
+    };
+    let on = on.unwrap_or(before.prioritized);
+    if on != before.prioritized {
+        let after = AutomationLaunch { prioritized: on, updated_at: Timestamp::now(), ..before.clone() };
+        crate::ops::emit_update(tx, record::automation_launch(&before), record::automation_launch(&after))?;
+    }
+    if order.is_some() || on {
+        for (n, role_id) in (1u32..).zip(&ranked) {
+            let role = pic.roles().iter().find(|r| r.id == *role_id).ok_or_else(|| not_found("role", *role_id))?;
+            launch_role_write(tx, &before, role, |row| row.priority = Some(n))?;
+        }
+        let now = Timestamp::now();
+        for row in read::automation_launch_roles(tx.conn(), launch_id)? {
+            if row.priority.is_none() || ranked.contains(&row.role_id) {
+                continue;
+            }
+            let after = AutomationLaunchRole { priority: None, updated_at: now, ..row.clone() };
+            crate::ops::emit_update(tx, record::automation_launch_role(&row), record::automation_launch_role(&after))?;
+        }
+    }
+    launch_ranking(tx.conn(), launch_id)
+}
+
+/// **The order `role_ids` names**, checked to name every role of `pic` once and nothing else, as the
+/// definition's ranking is written ([`crate::ops::automation::priority_order_set`]).
+fn checked_launch_order(pic: &Picture, automation: &Automation, role_ids: &[i64]) -> Result<Vec<i64>> {
+    let mut left: Vec<&AutomationRole> = pic.roles().iter().collect();
+    for &id in role_ids {
+        let Some(at) = left.iter().position(|r| r.id == id) else {
+            return Err(Error::invalid(format!(
+                "role '{id}' is named twice, or is not a role of automation '{}' as it was last saved — name \
+                 each of its roles once",
+                automation.name
+            )));
+        };
+        left.remove(at);
+    }
+    if let Some(left_out) = left.first() {
+        return Err(Error::invalid(format!(
+            "role '{}' of automation '{}' is left out — name each of its roles once",
+            left_out.name, automation.name
+        )));
+    }
+    Ok(role_ids.to_vec())
+}
+
+/// **Put the ranking of this launch's roles back at its definition's** — whether it is on, and the order,
+/// as the newest saved version of its automation gives them ([`launch_priority_set`]), and refused where
+/// that is.
+pub fn launch_priority_reset(tx: &WriteTx<'_>, launch_id: i64) -> Result<LaunchRanking> {
+    let defined = launch_ranking(tx.conn(), launch_id)?.defined;
+    launch_priority_set(tx, launch_id, Some(defined.on), Some(&defined.order))
+}
+
+/// **A launch that has not ended** — what its run limit, or the ranking of its roles, is changed on;
+/// `what` names which, for the refusal. A launch that does not exist is not_found (`AMB-D-986`).
+fn launch_under_way(conn: &Connection, launch_id: i64, what: &str) -> Result<AutomationLaunch> {
     let launch = read::automation_launch(conn, launch_id)?.ok_or_else(|| not_found("launch", launch_id))?;
     if launch.status == AutomationLaunchStatus::Ended {
         return Err(Error::invalid(format!(
-            "launch '{launch_id}' has ended — the most runs that go at once is changed on a launch under \
-             way, and the next one copies the definition"
+            "launch '{launch_id}' has ended — {what} is changed on a launch under way, and the next one \
+             copies the definition"
         )));
     }
     Ok(launch)

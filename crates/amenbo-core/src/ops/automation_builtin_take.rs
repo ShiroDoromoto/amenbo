@@ -2382,6 +2382,93 @@ mod tests {
         });
     }
 
+    /// **A launch copies the ranking of the newest saved version** (`AMB-D-1267`) — whether it is on and
+    /// each role's place — and it is changed on the launch alone, on and order in one write or apart, and
+    /// put back at the definition. An order that leaves a role out, names one twice or names one not
+    /// saved is refused. A role saved after the launch opened goes to its bottom. Once the launch ends it
+    /// reads as its definition again, and the next launch copies the definition afresh.
+    #[test]
+    fn a_launch_copies_the_ranking_and_changes_it_on_itself_alone() {
+        use crate::ops::automation_run::{
+            launch_headcount_set, launch_priority_reset, launch_priority_set, launch_ranking, launch_state, Ranking,
+        };
+        with_tx(|tx| {
+            let project = mk_project(tx, "amenbo");
+            let (automation, [(builder, _), (reviewer, _)]) = by_role(tx, project);
+            automation::prioritized_set(tx, automation.id, true).expect("rank them");
+            automation::priority_order_set(tx, automation.id, &[reviewer, builder]).expect("the reviewer first");
+            automation::version_add(tx, automation.id).expect("save it");
+            let launch = launched(tx, &automation).launch_id.expect("a launch");
+            let ranked = |on: bool, order: &[i64]| Ranking { on, order: order.to_vec() };
+            let defined = ranked(true, &[reviewer, builder]);
+
+            let read_back = launch_ranking(tx.conn(), launch).expect("read");
+            assert_eq!((read_back.defined, read_back.launch), (defined.clone(), defined.clone()), "copied");
+            assert!(read::automation_launch(tx.conn(), launch).expect("read").expect("the launch").prioritized);
+
+            let changed = launch_priority_set(tx, launch, Some(false), Some(&[builder, reviewer])).expect("apply");
+            assert_eq!((changed.defined, changed.launch), (defined.clone(), ranked(false, &[builder, reviewer])));
+            let definition: Vec<(i64, Option<u32>)> = read::automation_roles_of(tx.conn(), automation.id)
+                .expect("roles")
+                .iter()
+                .map(|r| (r.id, r.priority))
+                .collect();
+            assert_eq!(definition, [(builder, Some(2)), (reviewer, Some(1))], "the definition is left as it is");
+            assert!(read::automation(tx.conn(), automation.id).expect("read").expect("the automation").prioritized);
+
+            let state = launch_state(tx.conn(), launch).expect("the pane");
+            assert_eq!(state.ranking.launch, ranked(false, &[builder, reviewer]));
+            let places: Vec<u32> = state.roles.iter().map(|r| r.priority).collect();
+            assert_eq!(places, [1, 2], "each role's place is read while the ranking is off");
+
+            for wrong in [vec![builder], vec![builder, builder], vec![builder, reviewer, reviewer + 1000]] {
+                assert!(
+                    matches!(launch_priority_set(tx, launch, Some(true), Some(&wrong)), Err(crate::error::Error::Invalid(_))),
+                    "{wrong:?}",
+                );
+            }
+            assert_eq!(launch_ranking(tx.conn(), launch).expect("read").launch, ranked(false, &[builder, reviewer]));
+
+            let on = launch_priority_set(tx, launch, Some(true), None).expect("on again");
+            assert_eq!(on.launch, ranked(true, &[builder, reviewer]), "turned on, the order it left");
+            let moved = launch_priority_set(tx, launch, None, Some(&[reviewer, builder])).expect("reorder");
+            assert_eq!(moved.launch, ranked(true, &[reviewer, builder]), "on is left as it is");
+            launch_priority_set(tx, launch, Some(false), Some(&[builder, reviewer])).expect("change it again");
+            let reset = launch_priority_reset(tx, launch).expect("back to the definition");
+            assert_eq!(reset.launch, defined);
+            assert!(
+                matches!(launch_priority_set(tx, launch + 1000, Some(true), None), Err(crate::error::Error::NotFound(_))),
+                "a launch that does not exist (`AMB-D-986`)",
+            );
+
+            let carol = automation::role_add(tx, automation.id, NewRole { name: "Carol".into(), ..NewRole::default() })
+                .expect("a role")
+                .id;
+            automation::version_add(tx, automation.id).expect("save it");
+            let read_back = launch_ranking(tx.conn(), launch).expect("read");
+            assert_eq!(read_back.defined, ranked(true, &[reviewer, builder, carol]));
+            assert_eq!(read_back.launch, ranked(true, &[reviewer, builder, carol]), "a role saved since at the bottom");
+            let row = launch_headcount_set(tx, launch, carol, 2).expect("a headcount");
+            assert_eq!(row.priority, Some(3), "its row is written at the bottom");
+            let moved = launch_priority_set(tx, launch, None, Some(&[carol, builder, reviewer])).expect("reorder");
+            assert_eq!(moved.launch, ranked(true, &[carol, builder, reviewer]));
+
+            automation_stop::stop_launch(tx, launch).expect("stop");
+            let ended = launch_ranking(tx.conn(), launch).expect("read");
+            assert_eq!(ended.launch, ended.defined, "back at the definition");
+            assert!(matches!(launch_priority_set(tx, launch, Some(true), None), Err(crate::error::Error::Invalid(_))));
+            assert!(matches!(launch_priority_reset(tx, launch), Err(crate::error::Error::Invalid(_))));
+
+            // Carol starts nowhere, which the launch check refuses.
+            automation::role_delete(tx, carol).expect("take Carol out");
+            automation::prioritized_set(tx, automation.id, false).expect("unranked");
+            automation::version_add(tx, automation.id).expect("save it");
+            ours(tx, "b", &automation, None);
+            let next = launched(tx, &automation).launch_id.expect("a launch of its own");
+            assert_eq!(launch_ranking(tx.conn(), next).expect("read").launch, ranked(false, &[reviewer, builder]), "copied afresh");
+        });
+    }
+
     /// **A launch with nothing to take is not topped up**, and it stays open past its last run until a
     /// person stops it: a task that turns up later starts a run in it.
     #[test]

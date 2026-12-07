@@ -951,6 +951,7 @@ pub(super) fn automation_launch_row(r: &Row) -> rusqlite::Result<AutomationLaunc
         started_by_kind: enum_opt(r, C.started_by_kind, ActorKind::parse)?,
         ended_at: ts_opt(r, C.ended_at)?,
         run_limit: run_limit(get(r, C.run_limit)?)?,
+        prioritized: get(r, C.prioritized)?,
         created_at,
         updated_at,
     })
@@ -968,6 +969,10 @@ pub(super) fn automation_launch_role_row(r: &Row) -> rusqlite::Result<Automation
             u32::try_from(n).map_err(|_| bad(format!("bad headcount {n}")))?
         },
         held: get(r, C.held)?,
+        priority: {
+            let n: Option<i64> = get(r, C.priority)?;
+            n.map(|n| u32::try_from(n).map_err(|_| bad(format!("bad priority {n}")))).transpose()?
+        },
         created_at,
         updated_at,
     })

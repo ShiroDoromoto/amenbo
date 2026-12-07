@@ -1837,6 +1837,14 @@ pub const STEPS: &[Step] = &[
         // are rewritten, and no task is touched.
         apply: Apply::Custom(let_the_roles_be_ranked),
     },
+    Step {
+        to: 171,
+        name: "add automation_launch.prioritized and automation_launch_role.priority, the ranking a launch holds",
+        // `AMB-D-1267`. **Every launch already there is unranked and numbers no role**, so a launch under
+        // way goes on as it did. A launch opened from now on copies the ranking of the newest saved
+        // version. No task is touched.
+        apply: Apply::Custom(let_a_launch_rank_its_roles),
+    },
 ];
 
 /// v169: **`automation_trigger.waiting_since` is dropped**, and **`automation_pending_start` gains
@@ -1870,6 +1878,24 @@ fn let_a_pending_start_wait_in_place_of_its_trigger(ctx: &Ctx<'_>) -> Result<()>
             "ALTER TABLE automation_pending_start ADD COLUMN incident_task_id BIGINT REFERENCES task(id) \
              ON DELETE SET NULL ON UPDATE CASCADE DEFERRABLE INITIALLY DEFERRED;",
         )?;
+    }
+    Ok(())
+}
+
+/// v171: the ranking a launch holds (`AMB-D-1267`) — `prioritized` on the launch
+/// (`automation_launch`) and `priority` on each of its roles (`automation_launch_role`), copied from the
+/// newest saved version as a launch opens, as `run_limit` and `headcount` are. 0 and NULL on every row
+/// already there: unranked, and no role numbered. Added only where they are not there yet, v68's guard
+/// and for v53's reason.
+fn let_a_launch_rank_its_roles(ctx: &Ctx<'_>) -> Result<()> {
+    let tx = ctx.tx;
+    if !column_names(tx, "automation_launch")?.iter().any(|c| c == "prioritized") {
+        tx.execute_batch(
+            "ALTER TABLE automation_launch ADD COLUMN prioritized BOOLEAN NOT NULL DEFAULT 0 CHECK(prioritized IN (0, 1));",
+        )?;
+    }
+    if !column_names(tx, "automation_launch_role")?.iter().any(|c| c == "priority") {
+        tx.execute_batch("ALTER TABLE automation_launch_role ADD COLUMN priority BIGINT;")?;
     }
     Ok(())
 }
@@ -17162,11 +17188,17 @@ mod tests {
             })
             .unwrap();
         assert_eq!(version, (1, "[]".to_string(), None));
-        let launch = crate::store_engine::read::automation_launch(engine.conn(), 1).unwrap().expect("the launch");
-        assert_eq!(
-            (launch.status, launch.started_by_kind, launch.run_limit),
-            (crate::model::AutomationLaunchStatus::Running, Some(crate::model::ActorKind::Human), None),
-        );
+        let launch = |engine: &StoreEngine| -> (String, Option<String>, Option<u32>) {
+            engine
+                .conn()
+                .query_row(
+                    "SELECT status, started_by_kind, run_limit FROM automation_launch WHERE id = 1",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap()
+        };
+        assert_eq!(launch(&engine), ("running".to_string(), Some("human".to_string()), None));
         engine
             .conn()
             .execute_batch(
@@ -17175,8 +17207,7 @@ mod tests {
                  UPDATE automation_launch SET run_limit = 2 WHERE id = 1;",
             )
             .unwrap();
-        let launch = crate::store_engine::read::automation_launch(engine.conn(), 1).unwrap().expect("the launch");
-        assert_eq!(launch.run_limit, Some(2));
+        assert_eq!(launch(&engine).2, Some(2));
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -17223,6 +17254,49 @@ mod tests {
         assert!(crate::store_engine::read::automation(engine.conn(), 1).unwrap().expect("the automation").prioritized);
         let role = crate::store_engine::read::automation_role(engine.conn(), 1).unwrap().expect("the role");
         assert_eq!(role.priority, Some(1));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// v171: a launch and its roles written at v170 are kept as they were, unranked and with no role
+    /// numbered — read back through the registry — and each may then be ranked.
+    #[test]
+    fn a_launch_and_its_roles_are_unranked_until_ranked_at_v171() {
+        let dir = scratch("launch-ranking");
+        let engine = store_at(&dir, 170);
+        let at = "2026-12-07T00:00:00Z";
+        engine
+            .conn()
+            .execute_batch(&format!(
+                r#"INSERT INTO project (id, name) VALUES (1, 'A');
+                 INSERT INTO automation (id, project_id, name, notes, run_limit, prioritized, order_key,
+                                         created_at, updated_at)
+                 VALUES (1, 1, 'auto', 'メモ', 2, 1, 'a0', '{at}', '{at}');
+                 INSERT INTO automation_launch (id, automation_id, project_id, status, run_limit, created_at,
+                                                updated_at)
+                 VALUES (1, 1, 1, 'running', 2, '{at}', '{at}');
+                 INSERT INTO automation_launch_role (id, launch_id, role_id, headcount, created_at, updated_at)
+                 VALUES (1, 1, 7, 3, '{at}', '{at}');"#
+            ))
+            .unwrap();
+
+        run(&engine, &dir, steps_through(171), &mut crate::progress::ignore).unwrap();
+
+        assert_eq!(engine.format_version().unwrap(), 171);
+        let launch = crate::store_engine::read::automation_launch(engine.conn(), 1).unwrap().expect("the launch");
+        assert_eq!((launch.run_limit, launch.prioritized), (Some(2), false));
+        let rows = crate::store_engine::read::automation_launch_roles(engine.conn(), 1).unwrap();
+        let rows: Vec<(i64, u32, Option<u32>)> = rows.iter().map(|r| (r.role_id, r.headcount, r.priority)).collect();
+        assert_eq!(rows, [(7, 3, None)]);
+        engine
+            .conn()
+            .execute_batch(
+                "UPDATE automation_launch SET prioritized = 1 WHERE id = 1;
+                 UPDATE automation_launch_role SET priority = 1 WHERE id = 1;",
+            )
+            .unwrap();
+        assert!(crate::store_engine::read::automation_launch(engine.conn(), 1).unwrap().expect("the launch").prioritized);
+        let rows = crate::store_engine::read::automation_launch_roles(engine.conn(), 1).unwrap();
+        assert_eq!(rows[0].priority, Some(1));
         std::fs::remove_dir_all(&dir).ok();
     }
 

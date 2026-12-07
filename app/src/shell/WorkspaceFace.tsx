@@ -38,6 +38,7 @@ import { fileUnderAny } from "../files/fileUnder";
 import { composeStartsOpen } from "../core/composeStartsOpen";
 import { RefNavProvider, useLedgerNav } from "../core/refNav";
 import { showRolesOf } from "./runFaces";
+import { forgetDeskOrdersBut } from "./deskOrders";
 import { isBlankSpaceClose } from "./outsideClose";
 import { useHandDrag } from "../files/handDrag";
 import { Icon } from "../components/Icon";
@@ -1006,6 +1007,11 @@ export function WorkspaceFace({
     const left = liveLaunches.filter((one) => !droppedLaunches.current.has(one.launch));
     setLayout((was) => stoodForLaunches(was, left));
   }, [settled, liveLaunches]);
+  // **A launch no longer going has its desks' order forgotten** (`./deskOrders`): ended, or stopped as
+  // its pane was taken away — whatever project the reader is looking at.
+  useEffect(() => {
+    if (liveLaunches !== undefined) forgetDeskOrdersBut(liveLaunches.map((one) => one.launch));
+  }, [liveLaunches]);
 
   /**
    * Hand a file the panel is showing to the pane the reader is working in — the reverse of

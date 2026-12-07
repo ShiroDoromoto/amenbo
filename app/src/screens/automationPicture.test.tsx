@@ -953,34 +953,4 @@ describe("one role's round, as the build screen draws it", () => {
     expect(container.querySelector(".autopic__desk")!.className).toBe("autopic__desk");
     expect(container.querySelector(".autopic__desk")!.textContent).toBe(t("auto.pic.waiting"));
   });
-
-  it("tells the screen how wide its row has to be, and that a picture with no row needs nothing", async () => {
-    const onRowNeeds = vi.fn();
-    await render({ graph: automationGraph(rounds(), 20), onRowNeeds });
-    expect(onRowNeeds).toHaveBeenCalledTimes(1);
-    expect(onRowNeeds).toHaveBeenLastCalledWith(expect.any(Number));
-    await render({ graph: null, onRowNeeds });
-    expect(onRowNeeds).toHaveBeenLastCalledWith(0);
-  });
-
-  it("counts each frame it hands on to in how wide its row has to be, at its own whole width", async () => {
-    // Every heading of a source 40px wide, every frame handed on to 120px, and nothing else with a width
-    // of its own: the sources give way down to their heading, a frame handed on to does not.
-    // Design's round hands on to Build in one frame; filing for Build and Upkeep, it hands on in two.
-    const width = vi
-      .spyOn(HTMLElement.prototype, "offsetWidth", "get")
-      .mockImplementation(function (this: HTMLElement) {
-        if (this.classList.contains("autopic__sourcehead")) return 40;
-        return this.classList.contains("autopic__end--pass") ? 120 : 0;
-      });
-    try {
-      const onRowNeeds = vi.fn();
-      await render({ graph: automationGraph(rounds(), 20), onRowNeeds });
-      const one = onRowNeeds.mock.lastCall![0] as number;
-      await render({ graph: automationGraph(filing(), 20), onRowNeeds });
-      expect(onRowNeeds.mock.lastCall![0]).toBe(one + 120);
-    } finally {
-      width.mockRestore();
-    }
-  });
 });

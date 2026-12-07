@@ -8,7 +8,7 @@
 // **Two places, each named on the screen**: "how it works", the picked role's round drawn from its
 // waiting tasks — or, for a role started by a trigger, from the triggers aimed at it (`AMB-D-1127`) —
 // with no entry common to the automation (`./AutomationPicture`, `AMB-D-1123`), which
-// stands between the role's head and its agent and model; and
+// stands under the picked role's cards and the triggers aimed at it; and
 // "placement", what the pressed spot holds (`./AutomationStepPanel`), which is the panel's reading of
 // a press on a box. The press that starts a run is not a place of its
 // own: it stands at the far end of the head (`AMB-T-5523`).
@@ -95,36 +95,44 @@
 // it is open the panel is the test's and the picture marks the box of the step it stands on; pressing
 // a box leaves it for that box's panel, as any other panel is left.
 //
-// **The roles stand down the left** (`./AutomationRoles`): the list with each one's step count and
-// the press that adds one, and over the picture the head of the one picked — its name, where it stands
-// in the list, and the agent and model its steps fall back to (`AMB-D-960`). They are written to the
-// draft like the rest. Under the picture, each step of the round an agent works through on its own —
-// not a script step nor one that asks a person — with the agent and model that carry it out, the ones
-// a step chose for itself marked (`./AutomationRoleCarriers`).
+// **Under the head, two tabs: "Roles" and "Whole"** (`AMB-D-1265`). An automation with many roles
+// listed each role's headcount and triggers in one column beside the picture, and the screen ran long;
+// so what is one role's is shown one role at a time, and what is across the roles on a tab of its own.
+// The screen opens on "Roles".
 //
-// **What the automation holds as a whole stands down the right** (`./AutomationSettings`): who a
-// failed round is filed to, its triggers, and how many each role has, each in a box of its own. They
-// are about none of the roles in particular, or about all of them at once, so they stand beside the
-// left and the middle rather than in either. Pressing a trigger opens its card in the middle, where the
-// picture stands (`./AutomationTrigger`), until the card is closed or a role is picked on the left. The
-// headcount box ends on the head's own "Save" and "Discard changes", held back on the same terms.
+// **The "Roles" tab** (`./AutomationRoles`): the roles down the left, each with how many it has, and
+// the press that adds one; beside them the head of the one picked, its three cards — how its round
+// starts, how many it has, and the agent and model its steps fall back to (`AMB-D-960`), which opens
+// the table of every step's (`./AutomationRoleCarriers`) — the triggers aimed at it, and the picture of
+// how it works. Pressing a trigger, or adding one aimed at the role, opens its card there in place of
+// the role's (`./AutomationTrigger`), until the card is closed or a role is picked on the left.
+//
+// **The "Whole" tab** holds only what is across the roles: the table of roles — a press on a row picks
+// that role on the "Roles" tab — with the triggers aimed at no role under it, and down the right the
+// most runs that go at once and who a failed round is filed to (`./AutomationSettings`). Everything on
+// both tabs is written to the draft, or to the settings kept apart from it, like the rest.
 //
 // **The head says what is saved** (`./AutomationSaved`, `AMB-D-1005`): nothing yet, changes not
 // saved, or the version saved last and when. A write still marks the field it came from.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AutomationAboutPanel, AutomationNameField } from "./AutomationAboutPanel";
 import { Panel } from "./AutomationActionBuildScreen";
 import { AutomationLibraryPanel, placeKey, type PlaceTarget } from "./AutomationLibraryPanel";
 import { AutomationPicture } from "./AutomationPicture";
-import { AutomationRoleHead, AutomationRoleList, AutomationRoleWho } from "./AutomationRoles";
-import { AutomationRoleCarriers } from "./AutomationRoleCarriers";
+import {
+  AutomationRoleCards,
+  AutomationRoleHead,
+  AutomationRoleList,
+  AutomationRoleTable,
+  AutomationRoleTriggers,
+} from "./AutomationRoles";
 import { automationGraph, pictureOrder } from "./automationLayout";
 import { useAgents } from "./automationPanel";
 import { AutomationActionMake } from "./AutomationActionMake";
 import { AutomationActionOver } from "./AutomationActionOver";
 import { AutomationHeldBy } from "./AutomationHeldBy";
 import { useSaved } from "./AutomationSaved";
-import { AutomationSettings, useHeldNumbers } from "./AutomationSettings";
+import { AutomationLooseTriggers, AutomationSettings, useHeldNumbers } from "./AutomationSettings";
 import { AutomationStepPanel } from "./AutomationStepPanel";
 import { AutomationTestPane, useAutomationTestRun } from "./AutomationTestPane";
 import { AutomationTrigger } from "./AutomationTrigger";
@@ -188,48 +196,19 @@ function mendedIn(
   return MENDED_IN_ACTION.has(block.code) ? { action: box.actionId } : null;
 }
 
-/**
- * **Whether the screen's three places go one under another** — the roles over the middle, what the
- * automation holds as a whole under it — because the picked role's row (`needs`, from the picture)
- * does not fit the middle beside them. The mock puts them so where the screen is narrow; here narrow
- * is narrower than the round needs, so its actions are read left to right in one row across the whole
- * width rather than scrolled. The width the two sides take is measured while they stand beside the
- * middle and kept for while they do not, so the screen goes back beside them once that width is there.
- */
-function useStacked(needs: number | undefined, pictureShown: boolean) {
-  const frameRef = useRef<HTMLDivElement | null>(null);
-  const canvasRef = useRef<HTMLDivElement | null>(null);
-  const [stacked, setStacked] = useState(false);
-  const stackedNow = useRef(false);
-  const sides = useRef(0);
-  useEffect(() => {
-    const frame = frameRef.current;
-    const canvas = canvasRef.current;
-    if (frame === null || canvas === null || needs === undefined || typeof ResizeObserver === "undefined") return;
-    const decide = () => {
-      const style = getComputedStyle(canvas);
-      const room = canvas.clientWidth - (Number.parseFloat(style.paddingLeft) || 0) - (Number.parseFloat(style.paddingRight) || 0);
-      if (!stackedNow.current) sides.current = frame.clientWidth - room;
-      stackedNow.current = frame.clientWidth - sides.current < needs;
-      setStacked(stackedNow.current);
-    };
-    decide();
-    // The middle is watched too: once the sides stand beside it again, what they take is measured anew.
-    const sized = new ResizeObserver(decide);
-    sized.observe(frame);
-    sized.observe(canvas);
-    return () => sized.disconnect();
-    // A trigger's card stands where the picture does, so the middle is watched anew once it is back.
-  }, [needs, pictureShown]);
-  return { frameRef, canvasRef, stacked };
-}
-
 /** What the panel is showing, if anything. */
 type Showing =
   | { kind: "box"; id: number }
   | { kind: "library"; target: PlaceTarget }
   | { kind: "about" }
   | { kind: "test" };
+
+/** The build screen's two tabs: one role at a time, or what is across the roles. */
+type Tab = "role" | "all";
+const TABS: { id: Tab; label: () => string }[] = [
+  { id: "role", label: () => t("auto.build.roles") },
+  { id: "all", label: () => t("auto.build.all") },
+];
 
 export function AutomationBuildScreen({
   id, projectId, workspaceOpen, openingBox, onBack, onOpenAction, onGoToRun,
@@ -277,18 +256,25 @@ export function AutomationBuildScreen({
   const putForYou = (placed: number[]) => {
     if (placed.length > 0) setForYou((was) => new Set([...was, ...placed]));
   };
+  // The tab shown under the head: "Roles" until another is pressed.
+  const [tab, setTab] = useState<Tab>("role");
   // The role picked on the left, which what is built in the middle is for. None picked is the first,
   // and one that is gone — taken off, or only on a draft that was discarded — falls back to it too.
   const [roleId, setRoleId] = useState<number | null>(null);
   const role = automation?.roles.find((one) => one.id === roleId) ?? automation?.roles[0];
-  // The trigger whose card stands in the middle: one written, by its id, or a new one. One taken away
-  // meanwhile closes its card.
-  const [triggerOpen, setTriggerOpen] = useState<{ id: number } | "new" | null>(null);
+  // The trigger whose card stands beside the roles: one written, by its id, or a new one, aimed at the
+  // role it was added from. One taken away meanwhile closes its card.
+  const [triggerOpen, setTriggerOpen] = useState<{ id: number } | { new: number | undefined } | null>(null);
   const openTrigger =
-    triggerOpen === null || triggerOpen === "new"
+    triggerOpen === null || "new" in triggerOpen
       ? undefined
       : automation?.triggers.find((one) => one.id === triggerOpen.id);
-  const triggerShown = triggerOpen === "new" || openTrigger !== undefined;
+  const triggerShown = (triggerOpen !== null && "new" in triggerOpen) || openTrigger !== undefined;
+  const pickRole = (id: number) => {
+    setRoleId(id);
+    setTriggerOpen(null);
+    setTab("role");
+  };
   // The picture in the middle is that role's round from its waiting tasks — where they come from, what
   // it files for other roles (`automationGraph`) — laid out again only when the definition, the role,
   // the agents or what core put on for the reader change. A step that chose its own agent names it on
@@ -298,10 +284,6 @@ export function AutomationBuildScreen({
     () => automationGraph(automation, role?.id, (id) => agents.find((one) => one.id === id)?.label ?? id, forYou),
     [automation, role?.id, agents, forYou],
   );
-  // How wide that round's row has to be, as the picture tells it, and whether the three places go one
-  // under another to give it that.
-  const [rowNeeds, setRowNeeds] = useState<number | undefined>(undefined);
-  const { frameRef, canvasRef, stacked } = useStacked(rowNeeds, !triggerShown);
   // A role just added is picked once it is in the list: it goes after the roles already there, so it
   // is the last once the list is longer than it was at the press.
   const [addedAt, setAddedAt] = useState<number | null>(null);
@@ -339,7 +321,7 @@ export function AutomationBuildScreen({
   const saved = useSaved(
     automation === null ? null : { saved: automation.saved, unsaved: automation.unsaved },
   );
-  // The headcounts and the run limit stepped down the right and not yet written (`AMB-D-1189`): "Save"
+  // The headcounts and the run limit stepped on either tab and not yet written (`AMB-D-1189`): "Save"
   // writes them first, "Discard changes" drops them, and a number typed out of range holds "Save" back.
   const held = useHeldNumbers(id, automation, saved.fromHere);
   const [keeping, setKeeping] = useState(false);
@@ -557,88 +539,122 @@ export function AutomationBuildScreen({
         />
       )}
 
-      <div className="actbuild__frame" ref={frameRef}>
-        <div className={stacked ? "actbuild__body actbuild__body--stacked" : "actbuild__body"}>
-          {automation !== null && (
-            <AutomationRoleList
-              automation={automation}
-              pickedId={role?.id ?? null}
-              onPick={(id) => {
-                setRoleId(id);
-                setTriggerOpen(null);
-              }}
-              onAdded={setAddedAt}
-            />
-          )}
-          <div className="actbuild__main">
-            {automation !== null && triggerShown ? (
-              <AutomationTrigger
-                // Another trigger opened is another card, with nothing typed for the last one.
-                key={openTrigger?.id ?? "new"}
-                automation={automation}
-                trigger={openTrigger}
-                onClose={() => setTriggerOpen(null)}
-              />
-            ) : (
-              <>
-                {automation !== null && role !== undefined && (
-                  <AutomationRoleHead
-                    key={role.id}
-                    automation={automation}
-                    role={role}
-                    onRemoved={() => setRoleId(null)}
-                    onOpenTrigger={(trigger) => setTriggerOpen({ id: trigger.id })}
-                  />
-                )}
-                <div className="actbuild__canvashead">
-                  <span className="actbuild__sec">{t("auto.build.picture")}</span>
-                </div>
-                <div className="actbuild__canvas" ref={canvasRef}>
-                  <AutomationPicture
-                    graph={roundGraph}
-                    onRowNeeds={setRowNeeds}
-                    selectedBoxId={testing !== null ? test.marked : pressed?.id}
-                    onPickBox={(box) => setShowing({ kind: "box", id: box })}
-                    onInsert={(edgeId) => setShowing({ kind: "library", target: { edgeId } })}
-                    onOpenExit={({ boxId, exitName }) => setShowing({ kind: "library", target: { fromId: boxId, exitName } })}
-                  />
-                  {role !== undefined && role.entryPlacementId === undefined && role.startsBy === "task" && (
-                    <button type="button" className="btn btn--primary" onClick={() => startRole(role.id)}>
-                      {tf("auto.pic.roleStart", { name: t("auto.bi.takeTask.name") })}
-                    </button>
-                  )}
-                  {role !== undefined && role.entryPlacementId === undefined && role.startsBy === "trigger" && (
-                    <button
-                      type="button"
-                      className="btn btn--primary"
-                      onClick={() => setShowing({ kind: "library", target: { roleStart: role.id } })}
-                    >
-                      {t("auto.pic.roleStartPlace")}
-                    </button>
-                  )}
-                  {role !== undefined && startRefused?.role === role.id && (
-                    <span className="actpanel__refused" role="alert">{startRefused.text}</span>
-                  )}
-                </div>
-                {automation !== null && role !== undefined && (
-                  <>
-                    <AutomationRoleWho key={role.id} automation={automation} role={role} />
-                    <AutomationRoleCarriers automation={automation} graph={roundGraph} />
-                  </>
-                )}
-              </>
-            )}
-          </div>
-          {automation !== null && (
-            <AutomationSettings
-              automation={automation}
-              held={held}
-              draft={{ save, discard: () => void discard(), canSave, canDiscard }}
-              onOpenTrigger={(trigger) => setTriggerOpen(trigger === undefined ? "new" : { id: trigger.id })}
-            />
-          )}
-        </div>
+      <div className="actbuild__tabs" role="tablist" aria-label={automation?.name ?? ""}>
+        {TABS.map((one) => (
+          <button
+            key={one.id}
+            type="button"
+            role="tab"
+            className="actbuild__tab"
+            aria-selected={tab === one.id}
+            onClick={() => setTab(one.id)}
+          >
+            {one.label()}
+          </button>
+        ))}
       </div>
+
+      {tab === "role" ? (
+        <div className="actbuild__frame" role="tabpanel">
+          <div className="actbuild__body">
+            {automation !== null && (
+              <AutomationRoleList
+                automation={automation}
+                held={held}
+                pickedId={role?.id ?? null}
+                onPick={pickRole}
+                onAdded={setAddedAt}
+              />
+            )}
+            <div className="actbuild__main">
+              {automation !== null && triggerShown ? (
+                <AutomationTrigger
+                  // Another trigger opened is another card, with nothing typed for the last one; so is a
+                  // new one added from another role.
+                  key={openTrigger?.id ?? `new-${triggerOpen !== null && "new" in triggerOpen ? triggerOpen.new : ""}`}
+                  automation={automation}
+                  trigger={openTrigger}
+                  roleId={triggerOpen !== null && "new" in triggerOpen ? triggerOpen.new : undefined}
+                  onClose={() => setTriggerOpen(null)}
+                />
+              ) : (
+                <>
+                  {automation !== null && role !== undefined && (
+                    <>
+                      <AutomationRoleHead
+                        key={role.id}
+                        automation={automation}
+                        role={role}
+                        onRemoved={() => setRoleId(null)}
+                      />
+                      <AutomationRoleCards
+                        key={`cards-${role.id}`}
+                        automation={automation}
+                        role={role}
+                        held={held}
+                        graph={roundGraph}
+                      />
+                      <AutomationRoleTriggers
+                        automation={automation}
+                        role={role}
+                        onOpen={(trigger) => setTriggerOpen({ id: trigger.id })}
+                        onAdd={() => setTriggerOpen({ new: role.id })}
+                      />
+                    </>
+                  )}
+                  <div className="autocard autocard--picture">
+                    <div className="actbuild__canvashead">
+                      <span className="autocard__label">{t("auto.build.picture")}</span>
+                    </div>
+                    <div className="actbuild__canvas">
+                      <AutomationPicture
+                        graph={roundGraph}
+                        selectedBoxId={testing !== null ? test.marked : pressed?.id}
+                        onPickBox={(box) => setShowing({ kind: "box", id: box })}
+                        onInsert={(edgeId) => setShowing({ kind: "library", target: { edgeId } })}
+                        onOpenExit={({ boxId, exitName }) => setShowing({ kind: "library", target: { fromId: boxId, exitName } })}
+                      />
+                      {role !== undefined && role.entryPlacementId === undefined && role.startsBy === "task" && (
+                        <button type="button" className="btn btn--primary" onClick={() => startRole(role.id)}>
+                          {tf("auto.pic.roleStart", { name: t("auto.bi.takeTask.name") })}
+                        </button>
+                      )}
+                      {role !== undefined && role.entryPlacementId === undefined && role.startsBy === "trigger" && (
+                        <button
+                          type="button"
+                          className="btn btn--primary"
+                          onClick={() => setShowing({ kind: "library", target: { roleStart: role.id } })}
+                        >
+                          {t("auto.pic.roleStartPlace")}
+                        </button>
+                      )}
+                      {role !== undefined && startRefused?.role === role.id && (
+                        <span className="actpanel__refused" role="alert">{startRefused.text}</span>
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : (
+        automation !== null && (
+          <div className="autoall" role="tabpanel">
+            <div className="autoall__main">
+              <AutomationRoleTable automation={automation} held={held} onOpen={pickRole} />
+              <AutomationLooseTriggers
+                automation={automation}
+                onOpen={(trigger) => {
+                  setTriggerOpen({ id: trigger.id });
+                  setTab("role");
+                }}
+              />
+            </div>
+            <AutomationSettings automation={automation} held={held} />
+          </div>
+        )
+      )}
 
       {automation !== null && showing?.kind === "library" && (
         <Panel

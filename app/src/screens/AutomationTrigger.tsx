@@ -1,10 +1,11 @@
 // **An automation's trigger, written on a card in the build screen's middle** — what files a task
 // without a person, or starts a run of this automation directly, and what it hands on (`AMB-D-1133`).
-// The build screen's right column asks for it (`./AutomationSettings`), and the screen draws the card
-// where the picture stands (`./AutomationBuildScreen`); the card itself stands alone, given the
-// automation and the trigger to open, or none for a new one, and told when it is done. Beside it stand
-// the automation's triggers in a line each and what this one hands on, so more than one can be read
-// side by side with it.
+// A role's card of triggers asks for it (`./AutomationRoles`), and so does the "Whole" tab for one
+// aimed at no role (`./AutomationSettings`); the screen draws the card where the role's cards and
+// picture stand (`./AutomationBuildScreen`). The card itself stands alone, given the automation and the
+// trigger to open, or none for a new one — aimed at the role it was asked for from — and told when it
+// is done. Beside it stand the automation's triggers in a line each and what this one hands on, so more
+// than one can be read side by side with it.
 //
 // **Its head names the trigger, says whether it is on and when it last filed a task** — or, aimed at a
 // role started by a trigger, when it last started a run (core moves the same instant for both). The
@@ -222,9 +223,10 @@ export function joinFilter(status: string, rest: string): string {
   return [status === "" ? "" : `status:${status}`, rest.trim()].filter((one) => one !== "").join(" ");
 }
 
-/** The form a trigger opens with: the one written, or a new one that files every hour. A condition
- *  not yet written starts counting the tasks still to do, worked under any role. */
-export function formOf(trigger: AutomationTriggerDto | undefined): TriggerForm {
+/** The form a trigger opens with: the one written, or a new one that files every hour, aimed at
+ *  `roleId` where it is given. A condition not yet written starts counting the tasks still to do,
+ *  worked under any role. */
+export function formOf(trigger: AutomationTriggerDto | undefined, roleId?: number): TriggerForm {
   const condition = trigger?.condition;
   const filter = condition === undefined ? { status: "todo", rest: "" } : splitFilter(condition.filter);
   return {
@@ -246,7 +248,7 @@ export function formOf(trigger: AutomationTriggerDto | undefined): TriggerForm {
     key: trigger?.task.kind === "fixed" ? (trigger.task.key ?? "") : "",
     path: trigger?.task.kind === "file" ? trigger.task.path : "",
     writer: boxesOf(trigger?.task.kind === "script" ? trigger.task.script : undefined),
-    roleId: trigger?.roleId ?? null,
+    roleId: trigger === undefined ? (roleId ?? null) : (trigger.roleId ?? null),
     values: trigger?.values ?? [],
     priority: trigger?.priority ?? null,
   };
@@ -512,6 +514,17 @@ export function whenLine(trigger: AutomationTriggerDto, roles: readonly Automati
   // "Tasks" is the condition with nothing else, so it is named by the condition alone.
   if (trigger.when.kind === "tasks" && below !== null) return below;
   return below === null ? when : `${when} ・ ${below}`;
+}
+
+/**
+ * **A trigger as its box on either tab of the build screen says it**: its name with when it files a
+ * task, or when it files one alone where it has no name. One way on both, so a trigger reads the same
+ * on its role's card and under the table of roles.
+ */
+export function triggerLabel(trigger: AutomationTriggerDto, roles: readonly AutomationRoleDto[]): string {
+  const name = trigger.name.trim();
+  const when = whenLine(trigger, roles);
+  return name === "" ? when : tf("auto.build.roleTrigger", { name, when });
 }
 
 /** What the task the trigger files says, as far as it can be read before it is filed. */
@@ -974,17 +987,20 @@ let nextTryTag = 1;
 export function AutomationTrigger({
   automation,
   trigger,
+  roleId,
   onSaved,
   onClose,
 }: {
   automation: AutomationDetailDto;
   /** The trigger to rewrite, or none to add one. */
   trigger?: AutomationTriggerDto;
+  /** The role a new trigger is aimed at to begin with. */
+  roleId?: number;
   /** The trigger is written, or taken away. */
   onSaved?: () => void;
   onClose: () => void;
 }) {
-  const [form, setForm] = useState<TriggerForm>(() => formOf(trigger));
+  const [form, setForm] = useState<TriggerForm>(() => formOf(trigger, roleId));
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
   /** What the last try said, and the form it tried — shown only while the card still holds that form. */

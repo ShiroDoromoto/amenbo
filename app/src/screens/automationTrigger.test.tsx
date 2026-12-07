@@ -218,6 +218,11 @@ describe("the form and what it sends", () => {
     });
   });
 
+  it("aims a new trigger at the role it is added from, and leaves one written aimed where it was", () => {
+    expect(inputOf(formOf(undefined, 1)).roleId).toBe(1);
+    expect(inputOf(formOf(written, 1)).roleId).toBe(2);
+  });
+
   it("sends a trigger already written back as it was", () => {
     expect(inputOf(formOf(written))).toEqual({
       name: written.name,

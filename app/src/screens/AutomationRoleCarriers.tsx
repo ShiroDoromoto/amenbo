@@ -1,6 +1,7 @@
-// The table under the picked role's default agent and model on the build screen: every step the role's
-// round reaches, with the agent and model that carry it out there (`AMB-D-960`). It has no heading of
-// its own; it goes on from the "Agent and model" one above it.
+// The table under the picked role's cards on the build screen's "Roles" tab: every step the role's
+// round reaches, with the agent and model that carry it out there (`AMB-D-960`). It opens from the
+// "Agent and model" card's count of steps that chose for themselves (`./AutomationRoles`), and has no
+// heading of its own.
 //
 // **The rows go in the picture's order** (`pictureOrder`), placement by placement, and each
 // placement's steps in their display order. A reader can then go down the table and along the

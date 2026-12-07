@@ -2784,7 +2784,8 @@ pub enum AutomationCmd {
     },
 
     /// How many go in one launch, beside its definition: whether it is running, paused or ended, the
-    /// most runs that go at once, all its roles together, and for each role the headcount the definition
+    /// most runs that go at once, all its roles together, whether its roles are ranked and in what order
+    /// beside its definition's, and for each role its place in that ranking, the headcount the definition
     /// gives it, the one this launch holds, the runs under way, the seats still to go after it was
     /// lowered, and whether it is stopped once its task is done — and under each role, the tasks
     /// waiting for it to take and what waits on a person where none is. A run names its launch
@@ -2834,6 +2835,31 @@ pub enum AutomationCmd {
     /// Put this launch back at its definition's most runs that go at once — what `launch-limit-set` set
     /// is let go, as lowering or raising it would be
     LaunchLimitReset {
+        /// launch id
+        launch: i64,
+    },
+    /// Change the ranking of this launch's roles alone — whether they are ranked, the order, or both
+    /// at once. The definition is left as it is, and the next launch copies it again. No run under way is
+    /// stopped: the new ranking picks who takes the next seat the run limit frees. With no run limit it
+    /// is kept, and decides nothing
+    LaunchPrioritySet {
+        /// launch id
+        launch: i64,
+        /// rank the roles in this order, the first the top: every role of the automation once, by id
+        /// (one left out or named twice is refused, and nothing is written)
+        #[arg(long, value_name = "ROLE_ID,…", value_delimiter = ',', required_unless_present_any = ["on", "off"])]
+        order: Option<Vec<i64>>,
+        /// rank the roles: where the run limit holds them back, the role higher in the ranking takes
+        /// the next seat
+        #[arg(long, conflicts_with = "off")]
+        on: bool,
+        /// stop ranking the roles: the longest waiting takes the next seat. The order is kept
+        #[arg(long)]
+        off: bool,
+    },
+    /// Put the ranking of this launch's roles back at its definition's — whether they are ranked and
+    /// the order both; what `launch-priority-set` set is let go
+    LaunchPriorityReset {
         /// launch id
         launch: i64,
     },

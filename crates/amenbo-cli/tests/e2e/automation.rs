@@ -1879,6 +1879,72 @@ fn the_most_runs_at_once_is_set_on_the_automation_and_changed_on_the_launch_alon
     cli.run(&["automation", "cancel", &run, "--force", "--json"]);
 }
 
+/// **The ranking of the roles is changed on the launch alone** (`AMB-D-1267`): the launch copies the
+/// saved version's, `launch-priority-set` turns it on or off and orders the roles for that launch with the
+/// definition left as it is — `launch-show` says both — and `launch-priority-reset` puts it back. An order
+/// that names a role twice or one not of the automation is refused with nothing written; --on with --off,
+/// or none of the three, is refused by the command line; a launch that does not exist is not_found.
+#[test]
+fn the_ranking_of_the_roles_is_changed_on_the_launch_alone() {
+    let cli = Cli::new();
+    let _app = cli.the_app_up();
+    let (a, _, _) = a_saved_launchable(&cli);
+    let role = id_str(&cli.json(&["automation", "role-list", &a, "--json"])["roles"][0]["id"]);
+
+    let first = cli.json(&["automation", "start", &a, "--json"]);
+    let launch = id_str(&first["automation_run"]["launch_id"]);
+    let run = id_of(&first, "automation_run");
+    let shown = cli.json(&["automation", "launch-show", &launch, "--json"]);
+    assert_eq!(shown["prioritized"], serde_json::json!(false), "the launch copies the saved version's: {shown}");
+    assert_eq!(shown["defined_prioritized"], serde_json::json!(false), "{shown}");
+    assert_eq!(shown["priority_order"], serde_json::json!([role.parse::<i64>().unwrap()]), "{shown}");
+    assert_eq!(shown["defined_priority_order"], shown["priority_order"], "{shown}");
+    assert_eq!(shown["roles"][0]["priority"].as_u64(), Some(1), "{shown}");
+
+    let on = cli.json(&["automation", "launch-priority-set", &launch, "--on", "--order", &role, "--json"]);
+    assert_eq!(on["automation_launch_ranking"]["launch"]["on"], serde_json::json!(true), "{on}");
+    assert_eq!(on["automation_launch_ranking"]["defined"]["on"], serde_json::json!(false), "{on}");
+    let shown = cli.json(&["automation", "launch-show", &launch, "--json"]);
+    assert_eq!(shown["prioritized"], serde_json::json!(true), "{shown}");
+    assert_eq!(shown["defined_prioritized"], serde_json::json!(false), "the definition is left as it is: {shown}");
+    let (text, _) = cli.run(&["automation", "launch-show", &launch]);
+    assert!(text.contains(&format!("ranked role {role}  (defined: not ranked)")), "{text}");
+    assert!(text.contains("  #1"), "{text}");
+    let defined = cli.json(&["automation", "role-list", &a, "--json"]);
+    assert_eq!(defined["prioritized"], serde_json::json!(false), "the automation is left as it is: {defined}");
+
+    for refused_order in [format!("{role},{role}"), format!("{role},999999")] {
+        let (refused, code) = cli.run_err(&["automation", "launch-priority-set", &launch, "--off", "--order", &refused_order, "--json"]);
+        assert_ne!(code, 0, "{refused}");
+        assert!(refused.contains("invalid"), "{refused}");
+    }
+    let (refused, code) = cli.run_err(&["automation", "launch-priority-set", &launch, "--on", "--off", "--json"]);
+    assert_ne!(code, 0, "the two are not given together: {refused}");
+    let (refused, code) = cli.run_err(&["automation", "launch-priority-set", &launch, "--json"]);
+    assert_ne!(code, 0, "one of the three is named: {refused}");
+    let shown = cli.json(&["automation", "launch-show", &launch, "--json"]);
+    assert_eq!(shown["prioritized"], serde_json::json!(true), "a refusal changes nothing: {shown}");
+
+    let off = cli.json(&["automation", "launch-priority-set", &launch, "--off", "--json"]);
+    assert_eq!(off["automation_launch_ranking"]["launch"]["on"], serde_json::json!(false), "{off}");
+    let (text, _) = cli.run(&["automation", "launch-show", &launch]);
+    assert!(text.contains("not ranked  (defined: not ranked)"), "{text}");
+    assert!(!text.contains("  #1"), "the place is said only while ranked: {text}");
+
+    cli.json(&["automation", "launch-priority-set", &launch, "--on", "--json"]);
+    let reset = cli.json(&["automation", "launch-priority-reset", &launch, "--json"]);
+    assert_eq!(reset["automation_launch_ranking"]["launch"]["on"], serde_json::json!(false), "back at the definition: {reset}");
+
+    let (err, code) = cli.run_err(&["automation", "launch-priority-set", "999999", "--on", "--json"]);
+    assert_ne!(code, 0, "{err}");
+    assert!(err.contains("not_found"), "{err}");
+    let (err, code) = cli.run_err(&["automation", "launch-priority-reset", "999999", "--json"]);
+    assert_ne!(code, 0, "{err}");
+    assert!(err.contains("not_found"), "{err}");
+
+    cli.run(&["automation", "cancel", &run, "--force", "--json"]);
+}
+
 /// **A pending start waits for the most runs at once as a task does** (`AMB-D-1259`, `AMB-D-1260`): a
 /// trigger aimed at a role started by a trigger writes its pending start while the launch is at its
 /// limit, and `launch-show` names the start among what the role waits for and says the role waits for

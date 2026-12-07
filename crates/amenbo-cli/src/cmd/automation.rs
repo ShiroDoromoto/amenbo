@@ -32,8 +32,8 @@ use amenbo_core::model::{AutomationFailureValue, AutomationRole, ClassifiedSide,
 use amenbo_core::ops::automation::{lines_back, EdgeTarget, NewAutomation, NewRole, NewScript, NewStep, RoleChange};
 use amenbo_core::ops::automation_report::{Next, Produced};
 use amenbo_core::ops::automation_run::{
-    Carrier, ChosenAt, ForRoom, HandedAtLaunch, LaunchLimit, LaunchRoleState, Launcher, ReadsFrom, RoleHeadcount, Started,
-    WaitingWork,
+    Carrier, ChosenAt, ForRoom, HandedAtLaunch, LaunchLimit, LaunchRanking, LaunchRoleState, Launcher, Ranking, ReadsFrom,
+    RoleHeadcount, Started, WaitingWork,
 };
 use amenbo_core::ops::automation_stop::{Paused, Resumed};
 use amenbo_core::run_log::{Detail as RunDetail, StepDetail};
@@ -1667,6 +1667,7 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
         AutomationCmd::LaunchShow { launch } => {
             let state = store.automation_launch_state(launch).map_err(CliError::from)?;
             let limit = store.automation_launch_limit(launch).map_err(CliError::from)?;
+            let ranking = &state.ranking;
             if flags.json {
                 // Each role's headcount fields at the top of it, beside what it waits for.
                 let roles: Vec<Value> = state
@@ -1679,6 +1680,7 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
                         row["first_waiting"] = serde_json::to_value(&role.first_waiting).unwrap();
                         row["held_back"] = serde_json::to_value(&role.held_back).unwrap();
                         row["at_run_limit"] = json!(role.at_run_limit);
+                        row["priority"] = json!(role.priority);
                         row
                     })
                     .collect();
@@ -1687,13 +1689,28 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
                     "status": state.launch.status.as_str(),
                     "run_limit": limit.limit,
                     "defined_run_limit": limit.defined,
+                    "prioritized": ranking.launch.on,
+                    "priority_order": ranking.launch.order,
+                    "defined_prioritized": ranking.defined.on,
+                    "defined_priority_order": ranking.defined.order,
                     "count": roles.len(),
                     "roles": roles,
                 }));
             } else {
-                human(flags, format!("Launch {launch} — {} — {} role(s)  {}", state.launch.status.as_str(), state.roles.len(), launch_limit_words(limit)));
+                human(flags, format!(
+                    "Launch {launch} — {} — {} role(s)  {}  {}",
+                    state.launch.status.as_str(),
+                    state.roles.len(),
+                    launch_limit_words(limit),
+                    launch_ranking_words(ranking),
+                ));
+                // Listed in the order they are defined in, never re-sorted by the ranking (`AMB-D-1266`).
                 for role in &state.roles {
-                    human(flags, format!("  {}", one_launch_role(&role.headcount)));
+                    let mut line = one_launch_role(&role.headcount);
+                    if ranking.launch.on {
+                        line.push_str(&format!("  #{}", role.priority));
+                    }
+                    human(flags, format!("  {line}"));
                     for line in launch_role_waits(role, limit.limit) {
                         human(flags, format!("    {line}"));
                     }
@@ -1729,6 +1746,18 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
             let row = store.automation_launch_limit_reset(launch).map_err(CliError::from)?;
             let line = format!("✓ Launch {} is back at its definition: {}", row.id, run_limit_words(row.run_limit));
             write_envelope(flags, "automation.launch-limit-reset", "automation_launch", serde_json::to_value(&row).unwrap(), None, false, line);
+        }
+        AutomationCmd::LaunchPrioritySet { launch, order, on, off } => {
+            // clap asks for one of the three, and refuses --on with --off.
+            let switch = if on { Some(true) } else if off { Some(false) } else { None };
+            let ranking = store.automation_launch_priority_set(launch, switch, order.as_deref()).map_err(CliError::from)?;
+            let line = format!("✓ Launch {launch} {} — the definition is left as it is", ranking_words(&ranking.launch));
+            write_envelope(flags, "automation.launch-priority-set", "automation_launch_ranking", serde_json::to_value(&ranking).unwrap(), None, false, line);
+        }
+        AutomationCmd::LaunchPriorityReset { launch } => {
+            let ranking = store.automation_launch_priority_reset(launch).map_err(CliError::from)?;
+            let line = format!("✓ Launch {launch} is back at its definition: {}", ranking_words(&ranking.launch));
+            write_envelope(flags, "automation.launch-priority-reset", "automation_launch_ranking", serde_json::to_value(&ranking).unwrap(), None, false, line);
         }
         AutomationCmd::LaunchRoleHold { launch, role } => {
             // The role's own stop, apart from a run's `pause --before-next-task` (`AMB-D-1019`). It is not
@@ -2262,6 +2291,22 @@ fn launch_limit_words(limit: LaunchLimit) -> String {
         None => "no limit".to_string(),
     };
     format!("{}  (defined: {defined})", run_limit_words(limit.limit))
+}
+
+/// **A launch's ranking of its roles beside its definition's**, for the first line of `launch-show`.
+fn launch_ranking_words(ranking: &LaunchRanking) -> String {
+    format!("{}  (defined: {})", ranking_words(&ranking.launch), ranking_words(&ranking.defined))
+}
+
+/// **One ranking of an automation's roles** — `ranked` and its order by role id, the top first, or
+/// `not ranked` (the order it keeps is left unsaid, as it decides nothing).
+fn ranking_words(ranking: &Ranking) -> String {
+    if ranking.on {
+        let order: Vec<String> = ranking.order.iter().map(|id| format!("role {id}")).collect();
+        format!("ranked {}", order.join(" > "))
+    } else {
+        "not ranked".to_string()
+    }
 }
 
 /// One role of a launch: the headcount its definition gives it beside the one this launch holds, the

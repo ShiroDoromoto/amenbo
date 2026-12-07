@@ -644,6 +644,95 @@ fn a_role_holds_one_to_the_cap() {
     assert_eq!(listed["roles"][1]["headcount"], serde_json::json!(cap), "a refused update changes nothing: {listed}");
 }
 
+/// **The roles are ranked from the command line** (`AMB-D-1267`): `update --priority on` ranks them in
+/// the order they are defined in, `--priority-order` ranks them as it names them — every role once, or it
+/// is refused with nothing written — and `role-update --priority` moves one, up to how many roles there
+/// are. `role-list` keeps the order they are defined in (`AMB-D-1266`) and says each one's place, and
+/// `--priority off` stops ranking them without losing the ranking.
+#[test]
+fn the_roles_are_ranked_with_update_and_role_update() {
+    let cli = Cli::new();
+    let (_, a, _, _) = an_automation(&cli);
+    let born = id_str(&cli.json(&["automation", "role-list", &a, "--json"])["roles"][0]["id"]);
+    let bob = id_of(&cli.json(&["automation", "role-add", &a, "--name", "Bob", "--json"]), "automation_role");
+    let carol = id_of(&cli.json(&["automation", "role-add", &a, "--name", "Carol", "--json"]), "automation_role");
+    let priorities = |listed: &serde_json::Value| -> Vec<(String, Option<u64>)> {
+        listed["roles"].as_array().unwrap().iter().map(|r| (id_str(&r["id"]), r["priority"].as_u64())).collect()
+    };
+
+    let listed = cli.json(&["automation", "role-list", &a, "--json"]);
+    assert_eq!(listed["prioritized"], serde_json::json!(false), "off by default: {listed}");
+    let (text, _) = cli.run(&["automation", "role-list", &a]);
+    assert!(text.contains("3 role(s) — automation") && text.contains("not ranked"), "{text}");
+    assert!(!text.contains(&format!("{bob}  Bob  #")), "{text}");
+
+    let on = cli.json(&["automation", "update", &a, "--priority", "on", "--json"]);
+    assert_eq!(on["automation"]["prioritized"], serde_json::json!(true), "{on}");
+    let listed = cli.json(&["automation", "role-list", &a, "--json"]);
+    assert_eq!(listed["prioritized"], serde_json::json!(true), "{listed}");
+    assert_eq!(
+        priorities(&listed),
+        vec![(born.clone(), Some(1)), (bob.clone(), Some(2)), (carol.clone(), Some(3))],
+        "ranked in the order they are defined in: {listed}"
+    );
+    let (text, _) = cli.run(&["automation", "role-list", &a]);
+    assert!(text.contains("  ranked"), "{text}");
+    assert!(text.contains(&format!("{bob}  Bob  #2  1 in it")), "{text}");
+
+    let order = format!("{carol},{born},{bob}");
+    let ordered = cli.json(&["automation", "update", &a, "--priority-order", &order, "--json"]);
+    assert_eq!(ordered["automation"]["prioritized"], serde_json::json!(true), "left as it was: {ordered}");
+    let listed = cli.json(&["automation", "role-list", &a, "--json"]);
+    assert_eq!(
+        priorities(&listed),
+        vec![(born.clone(), Some(2)), (bob.clone(), Some(3)), (carol.clone(), Some(1))],
+        "listed in the order they are defined in, ranked as named: {listed}"
+    );
+
+    for refused_order in [format!("{carol},{born}"), format!("{carol},{born},{bob},{bob}"), format!("{carol},{carol},{bob}")] {
+        let (refused, code) = cli.run_err(&["automation", "update", &a, "--priority-order", &refused_order, "--name", "Renamed", "--json"]);
+        assert_ne!(code, 0, "{refused_order}: {refused}");
+        assert!(refused.contains("invalid"), "{refused}");
+    }
+    let listed = cli.json(&["automation", "role-list", &a, "--json"]);
+    assert_eq!(priorities(&listed)[2], (carol.clone(), Some(1)), "a refusal changes nothing: {listed}");
+    let shown = cli.json(&["automation", "show", &a, "--json"]);
+    assert_ne!(shown["automation"]["name"], serde_json::json!("Renamed"), "nor the rest of it: {shown}");
+
+    let moved = cli.json(&["automation", "role-update", &bob, "--priority", "1", "--json"]);
+    assert_eq!(moved["automation_role"]["priority"].as_u64(), Some(1), "{moved}");
+    let listed = cli.json(&["automation", "role-list", &a, "--json"]);
+    assert_eq!(
+        priorities(&listed),
+        vec![(born.clone(), Some(3)), (bob.clone(), Some(1)), (carol.clone(), Some(2))],
+        "the roles between each move one place: {listed}"
+    );
+    let both = cli.json(&["automation", "role-update", &bob, "--name", "Bobby", "--priority", "2", "--json"]);
+    assert_eq!(both["automation_role"]["name"], serde_json::json!("Bobby"), "{both}");
+    assert_eq!(both["automation_role"]["priority"].as_u64(), Some(2), "{both}");
+    for past in ["0", "4"] {
+        let (refused, code) = cli.run_err(&["automation", "role-update", &bob, "--priority", past, "--name", "Bob", "--json"]);
+        assert_ne!(code, 0, "{past}: {refused}");
+        assert!(refused.contains("invalid"), "{refused}");
+    }
+    let listed = cli.json(&["automation", "role-list", &a, "--json"]);
+    assert_eq!(listed["roles"][1]["name"], serde_json::json!("Bobby"), "a refusal changes nothing: {listed}");
+    assert_eq!(priorities(&listed)[1], (bob.clone(), Some(2)), "{listed}");
+
+    let off = cli.json(&["automation", "update", &a, "--priority", "off", "--json"]);
+    assert_eq!(off["automation"]["prioritized"], serde_json::json!(false), "{off}");
+    let (text, _) = cli.run(&["automation", "role-list", &a]);
+    assert!(text.contains("not ranked"), "{text}");
+    assert!(!text.contains(&format!("{bob}  Bobby  #")), "no place is shown while they are not ranked: {text}");
+    let on = cli.json(&["automation", "update", &a, "--priority", "on", "--json"]);
+    assert_eq!(on["automation"]["prioritized"], serde_json::json!(true), "{on}");
+    let listed = cli.json(&["automation", "role-list", &a, "--json"]);
+    assert_eq!(priorities(&listed)[1], (bob, Some(2)), "turned on again, the ranking it left: {listed}");
+
+    let (refused, code) = cli.run_err(&["automation", "update", &a, "--priority", "maybe", "--json"]);
+    assert_ne!(code, 0, "only on and off: {refused}");
+}
+
 /// `automation stop` stops an automation, `show` says so, and `--off` lets it start new rounds again.
 #[test]
 fn an_automation_is_stopped_and_started_again() {

@@ -407,6 +407,7 @@ amenbo automation role-add 3 --name Intake --starts-by trigger   # 9: a role a t
 amenbo automation update 3 --failures-to 8           # where a failed round is filed: a role of it started by a task (8, from role-list) or `human`; the save and the start are refused until one is named
 amenbo automation update 3 --failure-dim "Category=bug" # the classification a failed round's task is filed with, one axis at a time (the others keep theirs; --no-failure-dim takes all off); the save and the start are refused while an axis the project requires has none
 amenbo automation update 3 --run-limit 4               # the most runs that go at once, all its roles together (1 to 100); written on the draft, the next launch takes it up once saved; --no-run-limit: as many as the headcounts come to
+amenbo automation update 3 --priority on --priority-order 9,8 # rank its roles (every role once, by id from role-list, the first the top), so the higher one takes the next seat the run limit frees; written on the draft; role-update 8 --priority 2 moves one role
 amenbo automation place-add 3 --builtin fold_worktree  # 34: leaves by its way out for unmerged while the branch is not in
 amenbo automation place-add 3 --builtin close_task     # 35: done, with the commit handed to it recorded
 amenbo automation edge-add --from 32: --to 33         # what happens after each way out (--max-times caps a way back)

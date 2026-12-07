@@ -563,6 +563,8 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
             no_failure_dim,
             run_limit,
             no_run_limit,
+            priority,
+            priority_order,
         } => {
             let notes = body_arg_opt(notes)?;
             let failures_to = match (no_failures_to, failures_to.as_deref()) {
@@ -578,16 +580,34 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
                 Some(failure_values_arg(store, id, &failure_dim)?)
             };
             let run_limit = if no_run_limit { Some(None) } else { run_limit.map(Some) };
-            // The most runs is the draft's, written by an operation of its own; it goes first, so a limit
-            // out of range is refused before anything else is written.
-            let limited = run_limit.map(|limit| store.automation_run_limit_set(id, limit)).transpose().map_err(CliError::from)?;
+            // The ranking and the most runs are the draft's, each written by an operation of its own.
+            // They go before the other fields, so a ranking that leaves a role out or a limit out of range
+            // is refused before those are written. The order goes first of all, so one that leaves a role
+            // out writes nothing, and goes in before the switch, so turning ranking on with an order ranks
+            // the roles in that order from the start.
+            if let Some(role_ids) = &priority_order {
+                store.automation_priority_order_set(id, role_ids).map_err(CliError::from)?;
+            }
+            let mut written = None;
+            if let Some(limit) = run_limit {
+                written = Some(store.automation_run_limit_set(id, limit).map_err(CliError::from)?);
+            }
+            if let Some(on) = priority.as_deref() {
+                // clap lets through only `on` and `off`.
+                written = Some(store.automation_prioritized_set(id, on == "on").map_err(CliError::from)?);
+            }
             let others = name.is_some()
                 || notes.is_some()
                 || archived.is_some()
                 || failures_to.is_some()
                 || failure_values.is_some();
-            let a = match limited {
+            let a = match written {
                 Some(a) if !others => a,
+                None if !others && priority_order.is_some() => store
+                    .automation_detail(id)
+                    .map_err(CliError::from)?
+                    .map(|view| view.automation)
+                    .ok_or_else(|| CliError::from(amenbo_core::Error::not_found(format!("automation '{id}' not found"))))?,
                 _ => store
                     .automation_update(
                         id,
@@ -1266,16 +1286,21 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
             let view = store.automation_detail(automation).map_err(CliError::from)?.ok_or_else(|| {
                 CliError::from(amenbo_core::Error::not_found(format!("automation '{automation}' not found")))
             })?;
+            // Listed in the order they are defined in, never re-sorted by the ranking (`AMB-D-1266`):
+            // each one's place in it is a field of its own.
+            let ranked = view.automation.prioritized;
             if flags.json {
                 print_json(&json!({
                     "count": view.roles.len(),
                     "automation_id": automation,
+                    "prioritized": ranked,
                     "roles": serde_json::to_value(&view.roles).unwrap(),
                 }));
             } else {
-                human(flags, format!("{} role(s) — automation {automation}", view.roles.len()));
+                let ranking = if ranked { "ranked" } else { "not ranked" };
+                human(flags, format!("{} role(s) — automation {automation}  {ranking}", view.roles.len()));
                 for role in &view.roles {
-                    human(flags, format!("  {}", one_role(role)));
+                    human(flags, format!("  {}", one_role(role, ranked)));
                 }
             }
         }
@@ -1292,6 +1317,7 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
             clear_agent,
             model,
             clear_model,
+            priority,
         } => {
             // clap holds each value and its `--clear-…` apart, so at most one of the two is there.
             let change = RoleChange {
@@ -1305,7 +1331,24 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
                 agent: if clear_agent { Some(None) } else { agent.map(Some) },
                 model: if clear_model { Some(None) } else { model.map(Some) },
             };
-            let r = store.automation_role_update(id, change).map_err(CliError::from)?;
+            let fields = change.name.is_some()
+                || change.headcount.is_some()
+                || change.starts_by.is_some()
+                || change.icon.is_some()
+                || change.entry_placement_id.is_some()
+                || change.agent.is_some()
+                || change.model.is_some();
+            // The place in the ranking goes first, so one past how many roles there are is refused
+            // before anything else is written.
+            let ranked = priority
+                .map(|n| store.automation_role_priority_set(id, n))
+                .transpose()
+                .map_err(CliError::from)?
+                .and_then(|roles| roles.into_iter().find(|r| r.id == id));
+            let r = match ranked {
+                Some(r) if !fields => r,
+                _ => store.automation_role_update(id, change).map_err(CliError::from)?,
+            };
             let line = format!("✓ Updated role: {} ({})", r.name, r.id);
             write_draft(flags, "automation.role-update", "automation_role", serde_json::to_value(&r).unwrap(), None, line, Some(Draft::Automation(r.automation_id)));
         }
@@ -1995,7 +2038,7 @@ fn render_automation(
     }
     write_body(flags, "notes", &a.notes);
     for role in &view.roles {
-        human(flags, format!("role {}", one_role(role)));
+        human(flags, format!("role {}", one_role(role, a.prioritized)));
     }
     for placement in &view.placements {
         render_placement(flags, view, placement, carriers);
@@ -2176,10 +2219,15 @@ fn failures_to_arg(to: &str) -> Result<FailuresTo, CliError> {
     })
 }
 
-/// One role on one line: its id and name, how many are in it, how its round starts, its icon, where its
-/// round starts, and the agent and model its steps fall back to.
-fn one_role(role: &AutomationRole) -> String {
-    let mut line = format!("{}  {}  {} in it", role.id, role.name, role.headcount);
+/// One role on one line: its id and name, its place in the ranking where its automation's roles are
+/// `ranked`, how many are in it, how its round starts, its icon, where its round starts, and the agent and
+/// model its steps fall back to.
+fn one_role(role: &AutomationRole, ranked: bool) -> String {
+    let mut line = format!("{}  {}", role.id, role.name);
+    if let (true, Some(priority)) = (ranked, role.priority) {
+        line.push_str(&format!("  #{priority}"));
+    }
+    line.push_str(&format!("  {} in it", role.headcount));
     match role.starts_by {
         RoleStart::Task => line.push_str("  starts by a task"),
         RoleStart::Trigger => line.push_str("  starts by a trigger"),

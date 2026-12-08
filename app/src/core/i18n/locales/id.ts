@@ -1659,7 +1659,6 @@ export const id: Translation = {
     "auto.run.priority.discard": "Batalkan perubahan",
     "auto.run.priority.apply": "Terapkan",
     "auto.run.priority.applying": "Menerapkan…",
-    "auto.run.roles.rank": "Ke-{n}",
     "auto.run.roles.holdHelp": "Tugas yang berjalan diselesaikan, dan tidak mengambil tugas baru.",
     "auto.run.roles.releaseHelp": "Kursi yang berhenti mulai mengambil tugas yang menunggu lagi.",
     "auto.run.roles.pausedHelp": "Tidak tersedia selama seluruh run dijeda.",

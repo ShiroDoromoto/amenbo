@@ -1670,7 +1670,6 @@ export const it: Translation = {
     "auto.run.priority.discard": "Annulla le modifiche",
     "auto.run.priority.apply": "Applica",
     "auto.run.priority.applying": "Applicazione…",
-    "auto.run.roles.rank": "N. {n}",
     "auto.run.roles.holdHelp": "Le attività in corso vengono completate e non se ne prendono di nuove.",
     "auto.run.roles.releaseHelp": "I posti fermati riprendono le attività in attesa.",
     "auto.run.roles.pausedHelp": "Non disponibile mentre tutta l’esecuzione è in pausa.",

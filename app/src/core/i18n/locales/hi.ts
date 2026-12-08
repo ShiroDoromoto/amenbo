@@ -1658,7 +1658,6 @@ export const hi: Translation = {
     "auto.run.priority.discard": "बदलाव रद्द करें",
     "auto.run.priority.apply": "लागू करें",
     "auto.run.priority.applying": "लागू हो रहा है…",
-    "auto.run.roles.rank": "क्रम {n}",
     "auto.run.roles.holdHelp": "चल रहे काम पूरे होते हैं, नया काम नहीं लिया जाता।",
     "auto.run.roles.releaseHelp": "रुकी हुई सीटें फिर से प्रतीक्षारत काम लेना शुरू करती हैं।",
     "auto.run.roles.pausedHelp": "पूरा रन रुका रहने तक उपलब्ध नहीं।",

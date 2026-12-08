@@ -1659,7 +1659,6 @@ export const th: Translation = {
     "auto.run.priority.discard": "ยกเลิกการเปลี่ยนแปลง",
     "auto.run.priority.apply": "นำไปใช้",
     "auto.run.priority.applying": "กำลังนำไปใช้…",
-    "auto.run.roles.rank": "ลำดับ {n}",
     "auto.run.roles.holdHelp": "งานที่ทำอยู่จะทำจนเสร็จ และไม่รับงานใหม่",
     "auto.run.roles.releaseHelp": "ที่นั่งที่หยุดอยู่จะเริ่มรับงานที่รออยู่อีกครั้ง",
     "auto.run.roles.pausedHelp": "ใช้ไม่ได้ขณะหยุดการรันทั้งหมดชั่วคราว",

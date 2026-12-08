@@ -1675,7 +1675,6 @@ export const pl: Translation = {
     "auto.run.priority.discard": "Odrzuć zmiany",
     "auto.run.priority.apply": "Zastosuj",
     "auto.run.priority.applying": "Stosowanie…",
-    "auto.run.roles.rank": "Nr {n}",
     "auto.run.roles.holdHelp": "Bieżące zadania są kończone, nowe nie są brane.",
     "auto.run.roles.releaseHelp": "Zatrzymane miejsca znów zaczynają brać oczekujące zadania.",
     "auto.run.roles.pausedHelp": "Niedostępne, gdy całe uruchomienie jest wstrzymane.",

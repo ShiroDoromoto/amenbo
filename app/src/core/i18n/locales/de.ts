@@ -1662,7 +1662,6 @@ export const de: Translation = {
     "auto.run.priority.discard": "Änderungen verwerfen",
     "auto.run.priority.apply": "Übernehmen",
     "auto.run.priority.applying": "Wird übernommen…",
-    "auto.run.roles.rank": "Rang {n}",
     "auto.run.roles.holdHelp": "Laufende Aufgaben werden zu Ende geführt, neue werden nicht angenommen.",
     "auto.run.roles.releaseHelp": "Die angehaltenen Plätze nehmen wieder wartende Aufgaben an.",
     "auto.run.roles.pausedHelp": "Nicht verfügbar, solange der ganze Lauf pausiert ist.",

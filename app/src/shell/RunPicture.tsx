@@ -239,10 +239,6 @@ export type Desk = {
   /** The role's icon seed; null for none written, where it is drawn from its name. */
   readonly icon: string | null;
   readonly headcount: number;
-  /** **Its place in the launch's ranking** (`AMB-D-1267`), 1 the top, which its head says; null where the
-   *  launch does not rank its roles. The ranking as applied — not what the launch's menu holds before
-   *  "Apply" — and it leaves the desks in the order the roles are defined in. */
-  readonly rank: number | null;
   /** Whether it takes no new task — held itself, or the whole launch paused. */
   readonly held: boolean;
   /** Whether it is held on its own, which its head says; the whole launch's pause is said in the
@@ -318,7 +314,6 @@ export function desksOf(launch: AutomationLaunchStateDto, front: Say | null): { 
       name: role.name,
       icon: role.icon ?? null,
       headcount: role.headcount,
-      rank: launch.prioritized ? role.priority : null,
       held: role.held || launch.status === "paused",
       heldAlone: role.held,
       seats: role.runs.map((seat) => ({
@@ -386,7 +381,7 @@ export function runDesks(run: Say, roles: readonly TaskRoleDto[]): { desks: Desk
     next: null,
   };
   const deskOf = (role: number | null, order: number, name: string, icon: string | null): Desk => ({
-    role, order, name, icon, headcount: 1, rank: null, held: false, heldAlone: false, seats: [seat], waiting: 0, first: [], stopped: [], awaits: null,
+    role, order, name, icon, headcount: 1, held: false, heldAlone: false, seats: [seat], waiting: 0, first: [], stopped: [], awaits: null,
     atLimit: null, control: null,
   });
   const idleOf = (role: TaskRoleDto): IdleRole => ({ role: role.id, name: role.name, icon: role.icon, headcount: null, awaits: null });
@@ -994,7 +989,6 @@ function DeskView({ desk, front, now, silenceAt, onOpen, menuAt, onMenu }: {
       <div className="runroles__head">
         <RoleIcon role={desk} size={22} />
         <span className="runroles__name" title={desk.name}>{desk.name}</span>
-        {desk.rank !== null && <span className="runroles__rank">{tf("auto.run.roles.rank", { n: desk.rank })}</span>}
         <span className="runroles__staff" title={tf("auto.run.roles.staff", { n: working, m: desk.headcount })}>
           {working} / {desk.headcount}
         </span>

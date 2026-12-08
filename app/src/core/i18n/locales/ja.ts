@@ -1664,7 +1664,6 @@ export const ja: Translation = {
     "auto.run.priority.discard": "変更を取り消す",
     "auto.run.priority.apply": "適用",
     "auto.run.priority.applying": "適用中…",
-    "auto.run.roles.rank": "{n}番目",
     "auto.run.roles.holdHelp": "作業中のタスクは最後まで進め、新しいタスクを取りません。",
     "auto.run.roles.releaseHelp": "止まっている席が、また着手待ちになったタスクを取り始めます。",
     "auto.run.roles.pausedHelp": "実行全体を一時停止しているあいだは使えません。",

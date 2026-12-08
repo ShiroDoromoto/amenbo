@@ -647,15 +647,14 @@ describe("the desks of a launch", () => {
     expect(bob.querySelector(".runroles__rank"), "a place where the launch ranks no role").toBeNull();
   });
 
-  it("says a desk's place in the launch's ranking after its name where the launch ranks its roles", async () => {
+  it("says no place in the launch's ranking on a desk's head even where the launch ranks its roles", async () => {
     launched = { ...busy(), prioritized: true, roles: busy().roles.map((one, at) => ({ ...one, priority: at + 1 })) };
     await pane(FRONT, { launch: 5 });
-    const placeOf = (role: string | undefined) => busy().roles.findIndex((one) => String(one.role) === role) + 1;
     expect(desks().length).toBeGreaterThan(0);
     for (const desk of desks()) {
-      expect(desk.querySelector(".runroles__rank")?.textContent).toBe(tf("auto.run.roles.rank", { n: placeOf(desk.dataset.role) }));
+      expect(desk.querySelector(".runroles__rank")).toBeNull();
+      expect(desk.querySelector(".runroles__name + .runroles__staff"), "its count follows its name").not.toBeNull();
     }
-    expect(desks()[0]!.querySelector(".runroles__name + .runroles__rank")).not.toBeNull();
   });
 
   it("counts no failed or paused seat as at work, and frames a failed seat's square in the stop colour", async () => {
@@ -1182,14 +1181,13 @@ describe("desksOf", () => {
     expect(got.desks.map((one) => [one.role, one.atLimit])).toEqual([[1, 2], [2, null]]);
   });
 
-  it("carries each role's place in the launch's ranking onto its desk where the launch ranks them, leaving the desks as defined", () => {
+  it("leaves the desks in the order the roles are defined in where the launch ranks them", () => {
     const roles = [
       { ...launchRole(1, "A", [liveRun(4)], 1), priority: 2 },
       { ...launchRole(2, "B", [liveRun(5)], 1), priority: 1 },
     ];
-    expect(desksOf(launchOf(roles), FRONT).desks.map((one) => [one.role, one.rank])).toEqual([[1, null], [2, null]]);
     const ranked = desksOf({ ...launchOf(roles), prioritized: true }, FRONT);
-    expect(ranked.desks.map((one) => [one.role, one.rank])).toEqual([[1, 2], [2, 1]]);
+    expect(ranked.desks.map((one) => one.role)).toEqual([1, 2]);
   });
 
   it("draws the launch with no seat in front, every role on the bar while none has a task", () => {
@@ -1213,7 +1211,7 @@ describe("runDesks", () => {
   it("draws the run's role as a desk with the run its one seat, and the rest on the bar, in the order they are defined in", () => {
     const got = runDesks(RUNNING, [role(3, "C"), role(2, "B", 3, "seed"), role(1, "A"), role(9, "Elsewhere", 9)]);
     expect(got.desks).toEqual([{
-      role: 2, order: 1, name: "B", icon: "seed", headcount: 1, rank: null, held: false, heldAlone: false, waiting: 0, first: [], stopped: [], awaits: null, atLimit: null,
+      role: 2, order: 1, name: "B", icon: "seed", headcount: 1, held: false, heldAlone: false, waiting: 0, first: [], stopped: [], awaits: null, atLimit: null,
       control: null,
       seats: [{ run: 15, task: "AMB-T-7 Fix", step: "check", by: null, cleanRoom: false, state: "running", since: 1000, to: [], pausing: false, next: null }],
     }]);

@@ -1675,7 +1675,6 @@ export const ru: Translation = {
     "auto.run.priority.discard": "Отменить изменения",
     "auto.run.priority.apply": "Применить",
     "auto.run.priority.applying": "Применяется…",
-    "auto.run.roles.rank": "№ {n}",
     "auto.run.roles.holdHelp": "Текущие задачи доводятся до конца, новые не берутся.",
     "auto.run.roles.releaseHelp": "Остановленные места снова начинают брать ожидающие задачи.",
     "auto.run.roles.pausedHelp": "Недоступно, пока весь запуск на паузе.",

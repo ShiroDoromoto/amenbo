@@ -1675,7 +1675,6 @@ export const uk: Translation = {
     "auto.run.priority.discard": "Скасувати зміни",
     "auto.run.priority.apply": "Застосувати",
     "auto.run.priority.applying": "Застосовується…",
-    "auto.run.roles.rank": "№ {n}",
     "auto.run.roles.holdHelp": "Поточні завдання доводяться до кінця, нові не беруться.",
     "auto.run.roles.releaseHelp": "Зупинені місця знову починають брати завдання, що чекають.",
     "auto.run.roles.pausedHelp": "Недоступно, поки весь запуск на паузі.",

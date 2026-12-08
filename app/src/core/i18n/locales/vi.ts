@@ -1659,7 +1659,6 @@ export const vi: Translation = {
     "auto.run.priority.discard": "Hủy thay đổi",
     "auto.run.priority.apply": "Áp dụng",
     "auto.run.priority.applying": "Đang áp dụng…",
-    "auto.run.roles.rank": "Thứ {n}",
     "auto.run.roles.holdHelp": "Tác vụ đang làm được làm đến cùng, không nhận tác vụ mới.",
     "auto.run.roles.releaseHelp": "Các chỗ đã dừng bắt đầu nhận lại tác vụ đang chờ.",
     "auto.run.roles.pausedHelp": "Không dùng được khi toàn bộ lần chạy đang tạm dừng.",

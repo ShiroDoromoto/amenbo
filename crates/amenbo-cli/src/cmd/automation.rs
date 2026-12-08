@@ -33,7 +33,7 @@ use amenbo_core::ops::automation::{lines_back, EdgeTarget, NewAutomation, NewRol
 use amenbo_core::ops::automation_report::{Next, Produced};
 use amenbo_core::ops::automation_run::{
     Carrier, ChosenAt, ForRoom, HandedAtLaunch, LaunchLimit, LaunchRanking, LaunchRoleState, Launcher, Ranking, ReadsFrom,
-    RoleHeadcount, Started, WaitingWork,
+    RoleHeadcount, Started, TriggerHeld, TriggerListRow, TriggerTally, WaitingWork,
 };
 use amenbo_core::ops::automation_stop::{Paused, Resumed};
 use amenbo_core::run_log::{Detail as RunDetail, StepDetail};
@@ -1434,6 +1434,42 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
             store.automation_wire_delete(id).map_err(CliError::from)?;
             write_draft(flags, "automation.wire-rm", "automation_wire", json!({ "id": id, "deleted": true }), None, format!("✓ Deleted wire: {id}"), draft);
         }
+        AutomationCmd::TriggerList { project } => {
+            // Named with this command's --project, or the global one; left out, every project's. An AI
+            // names none (`named_project_flag`), and the store narrows its list to the bound project.
+            let pid = match project {
+                Some(p) => Some(store.resolve_project_ref(&p).map_err(CliError::from)?),
+                None => crate::PROJECT_OVERRIDE.get().copied(),
+            };
+            let list = store.automation_trigger_list(pid).map_err(CliError::from)?;
+            if flags.json {
+                print_json(&serde_json::to_value(&list).unwrap());
+            } else {
+                let about = match &list.projects[..] {
+                    [one] if pid.is_some() || store.reach().project().is_some() => {
+                        format!("project {} {}", one.project_id, one.project_name)
+                    }
+                    _ => "every project".to_string(),
+                };
+                human(flags, format!("{} trigger(s) — {about}: {}", list.rows.len(), tally_text(&list.tally)));
+                if let Some(hold) = &list.all_projects_hold {
+                    human(flags, format!("the triggers of every project are {}", hold_text(hold.until)));
+                }
+                for project in &list.projects {
+                    let held = project.hold.as_ref().map(|h| format!(" — its triggers are {}", hold_text(h.until))).unwrap_or_default();
+                    human(flags, format!("project {}  {}{held}", project.project_id, project.project_name));
+                    human(flags, format!("  {}", tally_text(&project.tally)));
+                    let mut automation = None;
+                    for row in list.rows.iter().filter(|r| r.project_id == project.project_id) {
+                        if automation != Some(row.automation_id) {
+                            automation = Some(row.automation_id);
+                            human(flags, format!("  automation {}  {}", row.automation_id, row.automation_name));
+                        }
+                        human(flags, format!("    {}", trigger_row_text(row)));
+                    }
+                }
+            }
+        }
         AutomationCmd::RunList { task, automation, limit } => {
             let (runs, about) = match (task, automation) {
                 (Some(task), None) => {
@@ -2132,26 +2168,8 @@ fn trigger_line(store: &Store, trigger: &amenbo_core::model::AutomationTrigger) 
 
 /// [`trigger_line`] once the trigger's classification is named, `axis=value` each.
 fn trigger_text(trigger: &amenbo_core::model::AutomationTrigger, mut filed_as: Vec<String>) -> String {
-    use amenbo_core::model::{TriggerTask, TriggerWhen};
-    let fewer = trigger.condition.as_ref().map(|c| {
-        let of_role = c.role_id.map(|role| format!(" under role {role}")).unwrap_or_default();
-        match c.filter.as_str() {
-            "" => format!("fewer than {} task(s){of_role} are in its project", c.below),
-            filter => format!("fewer than {} task(s){of_role} match \"{filter}\"", c.below),
-        }
-    });
-    let says = trigger.script.as_ref().map(|s| format!("\"{}\" says so", s.program));
-    let (when, next) = match trigger.when {
-        TriggerWhen::Every { minutes } => (format!("every {minutes} minute(s)"), "next at"),
-        TriggerWhen::Idle => ("whenever no seat of its role is taken".to_string(), "not before"),
-        TriggerWhen::Tasks | TriggerWhen::Script => ("whenever".to_string(), "not before"),
-    };
-    let first: Vec<String> = fewer.into_iter().chain(says).collect();
-    let when = match (trigger.when, first.join(" and ")) {
-        (_, first) if first.is_empty() => when,
-        (TriggerWhen::Tasks | TriggerWhen::Script, first) => format!("{when} {first}"),
-        (_, first) => format!("{when} while {first}"),
-    };
+    use amenbo_core::model::TriggerTask;
+    let (when, next) = trigger_when(trigger);
     let task = match &trigger.task {
         TriggerTask::Fixed { title, data, files, key, .. } => {
             let mut task = match title.as_str() {
@@ -2203,6 +2221,115 @@ fn trigger_text(trigger: &amenbo_core::model::AutomationTrigger, mut filed_as: V
         "trigger {} {state}: starts a run on its own{called} {when}, filing {task}{under}{filed_as} — {next}; {last}{refused}",
         trigger.id
     )
+}
+
+/// When a trigger fires, in words — its `when` with the condition and the program laid on it — and how
+/// its `next_at` reads: `next at` for an `every`, `not before` for the others.
+fn trigger_when(trigger: &amenbo_core::model::AutomationTrigger) -> (String, &'static str) {
+    use amenbo_core::model::TriggerWhen;
+    let fewer = trigger.condition.as_ref().map(|c| {
+        let of_role = c.role_id.map(|role| format!(" under role {role}")).unwrap_or_default();
+        match c.filter.as_str() {
+            "" => format!("fewer than {} task(s){of_role} are in its project", c.below),
+            filter => format!("fewer than {} task(s){of_role} match \"{filter}\"", c.below),
+        }
+    });
+    let says = trigger.script.as_ref().map(|s| format!("\"{}\" says so", s.program));
+    let (when, next) = match trigger.when {
+        TriggerWhen::Every { minutes } => (format!("every {minutes} minute(s)"), "next at"),
+        TriggerWhen::Idle => ("whenever no seat of its role is taken".to_string(), "not before"),
+        TriggerWhen::Tasks | TriggerWhen::Script => ("whenever".to_string(), "not before"),
+    };
+    let first: Vec<String> = fewer.into_iter().chain(says).collect();
+    let when = match (trigger.when, first.join(" and ")) {
+        (_, first) if first.is_empty() => when,
+        (TriggerWhen::Tasks | TriggerWhen::Script, first) => format!("{when} {first}"),
+        (_, first) => format!("{when} while {first}"),
+    };
+    (when, next)
+}
+
+/// How the triggers of a list stand, counted, on one line: on and off, those of them held back by a
+/// paused launch, when the next one starts, and the pending starts waiting.
+fn tally_text(tally: &TriggerTally) -> String {
+    let next = match tally.next_start_at {
+        Some(at) => format!("next start at {}", at.to_rfc3339_z()),
+        None => "no start ahead on time".to_string(),
+    };
+    format!(
+        "{} on ({} paused), {} off — {next}; {} pending start(s) waiting",
+        tally.on, tally.paused, tally.off, tally.pending
+    )
+}
+
+/// A hold of the triggers ([`amenbo_core::model::AutomationTriggerHold`]) in words: until when.
+fn hold_text(until: Option<Timestamp>) -> String {
+    match until {
+        Some(until) => format!("held until {}", until.to_rfc3339_z()),
+        None => "held until resumed".to_string(),
+    }
+}
+
+/// What holds one trigger back, in words — `None` where nothing does but its time, which the row
+/// says on its own.
+fn held_text(held: &TriggerHeld) -> Option<String> {
+    Some(match held {
+        TriggerHeld::Disabled | TriggerHeld::NotYet { .. } => return None,
+        TriggerHeld::NotStartable => "its automation starts no run (archived, stopped or kept for export only)".to_string(),
+        TriggerHeld::NeverSaved => "its automation has never been saved".to_string(),
+        TriggerHeld::TriggersHeld { all_projects: true, until } => {
+            format!("the triggers of every project are {}", hold_text(*until))
+        }
+        TriggerHeld::TriggersHeld { all_projects: false, until } => {
+            format!("the triggers of its project are {}", hold_text(*until))
+        }
+        TriggerHeld::Paused => "its launch is paused".to_string(),
+        TriggerHeld::RoleHeld => "its role is stopped taking tasks".to_string(),
+        TriggerHeld::PendingLeft { pending_start_id } => {
+            format!("pending start {pending_start_id} it wrote is left")
+        }
+        TriggerHeld::Condition => "its condition does not hold".to_string(),
+        TriggerHeld::NoRoom { under_way, max } => {
+            format!("every seat of its role is taken ({under_way} of {max})")
+        }
+    })
+}
+
+/// One row of `automation trigger-list`: the trigger, its role, whether it is on, when it fires and
+/// when that is next — the start for one that starts on time, the next look at its condition for
+/// one that does not (`AMB-D-1276`) — then what holds it back and what it left waiting.
+fn trigger_row_text(row: &TriggerListRow) -> String {
+    let trigger = &row.trigger;
+    let called = match trigger.name.as_str() {
+        "" => String::new(),
+        name => format!(" \"{name}\""),
+    };
+    let role = match (row.role_id, &row.role_name) {
+        (Some(id), Some(name)) => format!(" — role {id} {name}"),
+        (Some(id), None) => format!(" — role {id}"),
+        _ => String::new(),
+    };
+    let (when, _) = trigger_when(trigger);
+    let mut said = vec![when];
+    if let Some(count) = &row.condition {
+        said.push(format!("{} task(s) match now", count.matched));
+    }
+    if trigger.enabled {
+        let at = trigger.next_at.to_rfc3339_z();
+        said.push(if row.starts_on_time { format!("next start at {at}") } else { format!("next looked at {at}") });
+    }
+    if let Some(held) = row.held.as_ref().and_then(held_text) {
+        said.push(format!("held: {held}"));
+    }
+    if row.pending > 0 {
+        said.push(format!("{} pending start(s) waiting", row.pending));
+    }
+    if row.at_run_limit {
+        let limit = row.run_limit.map(|n| format!(" of {n} runs")).unwrap_or_default();
+        said.push(format!("waiting: the limit{limit} at once is reached"));
+    }
+    let state = if trigger.enabled { "on" } else { "off" };
+    format!("trigger {}{called} {state}{role}: {}", trigger.id, said.join("; "))
 }
 
 /// An automation from before automations had roles, which is kept only to be written out, and what to

@@ -2705,6 +2705,14 @@ pub enum AutomationCmd {
         #[arg(long)]
         limit: Option<usize>,
     },
+    /// The triggers of every project — or of one with --project — on or off, what holds each back, and
+    /// whether the triggers of every project, or of each project, are held. An AI reads its own
+    /// project's alone
+    TriggerList {
+        /// project (name or ID; every project's when left out — for a human; an AI reads its own)
+        #[arg(long)]
+        project: Option<String>,
+    },
     /// One run in full: every step it ran, the way out each took, how long it stood, what it handed on,
     /// the whole of what it reported, and the end of what a script step printed — with the saved version
     /// the run goes by, where a run picked up a newer one as it went on, what a run that failed a

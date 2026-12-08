@@ -76,6 +76,7 @@ pub(crate) fn named_project_flag(cli: &Cli) -> Option<&'static str> {
                 sub,
                 DimensionCmd::Add { project: Some(_), .. } | DimensionCmd::List { project: Some(_), .. }
             ),
+            Some(Command::Automation { sub }) => matches!(sub, AutomationCmd::TriggerList { project: Some(_) }),
             _ => false,
         };
     named.then_some("--project")

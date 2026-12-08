@@ -501,6 +501,7 @@ commands! {
     AutomationWireRm => "automation wire-rm",
     AutomationRunList => "automation run-list",
     AutomationRunShow => "automation run-show",
+    AutomationTriggerList => "automation trigger-list",
 }
 
 /// Declares [`Cyc`] — the variant a step names a cold-path cycle by, and the key that cycle is
@@ -1312,8 +1313,8 @@ fn capabilities() -> Value {
             ],
         ),
         cap(
-            "Read an automation back — a project's automations, one in full, the library it reaches, one action with its contents, and one exported as a file for another project",
-            &["automation list", "automation show", "automation export", "automation action-list", "automation action-show", "automation builtin-list", "automation role-list"],
+            "Read automations back — a project's, one in full, its library, an action's contents, an export for another project, its triggers and holds",
+            &["automation list", "automation show", "automation export", "automation action-list", "automation action-show", "automation builtin-list", "automation role-list", "automation trigger-list"],
         ),
         cap(
             "Read what a run did — reached from the task it worked or its automation, never searched for",
@@ -2506,6 +2507,11 @@ fn all_commands() -> Value {
             json!([{ "name": "<id>", "help": "wire id", "required": true },
                    { "name": "--yes/-y", "help": "skip the confirmation" }]),
             json!(["amenbo automation wire-rm 61 --yes"])),
+
+        cmd("automation trigger-list", "The triggers, one row each, by project, then by automation, then in the order each automation's are written in: on or off, the role it is aimed at, when it fires — for one that starts on time (an `every` with no --if-script; `starts_on_time`) the next start, for one that fires on a condition the condition, the tasks it counts now (`condition`) and when it is next looked at — what holds it back now (`held`: off, its automation starts no run or was never saved, the triggers held, its launch paused, its role stopped, a pending start it wrote left, its condition, its time, or every seat of its role taken), the pending starts it wrote that wait (`pending`) and whether they wait for the run limit (`at_run_limit`). Beside them, whether the triggers of every project are held (`all_projects_hold`) and, for each project listed, its own (`projects[].hold`), each until a time or until resumed; and the count of them as a whole, by project and by automation (`tally`: on, paused, off, the next start, the pending starts). Switched off ones are listed too, and those of an automation stopped or kept for export only; those of an archived one are not. A human reads every project's, or one with --project; an AI reads its own project's alone and passes no --project. It writes nothing.",
+            json!([{ "name": "--project <id|name>", "help": "one project's alone (for a human; an AI reads its own and passes none)" },
+                   { "name": "--json", "help": "machine-readable output" }]),
+            json!(["amenbo automation trigger-list --actor ai", "amenbo automation trigger-list --project 3"])),
 
         cmd("automation run-list", "The runs that worked one task (--task), or the runs one automation has behind it (--automation), newest first. THERE IS NO LISTING OF EVERY RUN and no word search over one: a run is reached from a record already in hand, because what is asked of it is how this task was handled or what this automation has done. A run that came back to the same task twice is listed once.",
             json!([{ "name": "--task <id>", "help": "the task a run worked (AMB-T-n)" },

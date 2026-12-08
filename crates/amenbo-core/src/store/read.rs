@@ -1007,6 +1007,16 @@ impl Store {
         crate::ops::automation_run::launch_state(self.engine.conn(), launch_id)
     }
 
+    /// **The triggers as a list draws them, now** ([`crate::ops::automation_run::trigger_list`],
+    /// `AMB-D-1275`) — those of `project` where it is `Some`, of every project otherwise.
+    ///
+    /// Under a narrowed reach it is the bound project's alone (`AMB-D-1277`): left out, the project is
+    /// the bound one, and naming another is `out_of_reach`, as [`crate::reach::Reach::narrow`] says.
+    pub fn automation_trigger_list(&self, project: Option<i64>) -> Result<crate::ops::automation_run::TriggerList> {
+        let project = self.reach.narrow(project)?;
+        crate::ops::automation_run::trigger_list(self.engine.conn(), project, crate::time::Timestamp::now())
+    }
+
     /// **The triggers that lead to one launch** — those of its automation switched on, which a stop
     /// with its triggers switches off ([`crate::ops::automation_run::launch_triggers`]).
     pub fn automation_launch_triggers(&self, launch_id: i64) -> Result<Vec<crate::model::AutomationTrigger>> {

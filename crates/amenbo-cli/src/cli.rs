@@ -1936,8 +1936,8 @@ pub enum AutomationCmd {
     /// writes — and starts a run of the automation in that role's seat to take it, with nobody pressing
     /// start. Aimed at a role started by a trigger, it files no task and starts that role's run
     /// straight, handing it the title, notes, data and files. With --trigger instead of the automation,
-    /// write that one trigger afresh, take it away with --rm, or switch it on and off with --on and
-    /// --off. Only the app runs triggers
+    /// write that one trigger afresh, take it away with --rm, switch it on and off with --on and
+    /// --off, or skip its next time with --skip-next. Only the app runs triggers
     Trigger {
         #[command(flatten)]
         args: Box<TriggerArgs>,
@@ -2927,12 +2927,12 @@ pub struct TriggerArgs {
     #[arg(required_unless_present = "trigger", conflicts_with = "trigger")]
     pub id: Option<i64>,
     /// trigger id (the one `automation show` prints), to write that trigger afresh, or with --rm,
-    /// --on or --off
+    /// --on, --off or --skip-next
     #[arg(long, value_name = "TRIGGER_ID")]
     pub trigger: Option<i64>,
     /// fire every this many minutes, counted from now and then from each time it fired — file a task,
     /// or start a run straight where it is aimed at a role started by a trigger
-    #[arg(long, value_name = "MINUTES", required_unless_present_any = ["rm", "on", "off", "when_idle", "if_tasks", "if_script"], conflicts_with = "when_idle", value_parser = clap::value_parser!(u32).range(i64::from(amenbo_core::model::MIN_TRIGGER_EVERY_MINUTES)..))]
+    #[arg(long, value_name = "MINUTES", required_unless_present_any = ["rm", "on", "off", "skip_next", "when_idle", "if_tasks", "if_script"], conflicts_with = "when_idle", value_parser = clap::value_parser!(u32).range(i64::from(amenbo_core::model::MIN_TRIGGER_EVERY_MINUTES)..))]
     pub every: Option<u32>,
     /// fire whenever no seat of its role is taken by a run running or paused, a minute after it last
     /// fired at the soonest
@@ -3037,15 +3037,19 @@ pub struct TriggerArgs {
     #[arg(long, value_name = "PRIORITY")]
     pub priority: Option<String>,
     /// take the --trigger trigger away; the automation's other triggers stay — confirms unless -y
-    #[arg(long, requires = "trigger", conflicts_with_all = ["id", "on", "off", "every", "when_idle", "if_tasks", "fewer_than", "if_tasks_role", "if_script", "script_args", "script_timeout_minutes", "title", "notes", "task_from_file", "task_from_script", "task_script_args", "task_script_timeout_minutes", "task_from_if_script", "data", "files", "key", "name", "role", "dim", "priority"])]
+    #[arg(long, requires = "trigger", conflicts_with_all = ["id", "on", "off", "skip_next", "every", "when_idle", "if_tasks", "fewer_than", "if_tasks_role", "if_script", "script_args", "script_timeout_minutes", "title", "notes", "task_from_file", "task_from_script", "task_script_args", "task_script_timeout_minutes", "task_from_if_script", "data", "files", "key", "name", "role", "dim", "priority"])]
     pub rm: bool,
     /// have the --trigger trigger asked again
-    #[arg(long, requires = "trigger", conflicts_with_all = ["id", "off", "every", "when_idle", "if_tasks", "fewer_than", "if_tasks_role", "if_script", "script_args", "script_timeout_minutes", "title", "notes", "task_from_file", "task_from_script", "task_script_args", "task_script_timeout_minutes", "task_from_if_script", "data", "files", "key", "name", "role", "dim", "priority"])]
+    #[arg(long, requires = "trigger", conflicts_with_all = ["id", "off", "skip_next", "every", "when_idle", "if_tasks", "fewer_than", "if_tasks_role", "if_script", "script_args", "script_timeout_minutes", "title", "notes", "task_from_file", "task_from_script", "task_script_args", "task_script_timeout_minutes", "task_from_if_script", "data", "files", "key", "name", "role", "dim", "priority"])]
     pub on: bool,
     /// have the --trigger trigger asked no more, kept as it is: it files nothing, and its next time
     /// stays where it was
-    #[arg(long, requires = "trigger", conflicts_with_all = ["id", "every", "when_idle", "if_tasks", "fewer_than", "if_tasks_role", "if_script", "script_args", "script_timeout_minutes", "title", "notes", "task_from_file", "task_from_script", "task_script_args", "task_script_timeout_minutes", "task_from_if_script", "data", "files", "key", "name", "role", "dim", "priority"])]
+    #[arg(long, requires = "trigger", conflicts_with_all = ["id", "skip_next", "every", "when_idle", "if_tasks", "fewer_than", "if_tasks_role", "if_script", "script_args", "script_timeout_minutes", "title", "notes", "task_from_file", "task_from_script", "task_script_args", "task_script_timeout_minutes", "task_from_if_script", "data", "files", "key", "name", "role", "dim", "priority"])]
     pub off: bool,
+    /// skip the next time of the --trigger trigger, one that fires every so many minutes with no
+    /// --if-script: its next time moves on by one --every, and it stays on
+    #[arg(long = "skip-next", requires = "trigger", conflicts_with_all = ["id", "every", "when_idle", "if_tasks", "fewer_than", "if_tasks_role", "if_script", "script_args", "script_timeout_minutes", "title", "notes", "task_from_file", "task_from_script", "task_script_args", "task_script_timeout_minutes", "task_from_if_script", "data", "files", "key", "name", "role", "dim", "priority"])]
+    pub skip_next: bool,
 }
 
 /// **The options a `taskfilter` answer is built from** (`automation cfg-set`): the parts that say which

@@ -646,6 +646,7 @@ export const ko: Translation = {
     "pane.size.whole": "1/1", "pane.size.half": "1/2 세로", "pane.size.halfDown": "1/2 가로",
     "pane.size.quarter": "1/4", "pane.size.sixth": "1/6", "pane.size.eighth": "1/8",
     "face.panes.other": "{n}개",
+    "face.triggersOn.other": "자동 실행 {n}건",
     "face.pages": "페이지",
     "face.page": "{n}페이지",
     "face.order": "페인을 다른 페이지로 옮기기",

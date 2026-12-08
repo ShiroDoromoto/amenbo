@@ -623,6 +623,7 @@ pub(super) fn automation_trigger_row(r: &Row) -> rusqlite::Result<AutomationTrig
             }),
             (at, why) => return Err(bad(format!("bad trigger refusal at {at:?} why {why:?}"))),
         },
+        met_while_held_at: ts_opt(r, C.met_while_held_at)?,
         order_key: get(r, C.order_key)?,
         created_at,
         updated_at,

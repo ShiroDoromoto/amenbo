@@ -3113,6 +3113,7 @@ mod tests {
             next_at: at,
             last_filed_at: None,
             last_refused: None,
+            met_while_held_at: None,
             order_key: "a0".into(),
             created_at: at,
             updated_at: at,

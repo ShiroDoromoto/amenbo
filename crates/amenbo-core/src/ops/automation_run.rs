@@ -2839,6 +2839,11 @@ pub struct TriggersDue {
     /// write ([`ask_trigger`]), and [`fire`] the trigger only where they said to start, handing it what
     /// they said.
     pub ask: Vec<(i64, TriggerScripts)>,
+    /// **The triggers that would be due but for the triggers held** (`AMB-D-1275`), in the same order,
+    /// and not yet kept as met while the hold in force holds
+    /// ([`crate::model::AutomationTrigger::met_while`]): keep them so ([`note_met_while_held`]), so what
+    /// the triggers held let pass is counted ([`TriggerTally::met_while_held`]).
+    pub met_while_held: Vec<i64>,
     /// When the next trigger not yet due is, or a hold of the triggers runs out, whichever comes first —
     /// `None` where there is neither — so a look can sleep no longer than that.
     pub next_at: Option<Timestamp>,
@@ -2856,53 +2861,71 @@ pub struct TriggersDue {
 /// hours, so it is not run here. It writes nothing: [`fire`] asks all of it again, in the transaction it
 /// writes in.
 ///
-/// Where the triggers are held, none of them is due, and what is asked of them is only when the hold runs
-/// out: that time is a `next_at`, and a trigger whose time came while they were held is due on the look
-/// it wakes.
+/// **Where the triggers are held, none of them is due** (`AMB-D-1275`). Each whose time has come is asked
+/// the rest all the same, but for its launch paused and, for an `idle`, its role's seats taken — those
+/// hold back the run, not that its time came (`AMB-D-1259`) — and one nothing else holds back is put in
+/// `met_while_held`, unless it is already kept as met while this hold holds: so a look under a hold writes
+/// only what it finds anew. Its scripts are not run: one with them is put there on its time and its
+/// condition. The look wakes when the hold runs out as well as at the next time of a trigger, and a
+/// trigger whose time came while they were held is due on the first look after the hold.
 pub fn triggers_due(conn: &Connection, now: Timestamp) -> Result<TriggersDue> {
     let mut found = TriggersDue::default();
     let trigger_holds = read::automation_trigger_holds(conn)?;
     for automation in read::automations_triggered(conn)? {
         let enabled = || automation.triggers.iter().filter(|t| t.enabled);
-        // Held, none of its triggers is due, and the look need wake only when the hold runs out. Past
-        // this, no hold is in force for it.
-        if let Some(hold) = hold_in_force(&trigger_holds, Some(automation.project_id), now) {
-            if let Some(until) = hold.until.filter(|_| enabled().next().is_some()) {
-                found.next_at = Some(found.next_at.map_or(until, |soonest| soonest.min(until)));
-            }
-            continue;
+        let hold = hold_in_force(&trigger_holds, Some(automation.project_id), now);
+        if let Some(until) = hold.and_then(|hold| hold.until).filter(|_| enabled().next().is_some()) {
+            found.next_at = Some(found.next_at.map_or(until, |soonest| soonest.min(until)));
         }
-        let (seats, paused) = if enabled().any(|t| t.next_at <= now) {
+        // Whether a trigger whose time has come is asked: always but under a hold, where it is asked only
+        // until it is kept as met while that hold holds.
+        let asked = |t: &crate::model::AutomationTrigger| {
+            t.next_at <= now && hold.is_none_or(|hold| !t.met_while(hold))
+        };
+        let (seats, paused) = if enabled().any(asked) {
             // One nobody has saved starts nothing, so it is passed over rather than stopping the look.
             let Some((pic, _)) = newest_saved(conn, &automation)? else { continue };
-            (Some((seats_of(conn, automation.id, &pic)?, pic)), launch_paused(conn, automation.id)?)
+            // Under a hold, a launch paused holds back the run, not that the trigger's time came.
+            let paused = hold.is_none() && launch_paused(conn, automation.id)?;
+            (Some((seats_of(conn, automation.id, &pic)?, pic)), paused)
         } else {
             (None, false)
         };
         for trigger in enabled() {
-            if let (true, Some((seats, pic))) = (trigger.next_at <= now, &seats) {
-                let room = room_of(seats, trigger_role(pic, trigger));
-                let left = pending_left(conn, trigger)?;
-                // Its tasks are counted only once nothing cheaper holds it back. A condition that no
-                // longer reads (an axis it names gone since) is left for `fire` to refuse, as a launch
-                // refused is, rather than stopping every other trigger on this look.
-                let held_by =
-                    |condition: Option<&ConditionCount>| held(&automation, None, trigger, room, paused, left, condition, now);
-                let holds = match held_by(None) {
-                    None => match condition_count(conn, automation.project_id, trigger) {
-                        Ok(condition) => held_by(condition.as_ref()),
-                        Err(_) => None,
-                    },
-                    other => other,
-                };
-                if holds.is_none() {
-                    match TriggerScripts::of(trigger) {
-                        Some(scripts) => found.ask.push((trigger.id, scripts)),
-                        None => found.due.push(trigger.id),
-                    }
+            if trigger.next_at > now {
+                if found.next_at.is_none_or(|soonest| trigger.next_at < soonest) {
+                    found.next_at = Some(trigger.next_at);
                 }
-            } else if found.next_at.is_none_or(|soonest| trigger.next_at < soonest) {
-                found.next_at = Some(trigger.next_at);
+                continue;
+            }
+            let (true, Some((seats, pic))) = (asked(trigger), &seats) else { continue };
+            let room = room_of(seats, trigger_role(pic, trigger));
+            let left = pending_left(conn, trigger)?;
+            // Its tasks are counted only once nothing cheaper holds it back — under a hold, nothing but an
+            // `idle`'s seats taken either. A condition that no longer reads (an axis it names gone since)
+            // is left for `fire` to refuse, as a launch refused is, rather than stopping every other
+            // trigger on this look; under a hold, it is not counted as met.
+            let held_by =
+                |condition: Option<&ConditionCount>| held(&automation, None, trigger, room, paused, left, condition, now);
+            let holds = match held_by(None) {
+                None => match condition_count(conn, automation.project_id, trigger) {
+                    Ok(condition) => held_by(condition.as_ref()),
+                    Err(_) if hold.is_some() => Some(TriggerHeld::Condition),
+                    Err(_) => None,
+                },
+                Some(TriggerHeld::NoRoom { .. }) if hold.is_some() => {
+                    condition_count(conn, automation.project_id, trigger)
+                        .map_or(Some(TriggerHeld::Condition), |condition| held_by(condition.as_ref()))
+                }
+                other => other,
+            };
+            match (hold, holds) {
+                (None, None) => match TriggerScripts::of(trigger) {
+                    Some(scripts) => found.ask.push((trigger.id, scripts)),
+                    None => found.due.push(trigger.id),
+                },
+                (Some(_), None | Some(TriggerHeld::NoRoom { .. })) => found.met_while_held.push(trigger.id),
+                _ => {}
             }
         }
     }
@@ -2978,8 +3001,9 @@ pub enum Fired {
 /// error, and the transaction it is written in takes nothing with it either. Only a time it starts moves
 /// this trigger's `next_at` on, counted from `now` rather than from when it was due, so an app that was
 /// closed for a day starts once when it comes back rather than a day's worth, sets its `last_filed_at` to
-/// `now`, and clears the last time it could not start ([`refused`]). The automation's other triggers are
-/// left as they were.
+/// `now`, and clears the last time it could not start ([`refused`]) and when it was met while the triggers
+/// were held ([`note_met_while_held`]): it has started the once they held it back from. The automation's
+/// other triggers are left as they were.
 pub fn fire(
     tx: &WriteTx<'_>,
     trigger_id: i64,
@@ -3079,6 +3103,7 @@ pub fn fire(
         next_at: trigger.when.after(now),
         last_filed_at: Some(now),
         last_refused: None,
+        met_while_held_at: None,
         updated_at: now,
         ..trigger.clone()
     };
@@ -3099,6 +3124,29 @@ pub fn refused(tx: &WriteTx<'_>, trigger_id: i64, why: &Error, now: Timestamp) -
         ..trigger.clone()
     };
     crate::ops::emit_update(tx, record::automation_trigger(&trigger), record::automation_trigger(&after))
+}
+
+/// **Keep on each of `trigger_ids` that it was met at `now` while the triggers are held** (`AMB-D-1275`,
+/// [`crate::model::AutomationTrigger::met_while_held_at`]) — the ones a look found would be due but for
+/// the hold ([`TriggersDue::met_while_held`]). Only the hold is asked again here: one no hold holds now,
+/// or already kept as met while the hold in force holds, is left as it is, so the triggers held count each
+/// trigger once however many looks find it. Nothing else of a trigger moves: its `next_at` stays where it
+/// was, so it starts once on the first look after the hold ([`fire`]). A trigger taken away since writes
+/// nothing.
+pub fn note_met_while_held(tx: &WriteTx<'_>, trigger_ids: &[i64], now: Timestamp) -> Result<()> {
+    let holds = read::automation_trigger_holds(tx.conn())?;
+    for &trigger_id in trigger_ids {
+        let Some(trigger) = read::automation_trigger(tx.conn(), trigger_id)? else { continue };
+        let Some(automation) = read::automation(tx.conn(), trigger.automation_id)? else { continue };
+        let Some(hold) = hold_in_force(&holds, Some(automation.project_id), now) else { continue };
+        if trigger.met_while(hold) {
+            continue;
+        }
+        let after =
+            crate::model::AutomationTrigger { met_while_held_at: Some(now), updated_at: now, ..trigger.clone() };
+        crate::ops::emit_update(tx, record::automation_trigger(&trigger), record::automation_trigger(&after))?;
+    }
+    Ok(())
 }
 
 /// **Where a run in the seats of `role_id` starts its rounds on `pic`** (`AMB-D-1123`) — the placement
@@ -4115,8 +4163,9 @@ impl ConditionCount {
 
 /// **Why a trigger does not start now** ([`TriggerCheck::held`]) — the first of these, in this order,
 /// that holds it back. None of them is written down anywhere: a time a trigger decides no leaves
-/// nothing ([`fire`]). The seats of its role and the most runs that go at once are not among them but
-/// for an `idle`'s seats: they make the run wait, not the start (`AMB-D-1260`).
+/// nothing ([`fire`]). Only a look under the triggers held keeps that a trigger would have started but
+/// for them ([`note_met_while_held`]). The seats of its role and the most runs that go at once are not
+/// among them but for an `idle`'s seats: they make the run wait, not the start (`AMB-D-1260`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TriggerHeld {
@@ -4278,8 +4327,9 @@ pub fn trigger_check(conn: &Connection, trigger_id: i64, now: Timestamp) -> Resu
 
 /// **The triggers as a list draws them, read at once** ([`trigger_list`], `AMB-D-1275`) — one row a
 /// trigger, on or off, what holds the triggers of every project and of each project listed, and the
-/// count of them as a whole, by project and by automation, so the CLI and every screen that shows the
-/// triggers read the same answer.
+/// count of them as a whole, by project and by automation — the ones met while the triggers are held
+/// among them ([`TriggerTally::met_while_held`]) — so the CLI and every screen that shows the triggers
+/// read the same answer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TriggerList {
     /// Each trigger, by project, then by automation, then in the order its automation's are written in
@@ -4334,6 +4384,10 @@ pub struct TriggerTally {
     pub next_start_at: Option<Timestamp>,
     /// The pending starts waiting, every row's [`TriggerListRow::pending`] added up.
     pub pending: usize,
+    /// **The triggers met while the triggers are held** (`AMB-D-1275`) — the rows that are
+    /// [`TriggerListRow::met_while_held`]: those that start once when the hold ends. A trigger counts once
+    /// however many times its time came under the hold.
+    pub met_while_held: usize,
 }
 
 impl TriggerTally {
@@ -4350,6 +4404,9 @@ impl TriggerTally {
             self.next_start_at = Some(self.next_start_at.map_or(at, |soonest| soonest.min(at)));
         }
         self.pending += row.pending;
+        if row.met_while_held {
+            self.met_while_held += 1;
+        }
     }
 }
 
@@ -4388,6 +4445,10 @@ pub struct TriggerListRow {
     /// The most runs of its automation that go at once — the launch standing's, or the newest saved
     /// version's where none stands. `None` for no limit.
     pub run_limit: Option<u32>,
+    /// **Whether a look found it met while the hold of the triggers in force for its project holds**
+    /// ([`crate::model::AutomationTrigger::met_while`], `AMB-D-1275`) — and it is still switched on with
+    /// its time come, so it starts once when the hold ends. `false` where no hold holds it.
+    pub met_while_held: bool,
 }
 
 impl TriggerListRow {
@@ -4494,6 +4555,8 @@ pub fn trigger_list(conn: &Connection, project_id: Option<i64>, now: Timestamp) 
                 pending,
                 at_run_limit: at_limit && pending > 0 && !room.held && room.under_way < room.max as usize,
                 run_limit: total.limit,
+                met_while_held: hold
+                    .is_some_and(|hold| trigger.enabled && trigger.next_at <= now && trigger.met_while(hold)),
             };
             tally.count(&row);
             if let Some(p) = list.projects.last_mut() {
@@ -10645,6 +10708,108 @@ mod tests {
         });
     }
 
+    /// **A trigger whose time came while the triggers are held is kept as met, once, and counted on the
+    /// list** (`AMB-D-1275`). Held for another project only, it is due, not met. Held for every project,
+    /// one whose time has not come is not met, and the look wakes at its time; one whose condition does
+    /// not hold is not met either. Kept, it is not asked again however many looks there are, and its time
+    /// stays where it was. The list counts it, as a whole and for its project. The hold run out and made
+    /// again, it counts afresh. Resumed, it starts once, and starting clears it.
+    #[test]
+    fn a_trigger_met_while_held_is_counted_once_and_cleared_when_it_starts() {
+        use crate::model::{TriggerCondition, TriggerWhen};
+        use crate::ops::automation::{trigger_add, triggers_hold, triggers_resume};
+        with_tx(|tx| {
+            let (automation, role, _) = with_a_role_started_by_a_trigger(tx);
+            let every = aimed_at(tx, &automation, role.id);
+            let short = automation::NewTrigger {
+                name: "足りなければ".into(),
+                role_id: Some(role.id),
+                when: TriggerWhen::Every { minutes: 24 * 60 },
+                condition: Some(TriggerCondition { filter: "status:todo".into(), role_id: None, below: 1 }),
+                script: None,
+                task: automation::NewTriggerTask::Fixed { title: "在庫を足す".into(), notes: String::new(), data: String::new(), files: Vec::new(), key: String::new() },
+                values: Vec::new(),
+                priority: None,
+            };
+            let short = trigger_add(tx, automation.id, short).expect("one with a condition");
+            crate::ops::test_support::save_draft(tx, automation.id);
+            crate::ops::test_support::mk_task_in(tx, "待っている", Some(automation.project_id));
+            let kept = |tx: &WriteTx<'_>| read::automation_trigger(tx.conn(), every.id).expect("read").expect("there");
+            let list = |tx: &WriteTx<'_>, at: Timestamp| trigger_list(tx.conn(), None, at).expect("list");
+            let due = every.next_at.max(short.next_at);
+            let held_at = moved(every.next_at.min(short.next_at), -60);
+
+            let other = mk_project(tx, "隣のPJ");
+            triggers_hold(tx, Some(other), None, Some(ActorKind::Human), held_at).expect("another project's");
+            let found = triggers_due(tx.conn(), due).expect("ask");
+            assert_eq!((found.due, found.met_while_held), (vec![every.id], vec![]), "a project not held is not counted");
+
+            let until = moved(due, 3600);
+            triggers_hold(tx, None, Some(until), Some(ActorKind::Human), held_at).expect("every project's");
+            let early = triggers_due(tx.conn(), held_at).expect("ask");
+            assert!(early.met_while_held.is_empty(), "no time has come yet");
+            assert_eq!(early.next_at, Some(every.next_at.min(short.next_at)), "the look wakes at the first time");
+            let found = triggers_due(tx.conn(), due).expect("ask");
+            assert!(found.due.is_empty() && found.ask.is_empty(), "not due while held: {found:?}");
+            assert_eq!(found.met_while_held, vec![every.id], "the one whose condition does not hold is not met");
+            assert_eq!(found.next_at, Some(until));
+            assert_eq!(list(tx, due).tally.met_while_held, 0, "nothing kept yet");
+
+            note_met_while_held(tx, &found.met_while_held, due).expect("keep");
+            assert_eq!((kept(tx).met_while_held_at, kept(tx).next_at), (Some(due), every.next_at), "its time stays");
+            let later = moved(due, 60);
+            assert!(triggers_due(tx.conn(), later).expect("ask").met_while_held.is_empty(), "not asked again");
+            note_met_while_held(tx, &[every.id], later).expect("keep again");
+            assert_eq!(kept(tx).met_while_held_at, Some(due), "kept once");
+            let listed = list(tx, later);
+            assert_eq!(listed.tally.met_while_held, 1);
+            let by_project: Vec<(i64, usize)> =
+                listed.projects.iter().map(|p| (p.project_id, p.tally.met_while_held)).collect();
+            assert_eq!(by_project, vec![(automation.project_id, 1)]);
+            let met: Vec<i64> = listed.rows.iter().filter(|row| row.met_while_held).map(|row| row.trigger.id).collect();
+            assert_eq!(met, vec![every.id]);
+
+            assert_eq!(list(tx, until).tally.met_while_held, 0, "the hold ran out");
+            triggers_hold(tx, None, Some(moved(until, 3600)), Some(ActorKind::Human), until).expect("held again");
+            assert_eq!(list(tx, until).tally.met_while_held, 0, "a hold begun again counts afresh");
+            let found = triggers_due(tx.conn(), until).expect("ask");
+            assert_eq!(found.met_while_held, vec![every.id]);
+            note_met_while_held(tx, &found.met_while_held, until).expect("keep");
+            assert_eq!(list(tx, until).tally.met_while_held, 1);
+
+            triggers_resume(tx, None).expect("resume").expect("there was one");
+            assert_eq!(list(tx, until).tally.met_while_held, 0, "nothing holds it");
+            assert_eq!(triggers_due(tx.conn(), until).expect("ask").due, vec![every.id]);
+            let startable = claude();
+            let fired = fire(tx, every.id, &here(&startable), until, None, None, &[]).expect("fire");
+            assert!(matches!(fired, Some(Fired::PendingStart(_))));
+            assert_eq!(kept(tx).met_while_held_at, None, "a start clears it");
+        });
+    }
+
+    /// **A trigger whose launch is paused is met all the same while the triggers are held**
+    /// (`AMB-D-1259`, `AMB-D-1275`): a launch paused holds back the run, not that the trigger's time came.
+    #[test]
+    fn a_trigger_whose_launch_is_paused_is_met_while_held() {
+        use crate::ops::automation::triggers_hold;
+        use crate::ops::automation_stop::pause_launch;
+        with_tx(|tx| {
+            let (automation, role, _) = with_a_role_started_by_a_trigger(tx);
+            let trigger = aimed_at(tx, &automation, role.id);
+            crate::ops::test_support::save_draft(tx, automation.id);
+            let startable = claude();
+            let fired = fire(tx, trigger.id, &here(&startable), trigger.next_at, None, None, &[]).expect("fire");
+            assert!(fired.is_some(), "it opens the launch");
+            let launch = read::automation_launch_standing(tx.conn(), automation.id).expect("read").expect("opened");
+            pause_launch(tx, launch.id).expect("pause");
+            let then = read::automation_trigger(tx.conn(), trigger.id).expect("read").expect("there").next_at;
+            assert!(triggers_due(tx.conn(), then).expect("ask").due.is_empty(), "paused, it is not due");
+
+            triggers_hold(tx, None, None, Some(ActorKind::Human), then).expect("hold");
+            assert_eq!(triggers_due(tx.conn(), then).expect("ask").met_while_held, vec![trigger.id]);
+        });
+    }
+
     /// **The list of the triggers reads every project's, on and off, in their order** (`AMB-D-1275`,
     /// `AMB-D-1276`, `AMB-D-1277`): an `every` with no script starts on time, so its `next_at` is the
     /// next start the counts give; one switched off is listed and counted off; one of an automation nobody
@@ -10712,7 +10877,8 @@ mod tests {
             assert_eq!(never.held, Some(TriggerHeld::NeverSaved));
             assert!(never.role_name.is_some(), "the role it is aimed at, read off the draft");
 
-            let tally = TriggerTally { on: 2, paused: 0, off: 1, next_start_at: Some(every.next_at), pending: 0 };
+            let tally =
+                TriggerTally { on: 2, paused: 0, off: 1, next_start_at: Some(every.next_at), pending: 0, met_while_held: 0 };
             assert_eq!(list.tally, tally);
             let by_project: Vec<(i64, TriggerTally)> = list.projects.iter().map(|p| (p.project_id, p.tally)).collect();
             assert_eq!(

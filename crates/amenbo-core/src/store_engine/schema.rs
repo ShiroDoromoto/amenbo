@@ -1363,6 +1363,11 @@ datasets! {
         // it has not failed since it last started; a start clears both.
         refused_at: ts_opt,
         refused_why: col(OPT),
+        // When a look last found it would have started but for the triggers held (`AMB-D-1275`,
+        // `automation_trigger_hold`). It counts as met while a hold holds only where it is at or after the
+        // hold's `held_at`, so a hold begun again counts afresh. NULL where no look has found so; a start
+        // clears it.
+        met_while_held_at: ts_opt,
     }
 
     // **The classification a failed round's task is filed with**: one value per axis, each one of the

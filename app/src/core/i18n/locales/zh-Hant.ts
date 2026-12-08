@@ -336,6 +336,7 @@ export const zhHant: Translation = {
     "smartview.inbox": "收件匣 @我", "smartview.activity": "動態",
     "smartview.due": "期限",
     "smartview.automations": "自動化",
+    "smartview.automationsNext": "下次 {at}",
     "smartview.dueStop": "已逾期或今天到期", "smartview.dueHeed": "明天到期",
     "mailbox.notifyTitle": "Amenbo 收件匣", "mailbox.notifyBody.other": "有 {n} 項需要你處理",
     "mailbox.notifyFailed": "無法顯示系統通知（請在系統設定中允許 Amenbo 傳送通知）",

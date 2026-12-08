@@ -341,6 +341,7 @@ export const ptBR: Translation = {
     "smartview.inbox": "Caixa de entrada @eu", "smartview.activity": "Atividade",
     "smartview.due": "Prazo",
     "smartview.automations": "Automações",
+    "smartview.automationsNext": "Próximo {at}",
     "smartview.dueStop": "Atrasadas ou para hoje", "smartview.dueHeed": "Para amanhã",
     "mailbox.notifyTitle": "Caixa de entrada do Amenbo",
     "mailbox.notifyBody.one": "{n} item precisa da sua atenção",

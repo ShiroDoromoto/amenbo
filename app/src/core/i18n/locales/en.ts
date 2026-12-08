@@ -359,6 +359,7 @@ const ui = {
   "smartview.inbox": "Inbox @me", "smartview.activity": "Activity",
   "smartview.due": "Due",
   "smartview.automations": "Automations",
+  "smartview.automationsNext": "Next {at}",
   "smartview.dueStop": "Overdue or due today", "smartview.dueHeed": "Due tomorrow",
   "mailbox.notifyTitle": "Amenbo inbox", "mailbox.notifyBody.one": "{n} item needs your attention", "mailbox.notifyBody.other": "{n} items need your attention",
   "mailbox.notifyFailed": "Couldn't show an OS notification (allow Amenbo notifications in system settings)",

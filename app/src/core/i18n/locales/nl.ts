@@ -336,6 +336,7 @@ export const nl: Translation = {
     "smartview.inbox": "Postvak @mij", "smartview.activity": "Activiteit",
     "smartview.due": "Deadline",
     "smartview.automations": "Automatiseringen",
+    "smartview.automationsNext": "Volgende {at}",
     "smartview.dueStop": "Te laat of vandaag", "smartview.dueHeed": "Morgen",
     "mailbox.notifyTitle": "Amenbo-postvak", "mailbox.notifyBody.one": "{n} item vraagt om je aandacht", "mailbox.notifyBody.other": "{n} items vragen om je aandacht",
     "mailbox.notifyFailed": "De systeemmelding kon niet worden getoond (sta meldingen van Amenbo toe in de systeeminstellingen)",

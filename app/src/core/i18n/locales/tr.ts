@@ -336,6 +336,7 @@ export const tr: Translation = {
     "smartview.inbox": "Gelen kutusu @ben", "smartview.activity": "Hareketler",
     "smartview.due": "Tarih",
     "smartview.automations": "Otomasyonlar",
+    "smartview.automationsNext": "Sıradaki {at}",
     "smartview.dueStop": "Gecikmiş ya da bugün teslim", "smartview.dueHeed": "Yarın teslim",
     "mailbox.notifyTitle": "Amenbo gelen kutusu", "mailbox.notifyBody.one": "{n} kayıt ilginizi bekliyor", "mailbox.notifyBody.other": "{n} kayıt ilginizi bekliyor",
     "mailbox.notifyFailed": "İşletim sistemi bildirimi gösterilemedi (sistem ayarlarından Amenbo bildirimlerine izin verin)",

@@ -23,7 +23,8 @@
 // reads them (`amenbo_core::ops::automation_run::check`), so what a screen says is in the way and
 // what a press refuses cannot come to disagree. What this side supplies is the one fact the store
 // cannot answer: which agents this machine can actually start.
-import { useQuery } from "./query";
+import { useEffect } from "react";
+import { invalidateQueries, useQuery } from "./query";
 import { inTauri } from "./snapshot";
 import { invoke } from "./ipc";
 import { confirmDialog } from "./dialog";
@@ -258,6 +259,52 @@ export function useTriggerList(projectId: number | null): AutomationTriggerListD
     () => fetchTriggerList(projectId),
   );
   return data ?? null;
+}
+
+/** The longest a timer is set for. Past it the list is read again, and the wait set afresh from that. */
+const LONGEST_WAIT_MS = 86_400_000;
+
+/**
+ * **When the answer of {@link useNextTriggerStart} goes stale with nothing written** — the soonest of
+ * the next start itself, a hold of every project or of one running out at its `until`, and the
+ * midnight that turns the next start's day into today. A hold runs out and a start comes due without
+ * a row being written, so the feed never says so; it is read again at the time instead. Only instants
+ * still ahead count: one gone by is what the watch is about to act on, and that act is written.
+ */
+export function nextTriggerTurn(list: AutomationTriggerListDto, now: number): number | null {
+  const ats: number[] = [];
+  const next = list.tally.nextStartAt;
+  if (next) {
+    ats.push(Date.parse(next));
+    const day = new Date(now);
+    ats.push(new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1).getTime());
+  }
+  if (list.allProjectsHold?.until) ats.push(Date.parse(list.allProjectsHold.until));
+  for (const p of list.projects) if (p.hold?.until) ats.push(Date.parse(p.hold.until));
+  const ahead = ats.filter((at) => Number.isFinite(at) && at > now);
+  return ahead.length === 0 ? null : Math.min(...ahead);
+}
+
+/**
+ * **When a trigger next starts on its own, of every project** — the instant core counts as the next
+ * start (`tally.nextStartAt` of {@link useTriggerList}, the one `automation trigger-list` prints), or
+ * null where none will. The sidebar's "Automations" row says it. A hold put on or taken off moves it
+ * through the feed; a hold running out, and the start's own time going by, are waited for here
+ * ({@link nextTriggerTurn}).
+ */
+export function useNextTriggerStart(): string | null {
+  const list = useTriggerList(null);
+  useEffect(() => {
+    if (!list) return;
+    const now = Date.now();
+    const turn = nextTriggerTurn(list, now);
+    if (turn === null) return;
+    // A second past the turn, so the write the watch makes at that instant has landed first.
+    const wait = Math.min(turn - now + 1000, LONGEST_WAIT_MS);
+    const timer = setTimeout(() => invalidateQueries((k) => k[0] === "automationTriggers"), wait);
+    return () => clearTimeout(timer);
+  }, [list]);
+  return list?.tally.nextStartAt ?? null;
 }
 
 /**

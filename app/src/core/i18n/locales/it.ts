@@ -340,6 +340,7 @@ export const it: Translation = {
     "smartview.inbox": "In arrivo @me", "smartview.activity": "Attività",
     "smartview.due": "Scadenza",
     "smartview.automations": "Automazioni",
+    "smartview.automationsNext": "Prossimo {at}",
     "smartview.dueStop": "In ritardo o in scadenza oggi", "smartview.dueHeed": "In scadenza domani",
     "mailbox.notifyTitle": "In arrivo di Amenbo",
     "mailbox.notifyBody.one": "{n} elemento richiede la tua attenzione",

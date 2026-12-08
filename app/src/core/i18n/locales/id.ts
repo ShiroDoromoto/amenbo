@@ -338,6 +338,7 @@ export const id: Translation = {
     "smartview.inbox": "Kotak masuk @saya", "smartview.activity": "Aktivitas",
     "smartview.due": "Tenggat",
     "smartview.automations": "Otomasi",
+    "smartview.automationsNext": "Berikutnya {at}",
     "smartview.dueStop": "Lewat tenggat atau jatuh tempo hari ini", "smartview.dueHeed": "Jatuh tempo besok",
     "mailbox.notifyTitle": "Kotak masuk Amenbo", "mailbox.notifyBody.other": "{n} hal menunggu perhatian Anda",
     "mailbox.notifyFailed": "Notifikasi OS tidak bisa ditampilkan (izinkan notifikasi Amenbo di pengaturan sistem)",

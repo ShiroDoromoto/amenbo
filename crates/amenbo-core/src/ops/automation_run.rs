@@ -3592,6 +3592,18 @@ pub enum WaitingWork {
     },
 }
 
+/// **The triggers that lead to one launch** — those of its automation that are switched on, in the
+/// order they are written in. A trigger that fires joins the launch of its automation that has not
+/// ended ([`fire`]), and one switched off fires nothing ([`triggers_due`]), so these are what would
+/// open a fresh launch once this one is stopped. An ended launch answers the same way: what would
+/// start its automation again. Empty where none is on.
+pub fn launch_triggers(conn: &Connection, launch_id: i64) -> Result<Vec<crate::model::AutomationTrigger>> {
+    let launch = read::automation_launch(conn, launch_id)?.ok_or_else(|| not_found("launch", launch_id))?;
+    let mut triggers = read::automation_triggers_of(conn, launch.automation_id)?;
+    triggers.retain(|trigger| trigger.enabled);
+    Ok(triggers)
+}
+
 /// **One launch as its pane draws it** ([`LaunchState`]) — the number of its automation's newest saved
 /// version ([`LaunchState::version`]), its headcounts as [`launch_headcounts`] reads them, the ranking
 /// of its roles as [`launch_ranking`] reads it, each role's

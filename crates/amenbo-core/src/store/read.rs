@@ -1007,6 +1007,13 @@ impl Store {
         crate::ops::automation_run::launch_state(self.engine.conn(), launch_id)
     }
 
+    /// **The triggers that lead to one launch** — those of its automation switched on, which a stop
+    /// with its triggers switches off ([`crate::ops::automation_run::launch_triggers`]).
+    pub fn automation_launch_triggers(&self, launch_id: i64) -> Result<Vec<crate::model::AutomationTrigger>> {
+        self.reachable(&format!("launch #{launch_id}"), |c| super::owner::automation_launch(c, launch_id))?;
+        crate::ops::automation_run::launch_triggers(self.engine.conn(), launch_id)
+    }
+
     /// **The most runs that go at once in one launch, beside its definition**
     /// ([`crate::ops::automation_run::launch_limit`]).
     pub fn automation_launch_limit(&self, launch_id: i64) -> Result<crate::ops::automation_run::LaunchLimit> {

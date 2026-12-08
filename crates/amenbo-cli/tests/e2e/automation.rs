@@ -2169,6 +2169,7 @@ fn a_person_stops_a_launch_and_a_step_does_not() {
     assert_eq!(stopped["automation_launch"]["status"].as_str(), Some("ended"), "{stopped}");
     assert_eq!(stopped["runs_ended"].as_array().map(Vec::len), Some(1), "{stopped}");
     assert_eq!(id_str(&stopped["runs_ended"][0]), run, "{stopped}");
+    assert_eq!(stopped["triggers_off"], serde_json::json!([]), "{stopped}");
     let shown = cli.json(&["automation", "launch-show", &launch, "--json"]);
     assert_eq!(shown["status"].as_str(), Some("ended"), "{shown}");
     let (text, _) = cli.run(&["automation", "launch-show", &launch]);
@@ -2182,6 +2183,68 @@ fn a_person_stops_a_launch_and_a_step_does_not() {
     let (err, code) = cli.run_err(&["automation", "launch-stop", "999999", "--json"]);
     assert_ne!(code, 0, "{err}");
     assert!(err.contains("not_found"), "{err}");
+}
+
+/// **Stopping a launch with --stop-triggers switches off the triggers that lead to it** (`AMB-D-1277`),
+/// as closing its pane with its triggers stopped too does: the ones on are switched off in the same
+/// write and named in `triggers_off`, and one already off is left out. Without the flag they are left
+/// on and `triggers_off` is empty. Inside a step it is refused as a plain stop is, and no trigger is
+/// switched off.
+#[test]
+fn stopping_a_launch_with_stop_triggers_switches_its_triggers_off() {
+    let cli = Cli::new();
+    let _app = cli.the_app_up();
+    let (a, _, _) = a_launchable(&cli);
+    let on = id_of(&cli.json(&["automation", "trigger", &a, "--every", "60", "--title", "Look over the inbox", "--json"]), "automation_trigger");
+    let off = id_of(&cli.json(&["automation", "trigger", &a, "--every", "30", "--title", "Check daily", "--json"]), "automation_trigger");
+    cli.json(&["automation", "trigger", "--trigger", &off, "--off", "--json"]);
+    saved(&cli, &a);
+    let enabled = |id: &str| -> Option<bool> {
+        let shown = cli.json(&["automation", "show", &a, "--json"]);
+        let triggers = shown["automation"]["triggers"].as_array().cloned().unwrap_or_default();
+        triggers.iter().find(|t| id_str(&t["id"]) == id).and_then(|t| t["enabled"].as_bool())
+    };
+
+    // Without the flag, the triggers are left as they are.
+    let started = cli.json(&["automation", "start", &a, "--json"]);
+    let launch = id_str(&started["automation_run"]["launch_id"]);
+    let (text, code) = cli.run(&["automation", "launch-stop", &launch]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains(&format!("✓ Launch {launch} stopped — 1 run(s) ended")), "{text}");
+    assert!(!text.contains("trigger(s)"), "{text}");
+    assert_eq!(enabled(&on), Some(true), "a plain stop leaves the trigger on");
+
+    let started = cli.json(&["automation", "start", &a, "--json"]);
+    let launch = id_str(&started["automation_run"]["launch_id"]);
+    let run = id_of(&started, "automation_run");
+    let step = {
+        let run: i64 = run.parse().unwrap();
+        let paths = amenbo_core::config::Paths::at(cli.home.clone());
+        let mut store = amenbo_core::Store::open_at(paths).expect("the store");
+        let entry = store.automation_run_defs(run).expect("defs").into_iter().find(|d| !d.role_ids().is_empty()).expect("an entry");
+        match store.automation_step_open(run, entry.key(), None).expect("open") {
+            amenbo_core::ops::automation_step::Opened::Carried { run_step_id, .. } => run_step_id.to_string(),
+            _ => panic!("the entry takes a task and is carried out"),
+        }
+    };
+    let (refused, code) =
+        cli.run_env_err(&[("AMENBO_AUTOMATION_STEP", step.as_str())], &["automation", "launch-stop", &launch, "--stop-triggers", "--json"]);
+    assert_eq!(code, 2, "{refused}");
+    assert!(refused.contains("refused inside a step"), "{refused}");
+    assert_eq!(enabled(&on), Some(true), "a refused stop switches no trigger off");
+    let shown = cli.json(&["automation", "launch-show", &launch, "--json"]);
+    assert_eq!(shown["status"].as_str(), Some("running"), "{shown}");
+
+    let stopped = cli.json(&["automation", "launch-stop", &launch, "--stop-triggers", "--json"]);
+    assert_eq!(stopped["automation_launch"]["status"].as_str(), Some("ended"), "{stopped}");
+    assert_eq!(stopped["runs_ended"].as_array().map(Vec::len), Some(1), "{stopped}");
+    let switched: Vec<String> = stopped["triggers_off"].as_array().expect("triggers_off").iter().map(id_str).collect();
+    assert_eq!(switched, vec![on.clone()], "only the one that was on: {stopped}");
+    assert_eq!(enabled(&on), Some(false));
+    assert_eq!(enabled(&off), Some(false));
+
+    let back = cli.json(&["automation", "trigger", "--trigger", &on, "--on", "--json"]);
+    assert_eq!(back["automation_trigger"]["enabled"], serde_json::json!(true), "{back}");
 }
 
 /// **A task filed inside a step says which step it was filed in** — in an AI step's terminal, which

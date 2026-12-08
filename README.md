@@ -497,6 +497,7 @@ amenbo automation launch-priority-reset 4              # ...back at the definiti
 amenbo automation launch-role-hold 4 --role 2          # stop the role once its task is done: its runs take no new task, its headcount stays
 amenbo automation launch-role-release 4 --role 2       # ...take it up again, up to the headcount it had
 amenbo automation launch-stop 4                        # stop the launch now, as closing its pane does: its runs are force-canceled and it ends (refused inside a step)
+amenbo automation launch-stop 4 --stop-triggers        # ...and switch off the automation's triggers that are on, so none starts it again (`automation trigger --trigger <id> --on` switches one back on)
 # Inside a step's own terminal, the agent carrying it out reports through two more: `automation
 # step-out` (each thing it hands on) and `automation step-done` (the way out taken — by the id the
 # step's text lists for it — and what it did). The task the run works is taken by a built-in, never

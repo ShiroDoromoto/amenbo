@@ -76,7 +76,8 @@ use crate::dto::{
     AutomationRunHistoryDto, AutomationRunIncidentDto, AutomationRunPassDto, AutomationRunStartedDto,
     AutomationRunTaskDto,
     AutomationSavedDto, AutomationStepDto, AutomationStepFileDto, AutomationStepMcpDto,
-    AutomationTriggerConditionDto, AutomationTriggerInputDto,
+    AutomationTriggerConditionDto, AutomationTriggerHoldForDto, AutomationTriggerInputDto,
+    AutomationTriggerListDto, AutomationTriggerProjectDto, AutomationTriggerRowDto,
     AutomationTriggerTriedDto,
     AutomationStepOpenDto, AutomationStepRunDto, AutomationTestRunDto, AutomationTestStepDto,
     AutomationWaitingTaskDto, AutomationWireDto, EveryAutomationActionCardDto, EveryAutomationCardDto,
@@ -304,6 +305,82 @@ pub fn automation_trigger_set_enabled(trigger_id: i64, enabled: bool) -> Result<
         store.automation_trigger_set_enabled(trigger_id, enabled)?;
         Ok(())
     })?;
+    Ok(WriteAck::new(&["automations"]))
+}
+
+/// **Every trigger, listed** — those of every project where `project_id` is absent, of that project
+/// alone otherwise — as the "triggers" tab draws them (`AMB-D-1275`): on or off, what holds each back,
+/// and the count of them ([`amenbo_core::ops::automation_run::trigger_list`]). It is the same answer
+/// the CLI reads, so the tab and the terminal cannot disagree on what starts next. It writes nothing.
+#[tauri::command]
+pub fn automation_trigger_list(project_id: Option<i64>) -> Result<AutomationTriggerListDto, CmdError> {
+    let _perf = amenbo_core::perf::Timer::start("automation_trigger_list");
+    let store = open_store_read()?;
+    let conn = store.read_model().conn();
+    let list = automation_run::trigger_list(conn, project_id, amenbo_core::time::Timestamp::now())?;
+    // Each row carries the name of the role its condition counts the tasks of: what the condition
+    // column names.
+    let mut rows = Vec::with_capacity(list.rows.len());
+    for row in list.rows {
+        let condition_role_name = match row.trigger.condition.as_ref().and_then(|c| c.role_id) {
+            Some(id) => read::automation_role(conn, id)?.map(|role| role.name),
+            None => None,
+        };
+        rows.push(AutomationTriggerRowDto {
+            project_id: row.project_id,
+            project_name: row.project_name,
+            automation_id: row.automation_id,
+            automation_name: row.automation_name,
+            role_name: row.role_name,
+            condition_role_name,
+            trigger: row.trigger.into(),
+            starts_on_time: row.starts_on_time,
+            held: row.held.map(Into::into),
+            pending: row.pending,
+            at_run_limit: row.at_run_limit,
+            run_limit: row.run_limit,
+            met_while_held: row.met_while_held,
+        });
+    }
+    Ok(AutomationTriggerListDto {
+        rows,
+        all_projects_hold: list.all_projects_hold.map(Into::into),
+        projects: list
+            .projects
+            .into_iter()
+            .map(|p| AutomationTriggerProjectDto {
+                project_id: p.project_id,
+                project_name: p.project_name,
+                hold: p.hold.map(Into::into),
+                tally: p.tally.into(),
+            })
+            .collect(),
+        tally: list.tally.into(),
+    })
+}
+
+/// **Hold the triggers** of one project, or of every project where `project_id` is absent, for `span`
+/// ([`amenbo_core::ops::automation::triggers_hold`], `AMB-D-1275`). While it holds, none of them starts
+/// a run; the runs already under way go on. It is kept in the store, so the CLI reads it too.
+#[tauri::command]
+pub fn automation_triggers_hold(project_id: Option<i64>, span: AutomationTriggerHoldForDto) -> Result<WriteAck, CmdError> {
+    with_store_mut(|store| {
+        store.automation_triggers_hold(project_id, span.into(), ActorKind::Human)?;
+        Ok(())
+    })?;
+    Ok(WriteAck::new(&["automations"]))
+}
+
+/// **Resume the triggers** of one project, or of every project where `project_id` is absent
+/// ([`amenbo_core::ops::automation::triggers_resume`]). A trigger whose time came while they were held
+/// starts once, so the look is woken rather than left to its next turn.
+#[tauri::command]
+pub fn automation_triggers_resume(project_id: Option<i64>) -> Result<WriteAck, CmdError> {
+    with_store_mut(|store| {
+        store.automation_triggers_resume(project_id)?;
+        Ok(())
+    })?;
+    crate::automation_watch::wake();
     Ok(WriteAck::new(&["automations"]))
 }
 
@@ -5804,6 +5881,74 @@ mod tests {
             .is_err(),
             "a kind core does not know is refused"
         );
+    }
+
+    /// **Every trigger is listed with what holds it back, and the triggers are held and resumed through
+    /// the same doors the tab presses** (`AMB-D-1275`). Two triggers of an automation nobody has saved are
+    /// listed in the order they were written, held back by that; one switched off is listed too, as off,
+    /// and counted apart. A hold of every project's triggers reads back on the list until it is resumed,
+    /// and a project's own hold on that project, with when it ends.
+    #[test]
+    fn every_trigger_is_listed_and_the_triggers_are_held_and_resumed() {
+        let _env = env_guard();
+        let tmp = amenbo_scratch::scratch("automation-trigger-list");
+        std::env::set_var("AMENBO_HOME", &tmp);
+        let (project_id, automation_id) = {
+            let mut store = amenbo_core::Store::open().unwrap();
+            let project = store
+                .project_add(amenbo_core::ops::project::NewProject {
+                    name: "Listed".into(),
+                    view: amenbo_core::model::View::List,
+                    notes: String::new(),
+                    color: None,
+                })
+                .unwrap();
+            let id = store.automation_add(project.id, NewAutomation { name: "Dev".into(), ..Default::default() }).unwrap().id;
+            (project.id, id)
+        };
+        let input = |v: serde_json::Value| serde_json::from_value::<AutomationTriggerInputDto>(v).expect("reads");
+        let listed = |project: Option<i64>| serde_json::to_value(automation_trigger_list(project).unwrap()).expect("json");
+        assert_eq!(listed(None)["rows"], serde_json::json!([]), "none written yet");
+
+        for (name, when) in [("受信箱", serde_json::json!({ "kind": "every", "minutes": 30 })), ("点検", serde_json::json!({ "kind": "idle" }))] {
+            automation_trigger_add(
+                automation_id,
+                input(serde_json::json!({ "name": name, "when": when, "task": { "kind": "fixed", "title": "見る", "notes": "" } })),
+            )
+            .unwrap();
+        }
+        let list = listed(None);
+        assert_eq!(list["rows"].as_array().map(Vec::len), Some(2));
+        assert_eq!(list["rows"][0]["trigger"]["name"], "受信箱");
+        assert_eq!(list["rows"][0]["projectName"], "Listed");
+        assert_eq!(list["rows"][0]["automationName"], "Dev");
+        assert_eq!(list["rows"][0]["startsOnTime"], true);
+        assert_eq!(list["rows"][1]["startsOnTime"], false);
+        assert_eq!(list["rows"][0]["held"], serde_json::json!({ "kind": "never_saved" }), "nobody has saved it");
+        assert_eq!(list["projects"][0]["projectName"], "Listed");
+        assert_eq!(list["tally"]["on"], 2);
+        assert!(list.get("allProjectsHold").is_none(), "nothing held");
+
+        let idle = automation_detail(automation_id).unwrap().expect("the automation").triggers[1].id;
+        automation_trigger_set_enabled(idle, false).unwrap();
+        let list = listed(Some(project_id));
+        assert_eq!(list["rows"][1]["held"], serde_json::json!({ "kind": "disabled" }), "switched off is still listed");
+        assert_eq!((list["tally"]["on"].clone(), list["tally"]["off"].clone()), (serde_json::json!(1), serde_json::json!(1)));
+
+        automation_triggers_hold(None, AutomationTriggerHoldForDto::UntilResumed).unwrap();
+        let list = listed(None);
+        assert!(list["allProjectsHold"].get("heldAt").is_some(), "held");
+        assert!(list["allProjectsHold"].get("until").is_none(), "until somebody resumes them");
+        automation_triggers_resume(None).unwrap();
+        assert!(listed(None).get("allProjectsHold").is_none(), "resumed");
+
+        automation_triggers_hold(Some(project_id), AutomationTriggerHoldForDto::Hour).unwrap();
+        let list = listed(Some(project_id));
+        assert!(list.get("allProjectsHold").is_none(), "only the project's are held");
+        assert_eq!(list["projects"][0]["hold"]["projectId"], project_id);
+        assert!(list["projects"][0]["hold"]["until"].is_string(), "an hour from now");
+        automation_triggers_resume(Some(project_id)).unwrap();
+        assert!(listed(Some(project_id))["projects"][0].get("hold").is_none(), "resumed");
     }
 
     /// **The trigger commands write through core and read back on the detail.** Two are added and read

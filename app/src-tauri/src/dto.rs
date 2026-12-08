@@ -1236,7 +1236,8 @@ pub struct RefTargetDto {
 pub struct LedgerPlaceDto {
     #[ts(type = "number")]
     pub(crate) project: i64,
-    /// The automation whose build screen to open. Absent is the tab named by `runs`.
+    /// The automation whose build screen to open. Absent is the tab named by `runs`, or the
+    /// "triggers" tab where `triggers` is set.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub(crate) automation: Option<i64>,
@@ -1250,10 +1251,15 @@ pub struct LedgerPlaceDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "\"running\" | \"history\"")]
     pub(crate) runs: Option<String>,
-    /// The axis to open the project's classification panel on. Named, it wins over the other two.
+    /// The axis to open the project's classification panel on. Named, it wins over the others.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub(crate) dimension: Option<i64>,
+    /// With no automation named, open the "triggers" tab rather than one listing runs — the
+    /// workspace sidebar's "see all" under what starts on its own (`AMB-D-1275`). Absent is false.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub(crate) triggers: Option<bool>,
 }
 
 /// A folder to work in and the project it belongs to — the first loop's one press, on its way from
@@ -4421,6 +4427,228 @@ impl From<amenbo_core::ops::automation_run::TriggerTried> for AutomationTriggerT
             TriggerTried::Files { title, notes, data, key, files } => {
                 AutomationTriggerTriedDto::Files { title, notes, data, key, files }
             }
+        }
+    }
+}
+
+// ───────────────────────── automation: every trigger, listed ─────────────────────────
+
+/// **Every trigger as the "triggers" tab lists it** — the wire form of
+/// [`amenbo_core::ops::automation_run::TriggerList`] (`AMB-D-1275`): one row a trigger, on or off,
+/// project by project; what holds the triggers of every project and of each project listed; and the
+/// count of them as a whole, which the line over the table and the tab's badge read.
+#[derive(Serialize, TS)]
+#[ts(export, export_to = "../../src/bindings/bindings.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationTriggerListDto {
+    /// Each trigger, by project, then by automation, then in the order its automation's are written in.
+    pub(crate) rows: Vec<AutomationTriggerRowDto>,
+    /// The hold of every project's triggers in force. Absent where none holds now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub(crate) all_projects_hold: Option<AutomationTriggerHoldDto>,
+    /// Each project with a trigger listed, in the order of `rows` — and the project asked for, even
+    /// where it carries none.
+    pub(crate) projects: Vec<AutomationTriggerProjectDto>,
+    /// The count of every row.
+    pub(crate) tally: AutomationTriggerTallyDto,
+}
+
+/// **One project of the triggers listed**, with the hold of its own triggers.
+#[derive(Serialize, TS)]
+#[ts(export, export_to = "../../src/bindings/bindings.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationTriggerProjectDto {
+    #[ts(type = "number")]
+    pub(crate) project_id: i64,
+    pub(crate) project_name: String,
+    /// The hold of this project's own triggers in force. Absent where none holds now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub(crate) hold: Option<AutomationTriggerHoldDto>,
+    /// The count of its rows.
+    pub(crate) tally: AutomationTriggerTallyDto,
+}
+
+/// **A hold of the triggers** ([`amenbo_core::model::AutomationTriggerHold`]) — of one project, or of
+/// every project where it names none.
+#[derive(Serialize, TS)]
+#[ts(export, export_to = "../../src/bindings/bindings.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationTriggerHoldDto {
+    /// The project whose triggers it holds. Absent for every project's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub(crate) project_id: Option<i64>,
+    /// When the triggers began to be held, as an RFC3339 instant.
+    pub(crate) held_at: String,
+    /// When it stops holding them, as an RFC3339 instant. Absent where it holds until somebody resumes
+    /// them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub(crate) until: Option<String>,
+}
+
+impl From<amenbo_core::model::AutomationTriggerHold> for AutomationTriggerHoldDto {
+    fn from(h: amenbo_core::model::AutomationTriggerHold) -> Self {
+        AutomationTriggerHoldDto {
+            project_id: h.project_id,
+            held_at: h.held_at.to_rfc3339_z(),
+            until: h.until.map(|at| at.to_rfc3339_z()),
+        }
+    }
+}
+
+/// **How the triggers listed stand, counted** ([`amenbo_core::ops::automation_run::TriggerTally`]).
+#[derive(Serialize, TS)]
+#[ts(export, export_to = "../../src/bindings/bindings.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationTriggerTallyDto {
+    /// The triggers switched on, whatever holds them back.
+    #[ts(type = "number")]
+    pub(crate) on: usize,
+    /// Those of them held back by their launch paused.
+    #[ts(type = "number")]
+    pub(crate) paused: usize,
+    /// The triggers switched off.
+    #[ts(type = "number")]
+    pub(crate) off: usize,
+    /// The next time one starts, as an RFC3339 instant — the soonest of those switched on that start
+    /// on time and are held back by nothing but their time (`AMB-D-1276`). Absent where there is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub(crate) next_start_at: Option<String>,
+    /// The pending starts waiting, every row's added up.
+    #[ts(type = "number")]
+    pub(crate) pending: usize,
+    /// The triggers met while the triggers are held, which start once when the hold ends.
+    #[ts(type = "number")]
+    pub(crate) met_while_held: usize,
+}
+
+impl From<amenbo_core::ops::automation_run::TriggerTally> for AutomationTriggerTallyDto {
+    fn from(t: amenbo_core::ops::automation_run::TriggerTally) -> Self {
+        AutomationTriggerTallyDto {
+            on: t.on,
+            paused: t.paused,
+            off: t.off,
+            next_start_at: t.next_start_at.map(|at| at.to_rfc3339_z()),
+            pending: t.pending,
+            met_while_held: t.met_while_held,
+        }
+    }
+}
+
+/// **One trigger as the "triggers" tab draws it** ([`amenbo_core::ops::automation_run::TriggerListRow`]).
+#[derive(Serialize, TS)]
+#[ts(export, export_to = "../../src/bindings/bindings.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationTriggerRowDto {
+    #[ts(type = "number")]
+    pub(crate) project_id: i64,
+    pub(crate) project_name: String,
+    #[ts(type = "number")]
+    pub(crate) automation_id: i64,
+    pub(crate) automation_name: String,
+    /// The name of the role it is aimed at — its own, or the automation's first where it names none.
+    /// Absent where the automation has no role.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub(crate) role_name: Option<String>,
+    /// The name of the role its condition counts the tasks of. Absent where it counts no role's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub(crate) condition_role_name: Option<String>,
+    /// The trigger as it is written.
+    pub(crate) trigger: AutomationTriggerDto,
+    /// Whether it starts at its `nextAt` (`AMB-D-1276`); where it does not, `nextAt` is only when its
+    /// condition is next looked at.
+    pub(crate) starts_on_time: bool,
+    /// What holds it back now. Absent where nothing does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub(crate) held: Option<AutomationTriggerHeldDto>,
+    /// The pending starts it wrote that wait to be taken.
+    #[ts(type = "number")]
+    pub(crate) pending: usize,
+    /// What it started waits for the run limit (`AMB-D-1145`).
+    pub(crate) at_run_limit: bool,
+    /// The most runs of its automation that go at once. Absent for no limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub(crate) run_limit: Option<u32>,
+    /// Whether it was met while the triggers are held, so it starts once when the hold ends.
+    pub(crate) met_while_held: bool,
+}
+
+/// **Why a trigger does not start now** — the wire form of
+/// [`amenbo_core::ops::automation_run::TriggerHeld`]. Instants are RFC3339.
+#[derive(Debug, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../../src/bindings/bindings.ts")]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AutomationTriggerHeldDto {
+    Disabled,
+    NotStartable,
+    NeverSaved,
+    TriggersHeld {
+        #[serde(rename = "allProjects")]
+        all_projects: bool,
+        until: Option<String>,
+    },
+    Paused,
+    RoleHeld,
+    PendingLeft,
+    Condition,
+    NotYet {
+        #[serde(rename = "nextAt")]
+        next_at: String,
+    },
+    NoRoom {
+        #[serde(rename = "underWay")]
+        #[ts(type = "number")]
+        under_way: usize,
+        max: u32,
+    },
+}
+
+impl From<amenbo_core::ops::automation_run::TriggerHeld> for AutomationTriggerHeldDto {
+    fn from(h: amenbo_core::ops::automation_run::TriggerHeld) -> Self {
+        use amenbo_core::ops::automation_run::TriggerHeld;
+        match h {
+            TriggerHeld::Disabled => AutomationTriggerHeldDto::Disabled,
+            TriggerHeld::NotStartable => AutomationTriggerHeldDto::NotStartable,
+            TriggerHeld::NeverSaved => AutomationTriggerHeldDto::NeverSaved,
+            TriggerHeld::TriggersHeld { all_projects, until } => {
+                AutomationTriggerHeldDto::TriggersHeld { all_projects, until: until.map(|at| at.to_rfc3339_z()) }
+            }
+            TriggerHeld::Paused => AutomationTriggerHeldDto::Paused,
+            TriggerHeld::RoleHeld => AutomationTriggerHeldDto::RoleHeld,
+            TriggerHeld::PendingLeft { .. } => AutomationTriggerHeldDto::PendingLeft,
+            TriggerHeld::Condition => AutomationTriggerHeldDto::Condition,
+            TriggerHeld::NotYet { next_at } => AutomationTriggerHeldDto::NotYet { next_at: next_at.to_rfc3339_z() },
+            TriggerHeld::NoRoom { under_way, max } => AutomationTriggerHeldDto::NoRoom { under_way, max },
+        }
+    }
+}
+
+/// **How long the triggers are held** ([`amenbo_core::ops::automation::TriggerHoldFor`]): an hour,
+/// the rest of today, or until somebody resumes them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, TS)]
+#[ts(export, export_to = "../../src/bindings/bindings.ts")]
+#[serde(rename_all = "camelCase")]
+pub enum AutomationTriggerHoldForDto {
+    Hour,
+    Today,
+    UntilResumed,
+}
+
+impl From<AutomationTriggerHoldForDto> for amenbo_core::ops::automation::TriggerHoldFor {
+    fn from(f: AutomationTriggerHoldForDto) -> Self {
+        use amenbo_core::ops::automation::TriggerHoldFor;
+        match f {
+            AutomationTriggerHoldForDto::Hour => TriggerHoldFor::Hour,
+            AutomationTriggerHoldForDto::Today => TriggerHoldFor::Today,
+            AutomationTriggerHoldForDto::UntilResumed => TriggerHoldFor::UntilResumed,
         }
     }
 }

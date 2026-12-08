@@ -22,6 +22,10 @@ import type { RailTab } from "../talk/columns";
  * has more than one. It is handed in for the reason the tree is: the choice is one answer with two
  * readers, so the face holds it and both are drawn from it.
  *
+ * **Under those stands what starts on its own** (`./RailTriggers`, `AMB-D-1275`): the project's triggers,
+ * above the tabs, so a pane that comes up by itself has been seen coming. It is handed in for the
+ * folders' reason, and is nothing where the face has no project.
+ *
  * **Both halves are handed in rather than mounted here** (`../files/FolderTree`,
  * `../files/GitPanel`): what a row opens is drawn in the column on the other side of the panes, so
  * the two sides answer to one state — and the face that holds that state is the one place both of
@@ -31,12 +35,15 @@ import type { RailTab } from "../talk/columns";
  * one kept mounted behind the other would go on asking for a folder nobody is looking at — which is
  * what the two halves exist to stop paying for (`AMB-T-4899`).
  */
-export function FolderRail({ project, picker, tab, onTab, folders, git }: {
+export function FolderRail({ project, picker, triggers, tab, onTab, folders, git }: {
   /** The project being shown, or nothing while the face has not been told which one it is on. */
   project: Project | null;
   /** Which folder the window is on, drawn under the name (`../files/RootPick`). Nothing where the
    *  project is bound to one folder, which is the shape all but one project is in. */
   picker?: ReactNode;
+  /** What starts on its own in the project, drawn under the name and over the tabs
+   *  (`./RailTriggers`). */
+  triggers?: ReactNode;
   /** Which half is up. The face holds it, because what the column is drawn at is held there and the
    *  two halves are worth different widths (`../talk/columns`). */
   tab: RailTab;
@@ -51,6 +58,7 @@ export function FolderRail({ project, picker, tab, onTab, folders, git }: {
       <div className="rail__head">
         <h2 className="rail__title">{project?.name ?? ""}</h2>
         {picker}
+        {triggers}
         {/* Two of them, so they are drawn as the pair they are rather than as one control that
             says where it goes: a reader has to see the half they are not on to know it is there. */}
         <div className="rail__tabs" role="tablist">

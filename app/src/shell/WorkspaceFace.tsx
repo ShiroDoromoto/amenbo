@@ -4,6 +4,7 @@ import { EmptySlot } from "./EmptySlot";
 import { FolderChoice } from "./FolderChoice";
 import { TerminalPane } from "./TerminalPane";
 import { FolderRail } from "./FolderRail";
+import { RailTriggers } from "./RailTriggers";
 import { RootPick } from "../files/RootPick";
 import { PaneOrder } from "./PaneOrder";
 import type { Plate as Row, Say } from "../talk/nameplate";
@@ -1876,6 +1877,7 @@ export function WorkspaceFace({
           onDiff={openDiff}
         />
       )}
+      triggers={layout.project === null ? null : <RailTriggers projectId={layout.project} />}
       picker={layout.project === null ? null : (
         <RootPick
           projectId={layout.project}

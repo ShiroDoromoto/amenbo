@@ -2,7 +2,7 @@
 // The automations screen and the build screen's start press (`AMB-T-5254`). Only the reads are
 // stubbed; the tabs, the list, the wording of each reason and what the button does all run for real.
 //
-// What these guard: **the screen is four tabs, from making to running, and opens on the
+// What these guard: **the screen is five tabs, from making to running, and opens on the
 // definitions**, so another tab cannot quietly become the one a reader lands on; **a row's start is
 // shut while its automation could not be started**, from the same check the build screen reads; **a
 // row opens the build screen** in place of the list rather than beside it; **the panel beside the
@@ -21,6 +21,7 @@ import type {
   AutomationLaunchCheckDto,
   AutomationPlacementDto,
   AutomationRunCardDto,
+  AutomationTriggerListDto,
   EveryAutomationCardDto,
 } from "../bindings/bindings";
 
@@ -36,6 +37,7 @@ const hoisted = vi.hoisted(() => ({
   discard: vi.fn(async (..._args: unknown[]) => {}),
   confirm: vi.fn(async (..._args: unknown[]) => true),
   startRole: vi.fn(async (..._args: unknown[]): Promise<number[]> => [41]),
+  triggers: null as AutomationTriggerListDto | null,
 }));
 
 vi.mock("../core/automations", () => ({
@@ -70,6 +72,12 @@ vi.mock("../core/automations", () => ({
   // (`./automationTrigger.test.tsx`); here it is where the card opens, and for which role.
   useTriggerCount: () => null,
   useTriggerAxesEmpty: () => [],
+  // The "triggers" tab, and the count on its name. What the tab draws is its own test
+  // (`./triggersTab.test.tsx`); here it is the count, and a row opening its trigger's card.
+  useTriggerList: () => hoisted.triggers,
+  setAutomationTriggerEnabled: async () => {},
+  holdTriggers: async () => {},
+  resumeTriggers: async () => {},
 }));
 vi.mock("../mock/adapter", () => ({
   dataAdapter: {
@@ -192,6 +200,7 @@ beforeEach(() => {
   hoisted.everywhere = [];
   hoisted.detail = null;
   hoisted.check = null;
+  hoisted.triggers = null;
   hoisted.launch.mockClear();
   hoisted.launch.mockResolvedValue({ run: 1 });
   wentToRun.mockClear();
@@ -207,12 +216,13 @@ afterEach(() => {
 });
 
 describe("the automations screen", () => {
-  it("draws the four tabs from making to running, and opens on the definitions", async () => {
+  it("draws the five tabs from making to running, and opens on the definitions", async () => {
     await render();
     const tabs = [...container.querySelectorAll<HTMLButtonElement>(".autotabs__tab")];
     expect(tabs.map((one) => one.textContent)).toEqual([
       t("auto.tab.automations"),
       t("auto.tab.actions"),
+      t("auto.tab.triggers"),
       t("auto.tab.running"),
       t("auto.tab.history"),
     ]);
@@ -222,7 +232,7 @@ describe("the automations screen", () => {
   it("moves to the running tab", async () => {
     await render();
     const tabs = [...container.querySelectorAll<HTMLButtonElement>(".autotabs__tab")];
-    await act(async () => { tabs[2].click(); });
+    await act(async () => { tabs[3].click(); });
     expect(container.querySelector(".auto__list")).toBeNull();
     expect(container.querySelector(".autoruns__none")?.getAttribute("aria-label")).toBe(t("auto.running.empty"));
   });
@@ -230,7 +240,7 @@ describe("the automations screen", () => {
   it("moves to the history tab, which is read a page at a time", async () => {
     await render();
     const tabs = [...container.querySelectorAll<HTMLButtonElement>(".autotabs__tab")];
-    await act(async () => { tabs[3].click(); });
+    await act(async () => { tabs[4].click(); });
     expect(container.querySelector(".autohist__filter")).not.toBeNull();
   });
 
@@ -446,7 +456,7 @@ describe("the automations screen", () => {
     await act(async () => { button("Morning round").click(); });
     const tabs = [...container.querySelectorAll<HTMLButtonElement>(".autotabs__tab")];
     expect(tabs[0].getAttribute("aria-selected")).toBe("true");
-    await act(async () => { tabs[2].click(); });
+    await act(async () => { tabs[3].click(); });
     expect(container.textContent).not.toContain(t("auto.build.picture"));
     expect(container.querySelector(".autoruns__none")?.getAttribute("aria-label")).toBe(t("auto.running.empty"));
   });
@@ -546,9 +556,9 @@ describe("the automations screen with every project picked", () => {
   it("puts no heading over the run tabs", async () => {
     await renderEverywhere();
     const tabs = [...container.querySelectorAll<HTMLButtonElement>(".autotabs__tab")];
-    await act(async () => { tabs[2].click(); });
-    expect(container.querySelector(".autotabs__head")).toBeNull();
     await act(async () => { tabs[3].click(); });
+    expect(container.querySelector(".autotabs__head")).toBeNull();
+    await act(async () => { tabs[4].click(); });
     expect(container.querySelector(".autotabs__head")).toBeNull();
   });
 });
@@ -586,6 +596,59 @@ describe("moving inside the screen", () => {
     await act(async () => { button(t("auto.build.back")).click(); });
     expect(trail).toHaveLength(1);
     expect(container.querySelector(".autolist")).not.toBeNull();
+  });
+});
+
+// The "triggers" tab (`AMB-D-1275`): how many are on stands beside its name, and a row opens its
+// automation's build screen with the trigger's card open, as a place of its own (`AMB-D-993`).
+describe("the triggers tab", () => {
+  const trigger = {
+    id: 5,
+    enabled: true,
+    name: "Inbox",
+    when: { kind: "every" as const, minutes: 30 },
+    task: { kind: "fixed" as const, title: "Look", notes: "" },
+    values: [],
+    nextAt: "2026-12-09T04:32:00Z",
+  };
+  const list = (on: number): AutomationTriggerListDto => ({
+    rows: [
+      {
+        projectId: 1,
+        projectName: "amenbo",
+        automationId: 7,
+        automationName: "Morning round",
+        trigger,
+        startsOnTime: true,
+        pending: 0,
+        atRunLimit: false,
+        metWhileHeld: false,
+      },
+    ],
+    projects: [{ projectId: 1, projectName: "amenbo", tally: { on, paused: 0, off: 0, pending: 0, metWhileHeld: 0 } }],
+    tally: { on, paused: 0, off: 0, pending: 0, metWhileHeld: 0 },
+  });
+
+  it("counts the triggers on beside the tab's name, and says nothing where none is", async () => {
+    hoisted.triggers = list(4);
+    await render();
+    const tab = () => container.querySelectorAll<HTMLButtonElement>(".autotabs__tab")[2]!;
+    expect(tab().querySelector(".autotabs__count")?.textContent).toBe("4");
+    hoisted.triggers = list(0);
+    await render();
+    expect(tab().querySelector(".autotabs__count")).toBeNull();
+  });
+
+  it("opens a row's automation with the trigger's card open, as a place of its own", async () => {
+    hoisted.triggers = list(1);
+    hoisted.detail = detail({ triggers: [trigger] });
+    hoisted.check = { ready: true, blocks: [] };
+    await act(async () => {
+      root.render(createElement(Host, { start: { pick: 1, tab: "triggers" }, workspaceOpen: true }));
+    });
+    await act(async () => { container.querySelector<HTMLTableRowElement>(".trigtab__row")!.click(); });
+    expect(trail[trail.length - 1]).toEqual({ pick: 1, tab: "triggers", automation: 7, automationIn: 1, trigger: 5 });
+    expect(container.querySelector(".trigstage")).not.toBeNull();
   });
 });
 

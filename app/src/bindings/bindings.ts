@@ -1930,6 +1930,37 @@ lastFiledAt?: string,
 lastRefused?: AutomationTriggerRefusedDto, };
 
 /**
+ * **Why a trigger does not start now** — the wire form of
+ * [`amenbo_core::ops::automation_run::TriggerHeld`]. Instants are RFC3339.
+ */
+export type AutomationTriggerHeldDto = { "kind": "disabled" } | { "kind": "not_startable" } | { "kind": "never_saved" } | { "kind": "triggers_held", allProjects: boolean, until: string | null, } | { "kind": "paused" } | { "kind": "role_held" } | { "kind": "pending_left" } | { "kind": "condition" } | { "kind": "not_yet", nextAt: string, } | { "kind": "no_room", underWay: number, max: number, };
+
+/**
+ * **A hold of the triggers** ([`amenbo_core::model::AutomationTriggerHold`]) — of one project, or of
+ * every project where it names none.
+ */
+export type AutomationTriggerHoldDto = { 
+/**
+ * The project whose triggers it holds. Absent for every project's.
+ */
+projectId?: number, 
+/**
+ * When the triggers began to be held, as an RFC3339 instant.
+ */
+heldAt: string, 
+/**
+ * When it stops holding them, as an RFC3339 instant. Absent where it holds until somebody resumes
+ * them.
+ */
+until?: string, };
+
+/**
+ * **How long the triggers are held** ([`amenbo_core::ops::automation::TriggerHoldFor`]): an hour,
+ * the rest of today, or until somebody resumes them.
+ */
+export type AutomationTriggerHoldForDto = "hour" | "today" | "untilResumed";
+
+/**
  * **A trigger as a screen writes it** ([`amenbo_core::ops::automation::NewTrigger`]) —
  * [`AutomationTriggerDto`] without `nextAt`, which is counted from the write.
  */
@@ -1944,6 +1975,44 @@ values?: Array<number>,
  * The priority of the task it files. Left out for none.
  */
 priority?: "high" | "medium" | "low", };
+
+/**
+ * **Every trigger as the "triggers" tab lists it** — the wire form of
+ * [`amenbo_core::ops::automation_run::TriggerList`] (`AMB-D-1275`): one row a trigger, on or off,
+ * project by project; what holds the triggers of every project and of each project listed; and the
+ * count of them as a whole, which the line over the table and the tab's badge read.
+ */
+export type AutomationTriggerListDto = { 
+/**
+ * Each trigger, by project, then by automation, then in the order its automation's are written in.
+ */
+rows: Array<AutomationTriggerRowDto>, 
+/**
+ * The hold of every project's triggers in force. Absent where none holds now.
+ */
+allProjectsHold?: AutomationTriggerHoldDto, 
+/**
+ * Each project with a trigger listed, in the order of `rows` — and the project asked for, even
+ * where it carries none.
+ */
+projects: Array<AutomationTriggerProjectDto>, 
+/**
+ * The count of every row.
+ */
+tally: AutomationTriggerTallyDto, };
+
+/**
+ * **One project of the triggers listed**, with the hold of its own triggers.
+ */
+export type AutomationTriggerProjectDto = { projectId: number, projectName: string, 
+/**
+ * The hold of this project's own triggers in force. Absent where none holds now.
+ */
+hold?: AutomationTriggerHoldDto, 
+/**
+ * The count of its rows.
+ */
+tally: AutomationTriggerTallyDto, };
 
 /**
  * **When a trigger last could not start a run, and why** ([`amenbo_core::model::TriggerRefusal`]) —
@@ -1992,6 +2061,79 @@ message_en: string,
  * The values the sentence is built from.
  */
 fields: { [key in string]: string }, };
+
+/**
+ * **One trigger as the "triggers" tab draws it** ([`amenbo_core::ops::automation_run::TriggerListRow`]).
+ */
+export type AutomationTriggerRowDto = { projectId: number, projectName: string, automationId: number, automationName: string, 
+/**
+ * The name of the role it is aimed at — its own, or the automation's first where it names none.
+ * Absent where the automation has no role.
+ */
+roleName?: string, 
+/**
+ * The name of the role its condition counts the tasks of. Absent where it counts no role's.
+ */
+conditionRoleName?: string, 
+/**
+ * The trigger as it is written.
+ */
+trigger: AutomationTriggerDto, 
+/**
+ * Whether it starts at its `nextAt` (`AMB-D-1276`); where it does not, `nextAt` is only when its
+ * condition is next looked at.
+ */
+startsOnTime: boolean, 
+/**
+ * What holds it back now. Absent where nothing does.
+ */
+held?: AutomationTriggerHeldDto, 
+/**
+ * The pending starts it wrote that wait to be taken.
+ */
+pending: number, 
+/**
+ * What it started waits for the run limit (`AMB-D-1145`).
+ */
+atRunLimit: boolean, 
+/**
+ * The most runs of its automation that go at once. Absent for no limit.
+ */
+runLimit?: number, 
+/**
+ * Whether it was met while the triggers are held, so it starts once when the hold ends.
+ */
+metWhileHeld: boolean, };
+
+/**
+ * **How the triggers listed stand, counted** ([`amenbo_core::ops::automation_run::TriggerTally`]).
+ */
+export type AutomationTriggerTallyDto = { 
+/**
+ * The triggers switched on, whatever holds them back.
+ */
+on: number, 
+/**
+ * Those of them held back by their launch paused.
+ */
+paused: number, 
+/**
+ * The triggers switched off.
+ */
+off: number, 
+/**
+ * The next time one starts, as an RFC3339 instant — the soonest of those switched on that start
+ * on time and are held back by nothing but their time (`AMB-D-1276`). Absent where there is none.
+ */
+nextStartAt?: string, 
+/**
+ * The pending starts waiting, every row's added up.
+ */
+pending: number, 
+/**
+ * The triggers met while the triggers are held, which start once when the hold ends.
+ */
+metWhileHeld: number, };
 
 /**
  * **What a trigger hands on** — the wire form of [`amenbo_core::model::TriggerTask`]: `fixed` with its
@@ -3340,7 +3482,8 @@ cmd: string, };
  */
 export type LedgerPlaceDto = { project: number, 
 /**
- * The automation whose build screen to open. Absent is the tab named by `runs`.
+ * The automation whose build screen to open. Absent is the tab named by `runs`, or the
+ * "triggers" tab where `triggers` is set.
  */
 automation?: number, 
 /**
@@ -3354,9 +3497,14 @@ placement?: number,
  */
 runs?: "running" | "history", 
 /**
- * The axis to open the project's classification panel on. Named, it wins over the other two.
+ * The axis to open the project's classification panel on. Named, it wins over the others.
  */
-dimension?: number, };
+dimension?: number, 
+/**
+ * With no automation named, open the "triggers" tab rather than one listing runs — the
+ * workspace sidebar's "see all" under what starts on its own (`AMB-D-1275`). Absent is false.
+ */
+triggers?: boolean, };
 
 /**
  * The two license files the app ships beside itself, for the credits screen: Amenbo's own and the

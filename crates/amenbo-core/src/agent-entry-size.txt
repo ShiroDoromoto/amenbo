@@ -3,9 +3,9 @@
 # Rewrite it deliberately: cargo test -p amenbo-core record_the_entry_size -- --ignored
 agentCycle       6063
 amenbo           104
-capabilities     10492
+capabilities     10432
 commandDetail    568
-commands         3886
+commands         3941
 conventions      5282
 cycles           13964
 filterGrammar    5681
@@ -17,5 +17,5 @@ principles       350
 schemaVersion    3
 updateAvailable  5
 version          7
-TOTAL            49978
-TOTAL_IN_A_PANE  50493
+TOTAL            49973
+TOTAL_IN_A_PANE  50488

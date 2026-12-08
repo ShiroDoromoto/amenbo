@@ -1504,6 +1504,43 @@ impl Store {
         })
     }
 
+    /// **Hold the triggers of one project, or of every project where `project_id` is `None`**, for
+    /// `for_` counted from the present, as `by` held them (one operation = one transaction) —
+    /// [`crate::ops::automation::triggers_hold`]. Every project's is outside a reach narrowed to one
+    /// project, so an AI bound to one is refused it here as well.
+    pub fn automation_triggers_hold(
+        &mut self,
+        project_id: Option<i64>,
+        for_: crate::ops::automation::TriggerHoldFor,
+        by: crate::model::ActorKind,
+    ) -> Result<crate::model::AutomationTriggerHold> {
+        let now = crate::time::Timestamp::now();
+        self.write_one(&[Self::trigger_hold_target(project_id)], |tx| {
+            crate::ops::automation::triggers_hold(tx, project_id, for_.until(now), Some(by), now)
+        })
+    }
+
+    /// **Resume the triggers of one project, or of every project where `project_id` is `None`** (one
+    /// operation = one transaction) — [`crate::ops::automation::triggers_resume`]. `None` where nothing
+    /// held them.
+    pub fn automation_triggers_resume(
+        &mut self,
+        project_id: Option<i64>,
+    ) -> Result<Option<crate::model::AutomationTriggerHold>> {
+        self.write_one(&[Self::trigger_hold_target(project_id)], |tx| {
+            crate::ops::automation::triggers_resume(tx, project_id)
+        })
+    }
+
+    /// What a hold of the triggers is reached through: its project, or — for every project's — the
+    /// place outside every project.
+    fn trigger_hold_target(project_id: Option<i64>) -> WriteTarget {
+        match project_id {
+            Some(project_id) => WriteTarget::Project(project_id),
+            None => WriteTarget::NewIn(None),
+        }
+    }
+
     /// The automation a trigger is one of — what its write is reached through — or not found.
     fn automation_of_trigger(&self, trigger_id: i64) -> Result<i64> {
         crate::store_engine::read::automation_trigger(self.engine.conn(), trigger_id)?

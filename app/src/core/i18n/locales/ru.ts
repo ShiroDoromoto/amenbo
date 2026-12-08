@@ -1474,7 +1474,7 @@ export const ru: Translation = {
     "auto.bi.foldWorktree.halt2": "У задачи нет рабочей папки, а папки, связанные с этим проектом, находятся в двух или более репозиториях, поэтому нельзя определить, в каком репозитории работать",
     "auto.bi.foldWorktree.halt3": "Ни одна из папок, связанных с этим проектом, не находится в репозитории git",
     "auto.bi.foldWorktree.halt4": "Рабочая папка задачи не находится в репозитории git",
-    "auto.bi.foldWorktree.halt5": "У этой задачи нет worktree",
+    "auto.bi.foldWorktree.halt5": "У этой задачи нет worktree, и в настройке не сказано отбрасывать",
     "auto.bi.foldWorktree.halt6": "В worktree есть незакоммиченные изменения, и в настройке не сказано их отбросить",
     "auto.bi.foldWorktree.halt7": "На этом компьютере нет git",
     "auto.bi.foldWorktree.halt8": "git завершился с ошибкой (например, не удалось сделать fetch удалённого репозитория)",

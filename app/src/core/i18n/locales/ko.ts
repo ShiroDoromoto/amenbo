@@ -1454,7 +1454,7 @@ export const ko: Translation = {
     "auto.bi.foldWorktree.halt2": "작업에 작업 폴더가 없고, 이 프로젝트에 연결한 폴더가 두 개 이상의 저장소에 걸쳐 있다. 어느 저장소에서 작업할지 정할 수 없다",
     "auto.bi.foldWorktree.halt3": "이 프로젝트에 연결한 폴더가 어느 것도 git 저장소 안에 있지 않다",
     "auto.bi.foldWorktree.halt4": "작업의 작업 폴더가 git 저장소 안에 있지 않다",
-    "auto.bi.foldWorktree.halt5": "이 작업의 worktree가 없다",
+    "auto.bi.foldWorktree.halt5": "이 작업의 worktree가 없고, 설정에서 버리기로 정하지 않았다",
     "auto.bi.foldWorktree.halt6": "worktree에 커밋하지 않은 변경이 있고, 설정에서 버리기로 정하지 않았다",
     "auto.bi.foldWorktree.halt7": "이 머신에 git이 없다",
     "auto.bi.foldWorktree.halt8": "git이 실패했다(원격을 fetch할 수 없을 때 등)",

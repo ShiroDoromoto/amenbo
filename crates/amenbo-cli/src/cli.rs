@@ -592,7 +592,9 @@ pub enum WorktreeCmd {
     /// It refuses while there is anything left to lose — work nobody committed, or a branch carrying
     /// changes the base does not have. Whether the changes landed is measured by the patch each commit
     /// carries rather than by lineage, so a squash or a rebase merge reads as merged (`AMB-D-699`).
-    /// `--force` overrides both, which is the only way to discard work on purpose.
+    /// `--force` overrides both, which is the only way to discard work on purpose. With no worktree
+    /// standing it refuses too, unless `--force`: a branch left behind by a checkout swept away by hand
+    /// is then deleted.
     ///
     /// The task itself is untouched: close it with `task done`, or hand it back with `task status
     /// <id> todo`.

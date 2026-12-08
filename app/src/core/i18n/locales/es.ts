@@ -1469,7 +1469,7 @@ export const es: Translation = {
     "auto.bi.foldWorktree.halt2": "La tarea no tiene carpeta de trabajo y las carpetas vinculadas de este proyecto abarcan dos o más repositorios, así que no se puede decidir en qué repositorio trabajar",
     "auto.bi.foldWorktree.halt3": "Ninguna de las carpetas vinculadas de este proyecto está en un repositorio git",
     "auto.bi.foldWorktree.halt4": "La carpeta de trabajo de la tarea no está en un repositorio git",
-    "auto.bi.foldWorktree.halt5": "Esta tarea no tiene worktree",
+    "auto.bi.foldWorktree.halt5": "Esta tarea no tiene worktree y el ajuste no dice descartar",
     "auto.bi.foldWorktree.halt6": "El worktree tiene cambios sin hacer commit y el ajuste no dice descartarlos",
     "auto.bi.foldWorktree.halt7": "Este equipo no tiene git",
     "auto.bi.foldWorktree.halt8": "git falló (por ejemplo, no se pudo hacer fetch del remoto)",

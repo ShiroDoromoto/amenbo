@@ -1461,7 +1461,7 @@ export const de: Translation = {
     "auto.bi.foldWorktree.halt2": "Die Aufgabe hat keinen Arbeitsordner, und die verknüpften Ordner dieses Projekts verteilen sich auf zwei oder mehr Repositorys, daher lässt sich nicht bestimmen, in welchem Repository gearbeitet wird",
     "auto.bi.foldWorktree.halt3": "Keiner der verknüpften Ordner dieses Projekts liegt in einem git-Repository",
     "auto.bi.foldWorktree.halt4": "Der Arbeitsordner der Aufgabe liegt nicht in einem git-Repository",
-    "auto.bi.foldWorktree.halt5": "Diese Aufgabe hat keinen Worktree",
+    "auto.bi.foldWorktree.halt5": "Diese Aufgabe hat keinen Worktree, und die Einstellung sagt nicht, zu verwerfen",
     "auto.bi.foldWorktree.halt6": "Der Worktree hat nicht committete Änderungen, und die Einstellung sagt nicht, sie zu verwerfen",
     "auto.bi.foldWorktree.halt7": "Auf diesem Rechner gibt es kein git",
     "auto.bi.foldWorktree.halt8": "git ist fehlgeschlagen (zum Beispiel ließ sich die Remote nicht per fetch abrufen)",

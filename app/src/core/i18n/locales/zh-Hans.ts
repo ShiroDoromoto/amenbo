@@ -1459,7 +1459,7 @@ export const zhHans: Translation = {
     "auto.bi.foldWorktree.halt2": "任务没有工作文件夹，而本项目关联的文件夹分布在两个以上的仓库中，无法确定在哪个仓库工作",
     "auto.bi.foldWorktree.halt3": "本项目关联的文件夹都不在 git 仓库中",
     "auto.bi.foldWorktree.halt4": "任务的工作文件夹不在 git 仓库中",
-    "auto.bi.foldWorktree.halt5": "此任务没有 worktree",
+    "auto.bi.foldWorktree.halt5": "此任务没有 worktree，且设置未选择舍弃",
     "auto.bi.foldWorktree.halt6": "worktree 中有未提交的更改，且设置未选择舍弃",
     "auto.bi.foldWorktree.halt7": "这台机器上没有 git",
     "auto.bi.foldWorktree.halt8": "git 失败（例如无法 fetch 远程时）",

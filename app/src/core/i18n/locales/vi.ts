@@ -1458,7 +1458,7 @@ export const vi: Translation = {
     "auto.bi.foldWorktree.halt2": "Việc không có thư mục làm việc, và các thư mục liên kết với dự án này trải trên hai kho lưu trữ trở lên, nên không xác định được làm việc trong kho nào",
     "auto.bi.foldWorktree.halt3": "Không thư mục nào liên kết với dự án này nằm trong một kho lưu trữ git",
     "auto.bi.foldWorktree.halt4": "Thư mục làm việc của việc không nằm trong một kho lưu trữ git",
-    "auto.bi.foldWorktree.halt5": "Việc này không có worktree",
+    "auto.bi.foldWorktree.halt5": "Việc này không có worktree, và cài đặt không bảo bỏ",
     "auto.bi.foldWorktree.halt6": "worktree có thay đổi chưa commit, và cài đặt không bảo bỏ chúng",
     "auto.bi.foldWorktree.halt7": "Máy này không có git",
     "auto.bi.foldWorktree.halt8": "git thất bại (ví dụ không fetch được remote)",

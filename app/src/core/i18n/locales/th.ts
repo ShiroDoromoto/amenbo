@@ -1458,7 +1458,7 @@ export const th: Translation = {
     "auto.bi.foldWorktree.halt2": "งานไม่มีโฟลเดอร์ทำงาน และโฟลเดอร์ที่ลิงก์กับโครงการนี้กระจายอยู่ในรีโพซิทอรีตั้งแต่ 2 แห่งขึ้นไป จึงตัดสินไม่ได้ว่าจะทำงานในรีโพซิทอรีไหน",
     "auto.bi.foldWorktree.halt3": "ไม่มีโฟลเดอร์ที่ลิงก์กับโครงการนี้โฟลเดอร์ใดอยู่ในรีโพซิทอรี git",
     "auto.bi.foldWorktree.halt4": "โฟลเดอร์ทำงานของงานไม่ได้อยู่ในรีโพซิทอรี git",
-    "auto.bi.foldWorktree.halt5": "งานนี้ไม่มี worktree",
+    "auto.bi.foldWorktree.halt5": "งานนี้ไม่มี worktree และไม่ได้ตั้งค่าให้ทิ้ง",
     "auto.bi.foldWorktree.halt6": "worktree มีการเปลี่ยนแปลงที่ยังไม่ได้ commit และไม่ได้ตั้งค่าให้ทิ้ง",
     "auto.bi.foldWorktree.halt7": "เครื่องนี้ไม่มี git",
     "auto.bi.foldWorktree.halt8": "git ล้มเหลว (เช่น fetch รีโมตไม่ได้)",

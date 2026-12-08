@@ -2,8 +2,8 @@
 # role's menu stops it after the task: each run of it finishes the task it is on and takes no new one,
 # and its seats stay empty. The headcount stays as it was, and resuming fills the seats back up to it.
 # This is the role's, apart from the header's pause after the current task, which is the whole
-# launch's: while the launch is paused as a whole, the role's stop and resume are not offered, and the
-# desk already reads as stopped.
+# launch's: while the launch is paused as a whole, the role's stop and resume are not offered. The
+# whole pause is shown on the launch's header and its seats, not as the role's tag on the desk.
 #
 # The automation is the one pause-a-launch-after-the-current-task-from-its-pane walks. Its one role is
 # the one it was born with, named after it, and the task waiting is filed with that role so its seat
@@ -156,6 +156,9 @@ steps_gui:
     with:
       target: auto
 
+  # An automation never saved cannot be started: the run goes on a saved version.
+  - { type: action, domain: automation, op: save, with: { target: auto } }
+
   - type: action
     domain: automation
     op: start
@@ -234,8 +237,9 @@ steps_gui:
       held: false
 
   # The whole launch paused from its header. Every role takes no task then, so the role's own stop is
-  # not offered: the menu's item is shut and says why, and the desk already reads as stopped. Its one
-  # seat still works its task, so the pause is still taking hold.
+  # not offered: the menu's item is shut and says why. The pause is the launch's, shown on its header
+  # and its seats, so the desk carries no tag of the role's own stop. Its one seat still works its
+  # task, so the pause is still taking hold.
   - type: action
     domain: automation
     op: press-run
@@ -260,6 +264,14 @@ steps_gui:
       target: run
       role: SCENARIO SEED — stop after the taskの係
       refused: invalid
+
+  - type: assert
+    domain: automation
+    op: launch-role
+    with:
+      target: run
+      role: SCENARIO SEED — stop after the taskの係
+      held: false
 
   # Picked up again, the desk is no longer stopped: the role was never stopped on its own.
   - type: action

@@ -4124,6 +4124,9 @@ pub enum TriggerHeld {
     Disabled,
     /// Its automation starts no run: it is archived, stopped, or kept for export only.
     NotStartable,
+    /// Nobody has saved its automation, so it starts nothing ([`triggers_due`]). Only the list of the
+    /// triggers says so ([`trigger_list`]): [`trigger_check`] is refused for it.
+    NeverSaved,
     /// The triggers are held (`AMB-D-1275`, [`crate::model::AutomationTriggerHold`]) — those of every
     /// project where `all_projects`, or those of its automation's project — until `until`, or until
     /// somebody resumes them where it is `None`.
@@ -4271,6 +4274,259 @@ pub fn trigger_check(conn: &Connection, trigger_id: i64, now: Timestamp) -> Resu
         runs_programs: TriggerScripts::of(&trigger).is_some(),
         files_a_task: files_a_task(&pic, &trigger),
     })
+}
+
+/// **The triggers as a list draws them, read at once** ([`trigger_list`], `AMB-D-1275`) — one row a
+/// trigger, on or off, what holds the triggers of every project and of each project listed, and the
+/// count of them as a whole, by project and by automation, so the CLI and every screen that shows the
+/// triggers read the same answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TriggerList {
+    /// Each trigger, by project, then by automation, then in the order its automation's are written in
+    /// — each in the order of projects and of automations.
+    pub rows: Vec<TriggerListRow>,
+    /// **The hold of every project's triggers in force** ([`AutomationTriggerHold`]) — `None` where none
+    /// holds now.
+    pub all_projects_hold: Option<AutomationTriggerHold>,
+    /// Each project with a trigger listed, in the order of `rows` — and the project asked for, with its
+    /// hold, even where it carries none.
+    pub projects: Vec<TriggerListProject>,
+    /// Each automation with a trigger listed, in the order of `rows`.
+    pub automations: Vec<TriggerListAutomation>,
+    /// The count of every row.
+    pub tally: TriggerTally,
+}
+
+/// **One project of a [`TriggerList`]**.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TriggerListProject {
+    pub project_id: i64,
+    pub project_name: String,
+    /// **The hold of this project's own triggers in force** — `None` where none holds now. The hold of
+    /// every project is [`TriggerList::all_projects_hold`].
+    pub hold: Option<AutomationTriggerHold>,
+    /// The count of its rows.
+    pub tally: TriggerTally,
+}
+
+/// **One automation of a [`TriggerList`]**.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TriggerListAutomation {
+    pub automation_id: i64,
+    pub project_id: i64,
+    /// The count of its rows.
+    pub tally: TriggerTally,
+}
+
+/// **How the triggers of a [`TriggerList`] stand, counted** — as a whole, for one project or for one
+/// automation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct TriggerTally {
+    /// The triggers switched on ([`crate::model::AutomationTrigger::enabled`]), whatever holds them back.
+    pub on: usize,
+    /// Those of them held back by their launch paused ([`TriggerHeld::Paused`]).
+    pub paused: usize,
+    /// The triggers switched off.
+    pub off: usize,
+    /// **The next time one starts** — the soonest `next_at` of the triggers switched
+    /// on that start on time ([`crate::model::AutomationTrigger::starts_on_time`], `AMB-D-1276`) and are
+    /// held back by nothing but their time. `None` where there is none.
+    pub next_start_at: Option<Timestamp>,
+    /// The pending starts waiting, every row's [`TriggerListRow::pending`] added up.
+    pub pending: usize,
+}
+
+impl TriggerTally {
+    fn count(&mut self, row: &TriggerListRow) {
+        if row.trigger.enabled {
+            self.on += 1;
+        } else {
+            self.off += 1;
+        }
+        if row.held == Some(TriggerHeld::Paused) {
+            self.paused += 1;
+        }
+        if let Some(at) = row.next_start_at() {
+            self.next_start_at = Some(self.next_start_at.map_or(at, |soonest| soonest.min(at)));
+        }
+        self.pending += row.pending;
+    }
+}
+
+/// **One trigger as a list draws it** ([`TriggerList::rows`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TriggerListRow {
+    pub project_id: i64,
+    pub project_name: String,
+    pub automation_id: i64,
+    pub automation_name: String,
+    /// **The role it is aimed at** — its own, or the automation's first where it names none
+    /// ([`trigger_role`]). `None` where the automation has no role.
+    pub role_id: Option<i64>,
+    /// That role's name. `None` where there is no role.
+    pub role_name: Option<String>,
+    /// The trigger as it is written: its name, whether it is switched on, its `when`, its condition and
+    /// its script, its `next_at`, and the last time it was to start and could not
+    /// ([`crate::model::AutomationTrigger::last_refused`]).
+    pub trigger: crate::model::AutomationTrigger,
+    /// **Whether it starts at its `next_at`** ([`crate::model::AutomationTrigger::starts_on_time`],
+    /// `AMB-D-1276`): where it does, `next_at` is when it next starts; where it does not, only when its
+    /// condition is next looked at.
+    pub starts_on_time: bool,
+    /// **What holds it back now** ([`TriggerHeld`]) — `None` where nothing does. Its condition is counted
+    /// only once nothing cheaper holds it back, and one that does not read is taken as holding nothing.
+    pub held: Option<TriggerHeld>,
+    /// The tasks its condition counts, where it has one and was counted — `None` otherwise.
+    pub condition: Option<ConditionCount>,
+    /// **The pending starts it wrote that wait to be taken** — none taken by a round. 0 for one that
+    /// files a task.
+    pub pending: usize,
+    /// **What it started waits for the run limit** (`AMB-D-1145`): a pending start it wrote waits and its
+    /// role has a free seat, but the launch standing, running, has as many runs under way as it lets go
+    /// at once.
+    pub at_run_limit: bool,
+    /// The most runs of its automation that go at once — the launch standing's, or the newest saved
+    /// version's where none stands. `None` for no limit.
+    pub run_limit: Option<u32>,
+}
+
+impl TriggerListRow {
+    /// When it next starts, where that is known ahead: switched on, starting on time, and held back by
+    /// nothing but its time.
+    fn next_start_at(&self) -> Option<Timestamp> {
+        let free = matches!(self.held, None | Some(TriggerHeld::NotYet { .. }));
+        (self.trigger.enabled && self.starts_on_time && free).then_some(self.trigger.next_at)
+    }
+}
+
+/// **Every trigger as a list draws it, at `now`** ([`TriggerList`], `AMB-D-1275`) — those of every
+/// project where `project_id` is `None`, of that project alone otherwise (`AMB-D-1277`). Switched off
+/// ones are listed too, and so are those of an automation stopped or kept for export only; those of an
+/// archived one are not. Each row says what holds it back as [`trigger_check`] does, but for its
+/// condition, counted only once nothing cheaper holds it back; one of an automation nobody has saved is
+/// held back by that ([`TriggerHeld::NeverSaved`]). It writes nothing.
+pub fn trigger_list(conn: &Connection, project_id: Option<i64>, now: Timestamp) -> Result<TriggerList> {
+    let holds = read::automation_trigger_holds(conn)?;
+    let mut automations = read::automations_with_triggers(conn, project_id)?;
+    let mut projects = BTreeMap::new();
+    for automation in &automations {
+        if let std::collections::btree_map::Entry::Vacant(slot) = projects.entry(automation.project_id) {
+            let project = read::project(conn, automation.project_id)?
+                .ok_or_else(|| not_found("project", automation.project_id))?;
+            slot.insert(project);
+        }
+    }
+    automations.sort_by_cached_key(|a| {
+        (projects[&a.project_id].order_key.clone(), a.project_id, a.order_key.clone(), a.id)
+    });
+
+    let mut list = TriggerList {
+        rows: Vec::new(),
+        all_projects_hold: hold_in_force(&holds, None, now).cloned(),
+        projects: Vec::new(),
+        automations: Vec::new(),
+        tally: TriggerTally::default(),
+    };
+    for automation in &automations {
+        let project = &projects[&automation.project_id];
+        // One nobody has saved starts nothing; its draft names its roles.
+        let (pic, saved) = match newest_saved(conn, automation)? {
+            Some((pic, _)) => (pic, true),
+            None => (Picture::read(conn, automation)?, false),
+        };
+        let seats = seats_of(conn, automation.id, &pic)?;
+        let paused = launch_paused(conn, automation.id)?;
+        let standing = read::automation_launch_standing(conn, automation.id)?;
+        let total = run_total(conn, automation.id, &pic)?;
+        let at_limit = standing.as_ref().is_some_and(|l| l.status == AutomationLaunchStatus::Running)
+            && total.at_limit().is_some();
+        let hold = hold_in_force(&holds, Some(automation.project_id), now);
+        if list.projects.last().is_none_or(|p| p.project_id != project.id) {
+            list.projects.push(TriggerListProject {
+                project_id: project.id,
+                project_name: project.name.clone(),
+                hold: holds.iter().find(|h| h.project_id == Some(project.id) && h.holds_at(now)).cloned(),
+                tally: TriggerTally::default(),
+            });
+        }
+        let mut tally = TriggerTally::default();
+        for trigger in &automation.triggers {
+            let role_id = trigger_role(&pic, trigger);
+            let role_name = match role_id {
+                Some(id) => match pic.roles().iter().find(|r| r.id == id) {
+                    Some(role) => Some(role.name.clone()),
+                    None => read::automation_role(conn, id)?.map(|role| role.name),
+                },
+                None => None,
+            };
+            let room = room_of(&seats, role_id);
+            let pending = waiting_starts_of(conn, trigger)?;
+            let (held, condition) = if !saved {
+                let held = match held(automation, hold, trigger, room, paused, None, None, now) {
+                    Some(TriggerHeld::Disabled) => TriggerHeld::Disabled,
+                    Some(TriggerHeld::NotStartable) => TriggerHeld::NotStartable,
+                    _ => TriggerHeld::NeverSaved,
+                };
+                (Some(held), None)
+            } else {
+                let left = pending_left(conn, trigger)?;
+                let held_by =
+                    |condition: Option<&ConditionCount>| held(automation, hold, trigger, room, paused, left, condition, now);
+                match held_by(None) {
+                    None | Some(TriggerHeld::NotYet { .. } | TriggerHeld::NoRoom { .. }) => {
+                        let condition = condition_count(conn, automation.project_id, trigger).ok().flatten();
+                        (held_by(condition.as_ref()), condition)
+                    }
+                    other => (other, None),
+                }
+            };
+            let row = TriggerListRow {
+                project_id: project.id,
+                project_name: project.name.clone(),
+                automation_id: automation.id,
+                automation_name: automation.name.clone(),
+                role_id,
+                role_name,
+                trigger: trigger.clone(),
+                starts_on_time: trigger.starts_on_time(),
+                held,
+                condition,
+                pending,
+                at_run_limit: at_limit && pending > 0 && !room.held && room.under_way < room.max as usize,
+                run_limit: total.limit,
+            };
+            tally.count(&row);
+            if let Some(p) = list.projects.last_mut() {
+                p.tally.count(&row);
+            }
+            list.tally.count(&row);
+            list.rows.push(row);
+        }
+        list.automations.push(TriggerListAutomation { automation_id: automation.id, project_id: project.id, tally });
+    }
+    // The project asked for is listed with its hold even where it carries no trigger.
+    if let Some(project_id) = project_id.filter(|_| list.projects.is_empty()) {
+        let project = read::project(conn, project_id)?.ok_or_else(|| not_found("project", project_id))?;
+        list.projects.push(TriggerListProject {
+            project_id,
+            project_name: project.name,
+            hold: holds.iter().find(|h| h.project_id == Some(project_id) && h.holds_at(now)).cloned(),
+            tally: TriggerTally::default(),
+        });
+    }
+    Ok(list)
+}
+
+/// **The pending starts `trigger` wrote that wait to be taken** — taken by no round, whether or not one
+/// waits for the task a failed round was filed as.
+fn waiting_starts_of(conn: &Connection, trigger: &crate::model::AutomationTrigger) -> Result<usize> {
+    let mut waiting = 0;
+    for id in read::automation_pending_start_ids_of_trigger(conn, trigger.id)? {
+        if read::automation_pending_start(conn, id)?.is_some_and(|pending| pending.run_id.is_none()) {
+            waiting += 1;
+        }
+    }
+    Ok(waiting)
 }
 
 /// **What a trigger's own parts said, tried now** ([`trigger_try`]).
@@ -10386,6 +10642,152 @@ mod tests {
             assert!(matches!(fire(tx, trigger.id, &by, a_week_on, None, None, &[]).expect("fire"), Some(Fired::PendingStart(_))));
             assert!(fire(tx, trigger.id, &by, a_week_on, None, None, &[]).expect("fire").is_none(), "once only");
             assert_eq!(pending_of(tx, role.id), 1);
+        });
+    }
+
+    /// **The list of the triggers reads every project's, on and off, in their order** (`AMB-D-1275`,
+    /// `AMB-D-1276`, `AMB-D-1277`): an `every` with no script starts on time, so its `next_at` is the
+    /// next start the counts give; one switched off is listed and counted off; one of an automation nobody
+    /// has saved is held back by that and gives no next start. Narrowed to one project, only its own are
+    /// read. Each hold in force is read where it holds — a project's on the project, every project's on
+    /// the list — and the rows it holds back give no next start.
+    #[test]
+    fn the_list_of_triggers_reads_every_project_on_and_off_and_what_holds_them() {
+        use crate::model::TriggerWhen;
+        use crate::ops::automation::{trigger_add, trigger_set_enabled, triggers_hold};
+        with_tx(|tx| {
+            let (automation, role, _) = with_a_role_started_by_a_trigger(tx);
+            let every = aimed_at(tx, &automation, role.id);
+            let idle = automation::NewTrigger {
+                name: "言葉係".into(),
+                role_id: Some(role.id),
+                when: TriggerWhen::Idle,
+                condition: None,
+                script: None,
+                task: automation::NewTriggerTask::Fixed { title: "言葉を見る".into(), notes: String::new(), data: String::new(), files: Vec::new(), key: String::new() },
+                values: Vec::new(),
+                priority: None,
+            };
+            let idle = trigger_add(tx, automation.id, idle).expect("an idle");
+            trigger_set_enabled(tx, idle.id, false).expect("switch it off");
+            crate::ops::test_support::save_draft(tx, automation.id);
+
+            let other = mk_project(tx, "さくら");
+            let unsaved = automation::add(
+                tx,
+                other,
+                NewAutomation { name: "記事".into(), failures_to: Some(crate::model::FailuresTo::Human), ..Default::default() },
+            )
+            .expect("an automation nobody saves");
+            let filer = automation::NewTrigger {
+                name: "記事の作業の起票".into(),
+                role_id: None,
+                when: TriggerWhen::Every { minutes: 30 },
+                condition: None,
+                script: None,
+                task: automation::NewTriggerTask::Fixed { title: "記事を書く".into(), notes: String::new(), data: String::new(), files: Vec::new(), key: String::new() },
+                values: Vec::new(),
+                priority: None,
+            };
+            let filer = trigger_add(tx, unsaved.id, filer).expect("a trigger of it");
+
+            let now = moved(every.next_at, -60);
+            let list = trigger_list(tx.conn(), None, now).expect("list");
+            let ids: Vec<i64> = list.rows.iter().map(|row| row.trigger.id).collect();
+            assert_eq!(ids, vec![every.id, idle.id, filer.id], "by project, then automation, then trigger");
+
+            let first = &list.rows[0];
+            assert_eq!((first.project_id, first.automation_id), (automation.project_id, automation.id));
+            assert_eq!((first.automation_name.as_str(), first.role_id, first.role_name.as_deref()), (automation.name.as_str(), Some(role.id), Some("起票係")));
+            assert!(first.trigger.enabled && first.starts_on_time);
+            assert_eq!(first.held, Some(TriggerHeld::NotYet { next_at: every.next_at }));
+            assert_eq!((first.pending, first.at_run_limit, first.run_limit), (0, false, None));
+
+            let off = &list.rows[1];
+            assert!(!off.trigger.enabled && !off.starts_on_time, "an idle is asked, not started on time");
+            assert_eq!(off.held, Some(TriggerHeld::Disabled));
+
+            let never = &list.rows[2];
+            assert_eq!((never.project_id, never.project_name.as_str()), (other, "さくら"));
+            assert_eq!(never.held, Some(TriggerHeld::NeverSaved));
+            assert!(never.role_name.is_some(), "the role it is aimed at, read off the draft");
+
+            let tally = TriggerTally { on: 2, paused: 0, off: 1, next_start_at: Some(every.next_at), pending: 0 };
+            assert_eq!(list.tally, tally);
+            let by_project: Vec<(i64, TriggerTally)> = list.projects.iter().map(|p| (p.project_id, p.tally)).collect();
+            assert_eq!(
+                by_project,
+                vec![
+                    (automation.project_id, TriggerTally { on: 1, off: 1, ..tally }),
+                    (other, TriggerTally { on: 1, off: 0, next_start_at: None, ..tally }),
+                ],
+            );
+            let by_automation: Vec<i64> = list.automations.iter().map(|a| a.automation_id).collect();
+            assert_eq!(by_automation, vec![automation.id, unsaved.id]);
+            assert_eq!((list.all_projects_hold.clone(), list.projects[1].hold.clone()), (None, None));
+
+            let only = trigger_list(tx.conn(), Some(other), now).expect("list one project");
+            assert_eq!(only.rows.iter().map(|row| row.trigger.id).collect::<Vec<_>>(), vec![filer.id]);
+            assert_eq!(only.projects.len(), 1);
+
+            triggers_hold(tx, Some(other), None, Some(ActorKind::Ai), now).expect("hold one project's");
+            let list = trigger_list(tx.conn(), None, now).expect("list");
+            let holding = |hold: &Option<AutomationTriggerHold>| hold.as_ref().map(|h| (h.project_id, h.until));
+            assert_eq!(holding(&list.projects[0].hold), None);
+            assert_eq!(holding(&list.projects[1].hold), Some((Some(other), None)));
+            assert_eq!(list.all_projects_hold, None, "not every project's");
+            let bare = mk_project(tx, "なにもない");
+            triggers_hold(tx, Some(bare), None, Some(ActorKind::Ai), now).expect("hold a project with no trigger");
+            let only = trigger_list(tx.conn(), Some(bare), now).expect("list a project with no trigger");
+            assert!(only.rows.is_empty());
+            let held: Vec<_> = only.projects.iter().map(|p| (p.project_id, holding(&p.hold), p.tally)).collect();
+            assert_eq!(held, vec![(bare, Some((Some(bare), None)), TriggerTally::default())], "its hold, with no row");
+
+            let until = moved(now, 3600);
+            triggers_hold(tx, None, Some(until), Some(ActorKind::Human), now).expect("hold every project's");
+            let list = trigger_list(tx.conn(), None, now).expect("list");
+            assert_eq!(holding(&list.all_projects_hold), Some((None, Some(until))));
+            assert_eq!(list.rows[0].held, Some(TriggerHeld::TriggersHeld { all_projects: true, until: Some(until) }));
+            assert_eq!((list.tally.on, list.tally.next_start_at), (2, None), "on, but held: no next start");
+            assert_eq!(trigger_list(tx.conn(), None, until).expect("list").all_projects_hold, None, "run out");
+        });
+    }
+
+    /// **The list of the triggers counts the pending starts a trigger wrote that wait, and says where they
+    /// wait for the run limit** (`AMB-D-1145`, `AMB-D-1275`): an `every` writes one each time it comes
+    /// round, whatever is left. With a free seat of its role but the launch at its limit, the row waits
+    /// for it, and gives the limit. Its launch paused, it is held back by that, counted among those
+    /// paused, and waits for no limit.
+    #[test]
+    fn the_list_of_triggers_counts_the_starts_waiting_and_the_run_limit() {
+        use crate::ops::automation_stop::pause_launch;
+        with_tx(|tx| {
+            let (automation, role, _) = with_a_role_started_by_a_trigger(tx);
+            let trigger = aimed_at(tx, &automation, role.id);
+            crate::ops::test_support::save_draft(tx, automation.id);
+            let startable = claude();
+            let by = here(&startable);
+            let due = trigger.next_at;
+            assert!(matches!(fire(tx, trigger.id, &by, due, None, None, &[]).expect("fire"), Some(Fired::PendingStart(_))));
+            let row = |at: Timestamp| trigger_list(tx.conn(), None, at).expect("list").rows.remove(0);
+            assert_eq!((row(due).pending, row(due).at_run_limit), (1, false), "waiting, with no limit");
+            assert_eq!(trigger_list(tx.conn(), None, due).expect("list").tally.pending, 1);
+
+            let launch = read::automation_launch_standing(tx.conn(), automation.id).expect("read").expect("opened");
+            launch_headcount_set(tx, launch.id, role.id, 2).expect("two seats");
+            top_up(tx, launch.id, &by).expect("top up").expect("a run for it, in one of the two seats");
+
+            let then = crate::model::TriggerWhen::Every { minutes: 24 * 60 }.after(due);
+            assert!(matches!(fire(tx, trigger.id, &by, then, None, None, &[]).expect("fire"), Some(Fired::PendingStart(_))));
+            launch_limit_set(tx, launch.id, Some(1)).expect("one run at once");
+            let waits = row(then);
+            assert_eq!((waits.pending, waits.at_run_limit, waits.run_limit), (2, true, Some(1)), "a free seat, but the limit");
+
+            pause_launch(tx, launch.id).expect("pause");
+            let paused = row(then);
+            assert_eq!((paused.held, paused.at_run_limit), (Some(TriggerHeld::Paused), false));
+            let tally = trigger_list(tx.conn(), None, then).expect("list").tally;
+            assert_eq!((tally.on, tally.paused, tally.pending, tally.next_start_at), (1, 1, 2, None));
         });
     }
 

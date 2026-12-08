@@ -7706,11 +7706,43 @@ pub fn automation_run_ids_under_way_with_key(
 /// its triggers. A trigger is asked by the app's look, and that look is this machine's, not one
 /// project's.
 pub fn automations_triggered(conn: &Connection) -> Result<Vec<crate::model::Automation>> {
+    let mut found = Vec::new();
+    for id in automation_ids_with_triggers(conn, true)? {
+        let Some(automation) = automation(conn, id)? else { continue };
+        if !automation.archived && !automation.stopped && !automation.export_only {
+            found.push(automation);
+        }
+    }
+    Ok(found)
+}
+
+/// **The automations carrying a trigger, on or off** (`AMB-D-1275`) — of every project where
+/// `project_id` is `None`, of that one alone otherwise, each with all its triggers, archived ones left
+/// out. A stopped one and one kept for export only are among them: their triggers are listed, held back.
+/// Oldest first; the list of triggers puts them in its own order.
+pub fn automations_with_triggers(
+    conn: &Connection,
+    project_id: Option<i64>,
+) -> Result<Vec<crate::model::Automation>> {
+    let mut found = Vec::new();
+    for id in automation_ids_with_triggers(conn, false)? {
+        let Some(automation) = automation(conn, id)? else { continue };
+        if !automation.archived && project_id.is_none_or(|p| p == automation.project_id) {
+            found.push(automation);
+        }
+    }
+    Ok(found)
+}
+
+/// The ids of the automations carrying a trigger — an enabled one where `enabled_only` — ascending,
+/// each once.
+fn automation_ids_with_triggers(conn: &Connection, enabled_only: bool) -> Result<Vec<i64>> {
     const T: col::automation_trigger::Cols = col::automation_trigger::ALL;
     let mut sel = Select::new();
     let automation_id = sel.col(T.automation_id);
     let mut sql = Sql::from(&sel, T.table);
-    sql.push_where(Some(&Pred::eq(T.enabled, true))).order_by([Sort::by(T.automation_id)]);
+    let enabled = Pred::eq(T.enabled, true);
+    sql.push_where(enabled_only.then_some(&enabled)).order_by([Sort::by(T.automation_id)]);
     let mut stmt = conn.prepare(sql.text()).map_err(StoreEngineError::from)?;
     let mut ids = stmt
         .query_map(rusqlite::params_from_iter(sql.params()), |r| automation_id.get(r))
@@ -7718,14 +7750,7 @@ pub fn automations_triggered(conn: &Connection) -> Result<Vec<crate::model::Auto
         .collect::<rusqlite::Result<Vec<i64>>>()
         .map_err(StoreEngineError::from)?;
     ids.dedup();
-    let mut found = Vec::new();
-    for id in ids {
-        let Some(automation) = automation(conn, id)? else { continue };
-        if !automation.archived && !automation.stopped && !automation.export_only {
-            found.push(automation);
-        }
-    }
-    Ok(found)
+    Ok(ids)
 }
 
 /// The automations of one project, for the project delete's walk.

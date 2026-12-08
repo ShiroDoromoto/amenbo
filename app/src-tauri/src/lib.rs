@@ -498,6 +498,7 @@ pub fn run() {
       automation::automation_trigger_update,
       automation::automation_trigger_delete,
       automation::automation_trigger_set_enabled,
+      automation::automation_trigger_skip_next,
       automation::automation_trigger_list,
       automation::automation_trigger_count,
       automation::automation_trigger_axes_empty,

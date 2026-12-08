@@ -51,6 +51,7 @@ import { inTauri } from "../core/snapshot";
 import { errText, t, tf } from "../core/i18n";
 import { builtinWord } from "../core/builtinWords";
 import { fetchLiveLaunches, fetchLiveRuns, fetchRunCards, useRunCards, useTriggerList } from "../core/automations";
+import { TriggerSoonNotice } from "./TriggerSoonNotice";
 import { useQuery } from "../core/query";
 import { roomWaitState, roundOf, runSayOf, waitingState } from "../core/runWords";
 import { focusTerminal, pasteIntoTerminal, quotedPaths } from "../talk/terminal";
@@ -2308,8 +2309,14 @@ export function WorkspaceFace({
             />
           </div>
         )}
-        <div className="workspace__track" ref={trackRef}>
-          {Array.from({ length: pages }, (_, i) => i + 1).map(drawPage)}
+        {/* The panes, and over their lower right corner the notice a minute before a trigger starts
+            one (`./TriggerSoonNotice`). It is held by a box of its own so it stays put while the
+            pages scroll under it, and keeps clear of the file face beside them. */}
+        <div className="workspace__main">
+          <div className="workspace__track" ref={trackRef}>
+            {Array.from({ length: pages }, (_, i) => i + 1).map(drawPage)}
+          </div>
+          <TriggerSoonNotice />
         </div>
         {/* The file face, a column on the other side of the panes. It is closed from its own cross
             and opened again from the top row: whichever way it went away, the way back is in front

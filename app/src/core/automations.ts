@@ -23,7 +23,7 @@
 // reads them (`amenbo_core::ops::automation_run::check`), so what a screen says is in the way and
 // what a press refuses cannot come to disagree. What this side supplies is the one fact the store
 // cannot answer: which agents this machine can actually start.
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { invalidateQueries, useQuery } from "./query";
 import { inTauri } from "./snapshot";
 import { invoke } from "./ipc";
@@ -56,6 +56,7 @@ import type {
   AutomationTriggerDto,
   AutomationTriggerInputDto,
   AutomationTriggerListDto,
+  AutomationTriggerRowDto,
   AutomationTriggerTriedDto,
   EveryAutomationActionCardDto,
   EveryAutomationCardDto,
@@ -239,6 +240,16 @@ export async function setAutomationTriggerEnabled(triggerId: number, enabled: bo
 }
 
 /**
+ * **Skip a trigger's next start, once** — what the notice a minute before it starts offers. Its
+ * `nextAt` moves on by one interval; it stays switched on. Core refuses one that does not start on
+ * time or is switched off (`AMB-D-1276`), and that refusal reaches the caller as it is.
+ */
+export async function skipAutomationTriggerNext(triggerId: number): Promise<void> {
+  if (!inTauri()) return;
+  return ack("automation_trigger_skip_next", { triggerId });
+}
+
+/**
  * **Every trigger, listed** — every project's where `projectId` is `null`, that project's otherwise —
  * with what holds each back and the count of them, project by project (`AMB-D-1275`). It is core's own
  * list, the one the CLI reads, so the app and the terminal say the same.
@@ -305,6 +316,74 @@ export function useNextTriggerStart(): string | null {
     return () => clearTimeout(timer);
   }, [list]);
   return list?.tally.nextStartAt ?? null;
+}
+
+/** How long before a trigger starts the notice saying so comes up. */
+export const STARTS_SOON_MS = 60_000;
+
+/**
+ * Whether a row starts at its `nextAt` for certain: switched on, starting on time, and held back by
+ * nothing but its time — core's own test for the next start (`TriggerListRow::next_start_at`). One
+ * starting on a condition is only looked at then, so it is never said to start (`AMB-D-1276`).
+ */
+function startsAtItsTime(row: AutomationTriggerRowDto): boolean {
+  const free = row.held === undefined || row.held.kind === "not_yet";
+  return row.trigger.enabled && row.startsOnTime && free;
+}
+
+/**
+ * **The triggers that start within the minute ahead of `now`**, in the order they are listed — what
+ * the notice a minute before a start is drawn from. One whose time has gone by is not among them: the
+ * watch is about to start it, and that start is written.
+ */
+export function triggersStartingSoon(list: AutomationTriggerListDto, now: number): AutomationTriggerRowDto[] {
+  return list.rows.filter((row) => {
+    if (!startsAtItsTime(row)) return false;
+    const at = Date.parse(row.trigger.nextAt);
+    return Number.isFinite(at) && at - STARTS_SOON_MS <= now && now < at;
+  });
+}
+
+/**
+ * **When what {@link triggersStartingSoon} answers next changes with nothing written** — the soonest
+ * instant still ahead at which a trigger comes within the minute, or its start goes by.
+ */
+export function startingSoonTurn(list: AutomationTriggerListDto, now: number): number | null {
+  const ats = list.rows
+    .filter(startsAtItsTime)
+    .flatMap((row) => {
+      const at = Date.parse(row.trigger.nextAt);
+      return [at - STARTS_SOON_MS, at];
+    })
+    .filter((at) => Number.isFinite(at) && at > now);
+  return ats.length === 0 ? null : Math.min(...ats);
+}
+
+/**
+ * **The triggers starting within the minute, as of now**, of every project — kept current with no
+ * write to move it: a timer is set for the next instant one comes within the minute or starts
+ * ({@link startingSoonTurn}), and for a hold running out ({@link nextTriggerTurn}); the list is read
+ * again then too, so a start the watch has just made is taken off.
+ */
+export function useTriggersStartingSoon(): AutomationTriggerRowDto[] {
+  const list = useTriggerList(null);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!list) return;
+    const at = Date.now();
+    const turns = [startingSoonTurn(list, at), nextTriggerTurn(list, at)].filter((x): x is number => x !== null);
+    if (turns.length === 0) return;
+    // A second past the turn, so the write the watch makes at a start has landed first.
+    const wait = Math.min(Math.min(...turns) - at + 1000, LONGEST_WAIT_MS);
+    const timer = setTimeout(() => {
+      setNow(Date.now());
+      invalidateQueries((k) => k[0] === "automationTriggers");
+    }, wait);
+    return () => clearTimeout(timer);
+  }, [list, now]);
+  // Read against the clock rather than `now`, which is only when the timer last went off: a list
+  // that lands later is measured against the moment it is drawn.
+  return list ? triggersStartingSoon(list, Date.now()) : [];
 }
 
 /**

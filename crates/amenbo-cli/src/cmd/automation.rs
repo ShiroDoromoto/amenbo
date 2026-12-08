@@ -1773,14 +1773,24 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
             let line = format!("✓ Role {} in launch {} takes tasks again, up to {}", row.role_id, row.launch_id, row.headcount);
             write_envelope(flags, "automation.launch-role-release", "automation_launch_role", serde_json::to_value(&row).unwrap(), None, false, line);
         }
-        AutomationCmd::LaunchStop { launch } => {
-            // Stopping a launch is a person's (`AMB-D-1154`): no step stops one, its own or another.
+        AutomationCmd::LaunchStop { launch, stop_triggers } => {
+            // Stopping a launch is a person's (`AMB-D-1154`): no step stops one, its own or another,
+            // and a refused stop switches no trigger off either.
             not_from_a_step("launch-stop")?;
-            let stopped = store.automation_launch_stop(launch).map_err(CliError::from)?;
+            let stopped = if stop_triggers {
+                store.automation_launch_stop_with_triggers(launch)
+            } else {
+                store.automation_launch_stop(launch)
+            }
+            .map_err(CliError::from)?;
             let ended: Vec<i64> = stopped.runs.iter().map(|r| r.id).collect();
-            let line = format!("✓ Launch {} stopped — {} run(s) ended", stopped.launch.id, ended.len());
+            let off: Vec<i64> = stopped.triggers_off.iter().map(|t| t.id).collect();
+            let mut line = format!("✓ Launch {} stopped — {} run(s) ended", stopped.launch.id, ended.len());
+            if stop_triggers {
+                line.push_str(&format!(", {} trigger(s) switched off", off.len()));
+            }
             let value = serde_json::to_value(&stopped.launch).unwrap();
-            write_envelope_with(flags, "automation.launch-stop", "automation_launch", value, None, false, line, &[("runs_ended", json!(ended))]);
+            write_envelope_with(flags, "automation.launch-stop", "automation_launch", value, None, false, line, &[("runs_ended", json!(ended)), ("triggers_off", json!(off))]);
         }
 
         AutomationCmd::StepOut { value, file } => {

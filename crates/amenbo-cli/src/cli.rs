@@ -2887,10 +2887,15 @@ pub enum AutomationCmd {
     },
     /// Stop a launch now, as closing its pane does: each run of it still going is force-canceled where
     /// it stands, and the launch ends — no run is started in it again. A person's: refused inside a step
-    /// of a run, and for a launch that has ended already
+    /// of a run, and for a launch that has ended already. With --stop-triggers, the triggers on the
+    /// launch's automation that are on are switched off in the same write, so none starts it again;
+    /// `automation trigger --trigger <id> --on` switches one on again
     LaunchStop {
         /// launch id
         launch: i64,
+        /// switch off the triggers that lead to this launch too
+        #[arg(long)]
+        stop_triggers: bool,
     },
 
     /// **Put down one thing this step produced**, on the output the step's text lists it under. Written

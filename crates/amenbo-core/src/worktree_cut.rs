@@ -266,9 +266,28 @@ fn is_merged(root: &Path, branch: &str, base: &str) -> bool {
 ///
 /// It refuses while there is anything left to lose: work nobody committed, or a branch carrying changes
 /// base does not have. `force` overrides both, which is the only way to discard work on purpose.
+///
+/// **With no worktree standing, only `force` goes on.** A checkout swept away by hand leaves its branch
+/// behind, and git's record of the worktree with it; a fold that refused there would leave the branch
+/// for good, and the next cut would meet it as [`Refusal::BranchExists`]. So `force` prunes the stale
+/// record and deletes the branch, if there is one — nothing standing at all is not a reason to stop.
+/// Without `force` it refuses as [`Refusal::NoWorktree`]: the branch may carry work, and whether it may
+/// go is the question `force` answers.
 pub fn finish(cut: &Cut, base: Option<&str>, force: bool) -> Result<String, Refusal> {
     if !cut.worktree.exists() {
-        return Err(Refusal::NoWorktree(cut.worktree.clone()));
+        if !force {
+            return Err(Refusal::NoWorktree(cut.worktree.clone()));
+        }
+        let into = cut_from(&cut.root, base);
+        // `git worktree remove` fails on a directory that is not there; `prune` drops the record of
+        // every worktree whose directory is gone, which is what stops `branch -D` deleting a branch
+        // git still thinks is checked out.
+        git(&cut.root, &["worktree", "prune"])?;
+        if branch_exists(&cut.root, &cut.branch) {
+            git(&cut.root, &["branch", "-D", &cut.branch])?;
+        }
+        let _ = std::fs::remove_dir(&cut.parent);
+        return Ok(into);
     }
     let into = cut_from(&cut.root, base);
     if !force {

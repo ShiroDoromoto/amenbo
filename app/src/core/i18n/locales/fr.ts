@@ -1469,7 +1469,7 @@ export const fr: Translation = {
     "auto.bi.foldWorktree.halt2": "La tâche n’a pas de dossier de travail, et les dossiers liés de ce projet s’étendent sur deux dépôts ou plus : impossible de déterminer dans quel dépôt travailler",
     "auto.bi.foldWorktree.halt3": "Aucun des dossiers liés de ce projet n’est dans un dépôt git",
     "auto.bi.foldWorktree.halt4": "Le dossier de travail de la tâche n’est pas dans un dépôt git",
-    "auto.bi.foldWorktree.halt5": "Cette tâche n’a pas de worktree",
+    "auto.bi.foldWorktree.halt5": "Cette tâche n’a pas de worktree, et le réglage ne dit pas d’abandonner",
     "auto.bi.foldWorktree.halt6": "Le worktree a des changements non commités, et le réglage ne dit pas de les abandonner",
     "auto.bi.foldWorktree.halt7": "Cette machine n’a pas git",
     "auto.bi.foldWorktree.halt8": "git a échoué (par exemple, le fetch du dépôt distant n’a pas abouti)",

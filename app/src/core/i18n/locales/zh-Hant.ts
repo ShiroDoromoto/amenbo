@@ -1459,7 +1459,7 @@ export const zhHant: Translation = {
     "auto.bi.foldWorktree.halt2": "任務沒有工作資料夾，而本專案關聯的資料夾分布在兩個以上的儲存庫中，無法決定在哪個儲存庫工作",
     "auto.bi.foldWorktree.halt3": "本專案關聯的資料夾都不在 git 儲存庫中",
     "auto.bi.foldWorktree.halt4": "任務的工作資料夾不在 git 儲存庫中",
-    "auto.bi.foldWorktree.halt5": "此任務沒有 worktree",
+    "auto.bi.foldWorktree.halt5": "此任務沒有 worktree，且設定未選擇捨棄",
     "auto.bi.foldWorktree.halt6": "worktree 中有未提交的變更，且設定未選擇捨棄",
     "auto.bi.foldWorktree.halt7": "這台機器上沒有 git",
     "auto.bi.foldWorktree.halt8": "git 失敗（例如無法 fetch 遠端時）",

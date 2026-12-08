@@ -1463,7 +1463,7 @@ export const ja: Translation = {
     "auto.bi.foldWorktree.halt2": "タスクに作業フォルダが無く、このプロジェクトに紐付けたフォルダが2つ以上のリポジトリにまたがっている。どのリポジトリで作業するかが決まらない",
     "auto.bi.foldWorktree.halt3": "このプロジェクトに紐付けたフォルダが、どれも git リポジトリに入っていない",
     "auto.bi.foldWorktree.halt4": "タスクの作業フォルダが、git リポジトリに入っていない",
-    "auto.bi.foldWorktree.halt5": "このタスクの worktree が無い",
+    "auto.bi.foldWorktree.halt5": "このタスクの worktree が無く、設定で捨てると決めていない",
     "auto.bi.foldWorktree.halt6": "worktree にコミットしていない変更があり、設定で捨てると決めていない",
     "auto.bi.foldWorktree.halt7": "このマシンに git が無い",
     "auto.bi.foldWorktree.halt8": "git が失敗した（リモートを fetch できないときなど）",

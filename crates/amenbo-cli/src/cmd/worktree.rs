@@ -157,7 +157,7 @@ fn refusal(r: Refusal) -> CliError {
         Refusal::NoWorktree(path) => (
             CliErrorCode::WorktreeMissing,
             format!("There is no worktree to fold ({} is missing).", path.display()),
-            None,
+            Some("If its branch is left behind, pass --force to delete it, with whatever it carries.".to_string()),
         ),
         Refusal::Dirty(path) => (
             CliErrorCode::WorktreeDirty,

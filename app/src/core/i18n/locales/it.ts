@@ -1469,7 +1469,7 @@ export const it: Translation = {
     "auto.bi.foldWorktree.halt2": "L’attività non ha una cartella di lavoro e le cartelle collegate di questo progetto si estendono su due o più repository, quindi non si può decidere in quale repository lavorare",
     "auto.bi.foldWorktree.halt3": "Nessuna delle cartelle collegate di questo progetto è in un repository git",
     "auto.bi.foldWorktree.halt4": "La cartella di lavoro dell’attività non è in un repository git",
-    "auto.bi.foldWorktree.halt5": "Questa attività non ha un worktree",
+    "auto.bi.foldWorktree.halt5": "Questa attività non ha un worktree e l’impostazione non dice di scartare",
     "auto.bi.foldWorktree.halt6": "Il worktree ha modifiche senza commit e l’impostazione non dice di scartarle",
     "auto.bi.foldWorktree.halt7": "Su questa macchina non c’è git",
     "auto.bi.foldWorktree.halt8": "git non è riuscito (per esempio, non è stato possibile fare fetch del remoto)",

@@ -1457,7 +1457,7 @@ export const tr: Translation = {
     "auto.bi.foldWorktree.halt2": "Görevin çalışma klasörü yok ve bu projeye bağlanan klasörler iki ya da daha fazla depoya yayılıyor; bu yüzden hangi depoda çalışılacağına karar verilemiyor",
     "auto.bi.foldWorktree.halt3": "Bu projeye bağlanan klasörlerin hiçbiri bir git deposunda değil",
     "auto.bi.foldWorktree.halt4": "Görevin çalışma klasörü bir git deposunda değil",
-    "auto.bi.foldWorktree.halt5": "Bu görevin worktree’si yok",
+    "auto.bi.foldWorktree.halt5": "Bu görevin worktree’si yok ve ayar atmayı söylemiyor",
     "auto.bi.foldWorktree.halt6": "Worktree’de commit edilmemiş değişiklikler var ve ayar onları atmayı söylemiyor",
     "auto.bi.foldWorktree.halt7": "Bu makinede git yok",
     "auto.bi.foldWorktree.halt8": "git başarısız oldu (örneğin uzak depo fetch edilemedi)",

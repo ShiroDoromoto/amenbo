@@ -1457,7 +1457,7 @@ export const nl: Translation = {
     "auto.bi.foldWorktree.halt2": "De taak heeft geen werkmap, en de gekoppelde mappen van dit project zijn verspreid over twee of meer repository’s, dus valt niet te bepalen in welke repository gewerkt wordt",
     "auto.bi.foldWorktree.halt3": "Geen van de gekoppelde mappen van dit project staat in een git-repository",
     "auto.bi.foldWorktree.halt4": "De werkmap van de taak staat niet in een git-repository",
-    "auto.bi.foldWorktree.halt5": "Deze taak heeft geen worktree",
+    "auto.bi.foldWorktree.halt5": "Deze taak heeft geen worktree, en de instelling zegt niet weg te gooien",
     "auto.bi.foldWorktree.halt6": "De worktree heeft niet-gecommitte wijzigingen, en de instelling zegt niet ze weg te gooien",
     "auto.bi.foldWorktree.halt7": "Deze machine heeft geen git",
     "auto.bi.foldWorktree.halt8": "git is mislukt (bijvoorbeeld omdat de fetch van de remote niet lukte)",

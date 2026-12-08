@@ -1474,7 +1474,7 @@ export const pl: Translation = {
     "auto.bi.foldWorktree.halt2": "Zadanie nie ma folderu roboczego, a podpięte foldery tego projektu należą do dwóch lub więcej repozytoriów, więc nie da się ustalić, w którym repozytorium pracować",
     "auto.bi.foldWorktree.halt3": "Żaden z podpiętych folderów tego projektu nie leży w repozytorium git",
     "auto.bi.foldWorktree.halt4": "Folder roboczy zadania nie leży w repozytorium git",
-    "auto.bi.foldWorktree.halt5": "To zadanie nie ma worktree",
+    "auto.bi.foldWorktree.halt5": "To zadanie nie ma worktree, a ustawienie nie każe odrzucać",
     "auto.bi.foldWorktree.halt6": "W worktree są niezacommitowane zmiany, a ustawienie nie każe ich odrzucić",
     "auto.bi.foldWorktree.halt7": "Na tym komputerze nie ma git",
     "auto.bi.foldWorktree.halt8": "git zawiódł (na przykład nie udało się wykonać fetch zdalnego repozytorium)",

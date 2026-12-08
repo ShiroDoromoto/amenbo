@@ -1474,7 +1474,7 @@ export const uk: Translation = {
     "auto.bi.foldWorktree.halt2": "Завдання не має робочої папки, а папки, пов’язані з цим проєктом, лежать у двох або більше репозиторіях, тож не можна визначити, у якому репозиторії працювати",
     "auto.bi.foldWorktree.halt3": "Жодна з папок, пов’язаних із цим проєктом, не лежить у репозиторії git",
     "auto.bi.foldWorktree.halt4": "Робоча папка завдання не лежить у репозиторії git",
-    "auto.bi.foldWorktree.halt5": "Це завдання не має worktree",
+    "auto.bi.foldWorktree.halt5": "Це завдання не має worktree, і в налаштуванні не сказано відкидати",
     "auto.bi.foldWorktree.halt6": "У worktree є незакомічені зміни, і в налаштуванні не сказано їх відкинути",
     "auto.bi.foldWorktree.halt7": "На цьому комп’ютері немає git",
     "auto.bi.foldWorktree.halt8": "git завершився з помилкою (наприклад, не вдалося зробити fetch віддаленого репозиторію)",

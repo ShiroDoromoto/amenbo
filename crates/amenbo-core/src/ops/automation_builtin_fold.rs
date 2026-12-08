@@ -55,7 +55,7 @@ pub(super) const FOLD_WORKTREE: Builtin = Builtin {
         "タスクに作業フォルダが無く、このプロジェクトに紐付けたフォルダが2つ以上のリポジトリにまたがっている。どのリポジトリで作業するかが決まらない",
         "このプロジェクトに紐付けたフォルダが、どれも git リポジトリに入っていない",
         "タスクの作業フォルダが、git リポジトリに入っていない",
-        "このタスクの worktree が無い",
+        "このタスクの worktree が無く、設定で捨てると決めていない",
         "worktree にコミットしていない変更があり、設定で捨てると決めていない",
         "このマシンに git が無い",
         "git が失敗した（リモートを fetch できないときなど）",
@@ -234,6 +234,52 @@ mod tests {
             assert!(!worktree.exists(), "the checkout is gone");
             assert!(!branch_there(&app, task), "and so is its branch");
         });
+    }
+
+    /// **Answered [`DISCARD`], a branch whose checkout was swept away by hand is still folded**: the
+    /// branch is deleted, git's record of the worktree is pruned, and it leaves by the way out it takes
+    /// when there was nothing to keep — so a run that starts over can cut from the trunk again.
+    #[test]
+    fn a_branch_left_without_its_worktree_is_discarded_where_the_setting_says_so() {
+        with_tx(|tx| {
+            let (automation, app, task, worktree) =
+                a_task_with_work(tx, "builtin-fold-no-worktree", Some(DISCARD));
+            std::fs::remove_dir_all(&worktree).expect("sweep the checkout away by hand");
+
+            let (run_step_id, _) = walk(tx, &automation);
+            let ran = read::automation_run_step(tx.conn(), run_step_id).expect("read").expect("row");
+            assert_eq!(ran.exit_id, way_out(tx, run_step_id, DONE_EXIT), "{}", ran.report);
+            assert!(!branch_there(&app, task), "the branch is gone");
+            assert!(!worktree_listed(&app, &worktree), "and so is git's record of the worktree");
+        });
+    }
+
+    /// **Forced, the fold goes on where only the branch is left**, and where nothing is left at all.
+    /// Not forced, it refuses as before: the branch may carry work nobody said to discard.
+    #[test]
+    fn finish_with_no_worktree_goes_on_only_when_forced() {
+        let (app, _) = repositories("finish-no-worktree");
+        let root = worktree_cut::git_root(&app).expect("root");
+        let cut = worktree_cut::layout(&root, "7");
+        worktree_cut::start(&cut, None).expect("cut");
+        git(&cut.worktree, &["commit", "--quiet", "--allow-empty", "-m", "the work"]);
+        std::fs::remove_dir_all(&cut.worktree).expect("sweep the checkout away by hand");
+
+        assert_eq!(worktree_cut::finish(&cut, None, false), Err(Refusal::NoWorktree(cut.worktree.clone())));
+        assert!(branch_there(&app, 7), "a refusal leaves the branch");
+
+        worktree_cut::finish(&cut, None, true).expect("forced, it folds");
+        assert!(!branch_there(&app, 7), "the branch is gone");
+        assert!(!worktree_listed(&app, &cut.worktree), "and so is git's record of the worktree");
+
+        worktree_cut::finish(&cut, None, true).expect("with nothing left, forced still goes on");
+    }
+
+    fn worktree_listed(app: &Path, worktree: &Path) -> bool {
+        let name = worktree.file_name().expect("a name").to_string_lossy().into_owned();
+        git(app, &["worktree", "list", "--porcelain"])
+            .lines()
+            .any(|line| line.starts_with("worktree ") && line.ends_with(&format!("/{name}")))
     }
 
     /// **Answered [`KEEP`], it is folded as if left unanswered**: the work stays, and it leaves by

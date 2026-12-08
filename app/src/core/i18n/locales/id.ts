@@ -1458,7 +1458,7 @@ export const id: Translation = {
     "auto.bi.foldWorktree.halt2": "Tugas tidak punya folder kerja, dan folder yang ditautkan ke proyek ini tersebar di dua repositori atau lebih, sehingga repositori mana yang dikerjakan tidak bisa ditentukan",
     "auto.bi.foldWorktree.halt3": "Tidak ada satu pun folder yang ditautkan ke proyek ini yang berada di repositori git",
     "auto.bi.foldWorktree.halt4": "Folder kerja tugas tidak berada di repositori git",
-    "auto.bi.foldWorktree.halt5": "Tugas ini tidak punya worktree",
+    "auto.bi.foldWorktree.halt5": "Tugas ini tidak punya worktree, dan pengaturan tidak bilang untuk membuang",
     "auto.bi.foldWorktree.halt6": "Worktree punya perubahan yang belum di-commit, dan pengaturan tidak bilang untuk membuangnya",
     "auto.bi.foldWorktree.halt7": "Mesin ini tidak punya git",
     "auto.bi.foldWorktree.halt8": "git gagal (misalnya, remote tidak bisa di-fetch)",

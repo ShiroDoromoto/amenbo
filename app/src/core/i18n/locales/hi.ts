@@ -1457,7 +1457,7 @@ export const hi: Translation = {
     "auto.bi.foldWorktree.halt2": "कार्य का कोई कार्य फ़ोल्डर नहीं है, और इस प्रोजेक्ट से जुड़े फ़ोल्डर दो या अधिक रिपॉज़िटरी में फैले हैं, इसलिए तय नहीं हो पाता कि किस रिपॉज़िटरी में काम करें",
     "auto.bi.foldWorktree.halt3": "इस प्रोजेक्ट से जुड़ा कोई भी फ़ोल्डर git रिपॉज़िटरी में नहीं है",
     "auto.bi.foldWorktree.halt4": "कार्य का कार्य फ़ोल्डर git रिपॉज़िटरी में नहीं है",
-    "auto.bi.foldWorktree.halt5": "इस कार्य का कोई worktree नहीं है",
+    "auto.bi.foldWorktree.halt5": "इस कार्य का कोई worktree नहीं है, और सेटिंग छोड़ देने को नहीं कहती",
     "auto.bi.foldWorktree.halt6": "worktree में ऐसे बदलाव हैं जिन्हें कमिट नहीं किया गया, और सेटिंग उन्हें छोड़ देने को नहीं कहती",
     "auto.bi.foldWorktree.halt7": "इस मशीन पर git नहीं है",
     "auto.bi.foldWorktree.halt8": "git विफल रहा (जैसे, रिमोट को fetch नहीं किया जा सका)",

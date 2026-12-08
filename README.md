@@ -522,7 +522,7 @@ amenbo restore ./everything.amenbo-backup --yes # destructively restore this dev
 # What `start` writes on stdout is one `cd` line, so the line is run rather than read.
 eval "$(amenbo worktree start 123)"         # ...or `iex (amenbo worktree start 123)` in PowerShell
 amenbo worktree finish 123                  # take it and its branch away — refused while there is work nobody committed, or commits main does not have
-amenbo worktree finish 123 --force          # ...or discard both on purpose, which is the only way to
+amenbo worktree finish 123 --force          # ...or discard both on purpose (the only way to); a branch left with no worktree is deleted too
 
 # Notifications: where this device can send, and what each project reports through it. A
 # connection is written once under a name, and a project selects from that shelf — so a

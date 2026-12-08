@@ -1470,7 +1470,7 @@ export const ptBR: Translation = {
     "auto.bi.foldWorktree.halt2": "A tarefa não tem pasta de trabalho, e as pastas vinculadas a este projeto se espalham por dois ou mais repositórios, então não dá para decidir em qual repositório trabalhar",
     "auto.bi.foldWorktree.halt3": "Nenhuma das pastas vinculadas a este projeto está em um repositório git",
     "auto.bi.foldWorktree.halt4": "A pasta de trabalho da tarefa não está em um repositório git",
-    "auto.bi.foldWorktree.halt5": "Esta tarefa não tem worktree",
+    "auto.bi.foldWorktree.halt5": "Esta tarefa não tem worktree, e a configuração não diz para descartar",
     "auto.bi.foldWorktree.halt6": "O worktree tem mudanças que ninguém commitou, e a configuração não diz para descartá-las",
     "auto.bi.foldWorktree.halt7": "Esta máquina não tem git",
     "auto.bi.foldWorktree.halt8": "O git falhou (por exemplo, não foi possível fazer fetch do remoto)",

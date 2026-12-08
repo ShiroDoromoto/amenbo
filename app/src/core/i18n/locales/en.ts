@@ -1704,7 +1704,7 @@ const ui = {
   "auto.bi.foldWorktree.halt2": "The task has no folder, and this project's linked folders span two or more repositories, so which repository to work in cannot be decided",
   "auto.bi.foldWorktree.halt3": "None of this project's linked folders is in a git repository",
   "auto.bi.foldWorktree.halt4": "The task's folder is not in a git repository",
-  "auto.bi.foldWorktree.halt5": "This task has no worktree",
+  "auto.bi.foldWorktree.halt5": "This task has no worktree, and the setting does not say to discard",
   "auto.bi.foldWorktree.halt6": "The worktree has uncommitted changes, and the setting does not say to discard them",
   "auto.bi.foldWorktree.halt7": "This machine has no git",
   "auto.bi.foldWorktree.halt8": "git failed (for example, the remote could not be fetched)",

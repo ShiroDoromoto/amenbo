@@ -76,7 +76,7 @@ use crate::dto::{
     AutomationRunHistoryDto, AutomationRunIncidentDto, AutomationRunPassDto, AutomationRunStartedDto,
     AutomationRunTaskDto,
     AutomationSavedDto, AutomationStepDto, AutomationStepFileDto, AutomationStepMcpDto,
-    AutomationTriggerConditionDto, AutomationTriggerInputDto,
+    AutomationTriggerConditionDto, AutomationTriggerDto, AutomationTriggerInputDto,
     AutomationTriggerTriedDto,
     AutomationStepOpenDto, AutomationStepRunDto, AutomationTestRunDto, AutomationTestStepDto,
     AutomationWaitingTaskDto, AutomationWireDto, EveryAutomationActionCardDto, EveryAutomationCardDto,
@@ -4204,6 +4204,36 @@ pub fn automation_launch_stop(launch_id: i64) -> Result<WriteAck, CmdError> {
     crate::delivery::drive(&store);
     crate::automation_watch::wake();
     Ok(WriteAck::new(RUNS_AND_TASKS_MOVED))
+}
+
+/// **Stop a launch now, and switch off the triggers that lead to it**
+/// ([`amenbo_core::ops::automation_stop::stop_launch_and_its_triggers`], `AMB-D-1275`) — "Stop" on the
+/// question a launch's pane asks before it goes, with "Stop the triggers too" ticked. The launch stops
+/// as [`automation_launch_stop`] stops it, and in the same write its automation's enabled triggers are
+/// switched off, so the next one does not open a new launch and a new pane. The look the press wakes
+/// reads the triggers afresh. Acks [`RUNS_AND_TASKS_MOVED`] and the automations, which the triggers
+/// are a part of.
+#[tauri::command]
+pub fn automation_launch_stop_with_triggers(launch_id: i64) -> Result<WriteAck, CmdError> {
+    let mut store = crate::commands::open_store()?;
+    store.automation_launch_stop_with_triggers(launch_id)?;
+    crate::delivery::drive(&store);
+    crate::automation_watch::wake();
+    Ok(WriteAck::new(RUNS_TASKS_AND_TRIGGERS_MOVED))
+}
+
+/// What stopping a launch with its triggers leaves stale: [`RUNS_AND_TASKS_MOVED`], and the
+/// automation whose triggers were switched off.
+const RUNS_TASKS_AND_TRIGGERS_MOVED: &[&str] = &["automationRuns", "tasks", "automations"];
+
+/// **The enabled triggers that lead to a launch** — those of the launch's automation
+/// ([`amenbo_core::ops::automation_run::launch_triggers`]). What "Stop the triggers too (n)" counts on
+/// the question a launch's pane asks before it goes, and what
+/// [`automation_launch_stop_with_triggers`] switches off.
+#[tauri::command]
+pub fn automation_launch_triggers(launch_id: i64) -> Result<Vec<AutomationTriggerDto>, CmdError> {
+    let store = open_store_read()?;
+    Ok(store.automation_launch_triggers(launch_id)?.into_iter().map(AutomationTriggerDto::from).collect())
 }
 
 /// **Change how many are in one role for this launch alone**

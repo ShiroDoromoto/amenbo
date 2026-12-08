@@ -52,6 +52,7 @@ import type {
   AutomationRunHistoryDto,
   AutomationRunStartedDto,
   AutomationTestRunDto,
+  AutomationTriggerDto,
   AutomationTriggerInputDto,
   AutomationTriggerTriedDto,
   EveryAutomationActionCardDto,
@@ -1786,6 +1787,27 @@ export async function resumeLaunch(launch: number): Promise<void> {
 export async function stopLaunch(launch: number): Promise<void> {
   if (!inTauri()) return;
   return invokeAck("automation_launch_stop", { launchId: launch });
+}
+
+/**
+ * **Stop a launch now, and switch off the triggers that lead to it** (`AMB-D-1275`) — {@link stopLaunch},
+ * with its automation's enabled triggers switched off in the same write
+ * (`amenbo_core::ops::automation_stop::stop_launch_and_its_triggers`). Without it the next trigger opens
+ * a new launch, and a new pane, after the one just taken away.
+ */
+export async function stopLaunchAndTriggers(launch: number): Promise<void> {
+  if (!inTauri()) return;
+  return invokeAck("automation_launch_stop_with_triggers", { launchId: launch });
+}
+
+/**
+ * **The enabled triggers that lead to a launch** — its automation's
+ * (`amenbo_core::ops::automation_run::launch_triggers`): what {@link stopLaunchAndTriggers} switches
+ * off, and what the question before a launch's pane goes counts. Empty outside Tauri.
+ */
+export async function fetchLaunchTriggers(launch: number): Promise<AutomationTriggerDto[]> {
+  if (!inTauri()) return [];
+  return invoke<AutomationTriggerDto[]>("automation_launch_triggers", { launchId: launch });
 }
 
 /**

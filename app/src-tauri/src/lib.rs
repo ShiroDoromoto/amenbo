@@ -593,6 +593,8 @@ pub fn run() {
       automation::automation_launch_resume,
       automation::automation_launch_cancel,
       automation::automation_launch_stop,
+      automation::automation_launch_stop_with_triggers,
+      automation::automation_launch_triggers,
       automation::automation_launch_headcount_set,
       automation::automation_launch_headcount_reset,
       automation::automation_launch_limit_set,

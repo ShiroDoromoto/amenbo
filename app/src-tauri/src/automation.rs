@@ -339,6 +339,7 @@ fn trigger_list_dto(
             project_name: row.project_name,
             automation_id: row.automation_id,
             automation_name: row.automation_name,
+            role_id: row.role_id,
             role_name: row.role_name,
             condition_role_name,
             trigger: row.trigger.into(),

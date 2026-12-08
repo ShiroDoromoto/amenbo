@@ -294,6 +294,15 @@ export function nextTriggerTurn(list: AutomationTriggerListDto, now: number): nu
  */
 export function useNextTriggerStart(): string | null {
   const list = useTriggerList(null);
+  useTriggerTurn(list);
+  return list?.tally.nextStartAt ?? null;
+}
+
+/**
+ * **Reads the triggers listed again at {@link nextTriggerTurn}** — when what they say goes stale with
+ * nothing written. Each reader of a list that draws a time from it sets it beside the read.
+ */
+export function useTriggerTurn(list: AutomationTriggerListDto | null): void {
   useEffect(() => {
     if (!list) return;
     const now = Date.now();
@@ -304,7 +313,26 @@ export function useNextTriggerStart(): string | null {
     const timer = setTimeout(() => invalidateQueries((k) => k[0] === "automationTriggers"), wait);
     return () => clearTimeout(timer);
   }, [list]);
-  return list?.tally.nextStartAt ?? null;
+}
+
+/**
+ * **When a trigger aimed at each role of the automation `automationId` next starts on its own** — the
+ * soonest `nextAt` of its triggers that are switched on, start on time (`AMB-D-1276`) and are held back
+ * by nothing but their time, as core counts the next start. A role none of whose triggers will start so
+ * is left out: one started by a condition has no time to say.
+ */
+export function nextStartsByRole(list: AutomationTriggerListDto | null, automationId: number | null): Map<number, string> {
+  const starts = new Map<number, string>();
+  if (list === null || automationId === null) return starts;
+  for (const row of list.rows) {
+    if (row.automationId !== automationId || row.roleId === undefined) continue;
+    const free = row.held === undefined || row.held.kind === "not_yet";
+    if (!row.trigger.enabled || !row.startsOnTime || !free) continue;
+    const at = row.trigger.nextAt;
+    const before = starts.get(row.roleId);
+    if (before === undefined || Date.parse(at) < Date.parse(before)) starts.set(row.roleId, at);
+  }
+  return starts;
 }
 
 /**

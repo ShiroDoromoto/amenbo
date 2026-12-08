@@ -76,7 +76,8 @@
 // the head say how many there are. **The tasks waiting** for the role are counted under the seats, with
 // the first of them — the one the role takes next — by reference and title, and the rest as "and N more";
 // one passed on from another role says which. A role started by a trigger counts its pending starts
-// instead, the first by the trigger that wrote it and the title it hands on. **The
+// instead, the first by the trigger that wrote it and the title it hands on — where a seat of it is at
+// work; one with nothing else on it is on the bar (below). **The
 // tasks stopped** until the task their round's failure was filed as closes are counted under those, each
 // by reference and title, and the desk's border is in the stop colour.
 //
@@ -88,8 +89,14 @@
 // store changes, not on each look for a task.
 //
 // **A role with no task is on the bar under the desks**, one line each, wrapping: its icon, its name, its
-// headcount and, where there are any, its tasks waiting for a person. The bar is in the room the desks
-// scroll in, so however many it holds, it never takes the desks' height.
+// headcount and, where there are any, its tasks waiting for a person. A role whose only work is pending
+// starts its triggers wrote is on the bar too — unless it is stopped once its task is done, which keeps
+// the desk its menu is on — with how many after its headcount — "Pending starts 1" —
+// and a role a trigger starts on time says when it next does — "Trigger next 13:32", the day in place
+// of the time where it is not today, both in full on hover (`AMB-D-1275`). Only a trigger switched on
+// and held back by nothing but its time says so (`AMB-D-1276`); the list of the triggers is read again
+// when that time goes by (`../core/automations`). The bar is in the room the desks scroll in, so
+// however many it holds, it never takes the desks' height.
 //
 // **A seat is pressed to turn this same pane to its terminal.** The terminal has a bar over it: the way
 // back to the roles, and whose round it is — the role, the seat, the task, the step and how long it has
@@ -129,18 +136,21 @@
 // The role's name and icon are the definition's as it is now (`AMB-D-1015`) — the launch's, read with
 // it, or the project's roles (`../core/projectRoles`) for a run kept from before launches. The icon is
 // drawn from its seed (`AMB-D-686`).
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { useProjectRoles } from "../core/projectRoles";
 import {
   holdLaunchRole,
+  nextStartsByRole,
   releaseLaunchRole,
   resetLaunchHeadcount,
   setLaunchHeadcount,
   useLaunchState,
+  useTriggerList,
+  useTriggerTurn,
 } from "../core/automations";
 import { errText, t, tf } from "../core/i18n";
 import { pushNotice } from "../core/notice";
-import { formatNumber } from "../core/i18n/format";
+import { formatNumber, nextAtLabel, nextAtShort } from "../core/i18n/format";
 import { switchesTo } from "../core/runVersion";
 import { Icon } from "../components/Icon";
 import { Menu, MenuItem } from "../components/Menu";
@@ -270,6 +280,8 @@ export type IdleRole = {
   /** Its tasks waiting for a person's hand (`AMB-D-1144`); null where none is, and on a run kept from
    *  before launches, which reads none. */
   readonly awaits: AutomationAwaitsPersonDto | null;
+  /** How many pending starts its triggers wrote wait to be taken (`AMB-D-1259`) — 0 where none does. */
+  readonly pending: number;
 };
 
 /** How the run in a seat stands: off its row, and off the pane's own run where it is that one — null
@@ -291,7 +303,8 @@ function seatSince(seat: AutomationRunCardDto): number | null {
  * **The desks of the launch `launch` and the roles on the bar**, each in the order the roles are
  * defined in, with `front` the pane's own run — null where the launch has no seat in front yet, waiting
  * for a task to take. A role is a desk where a run is in one of its seats, a task is waiting for it, or a
- * task of it is stopped (`AutomationLaunchStateDto.attention`).
+ * task of it is stopped (`AutomationLaunchStateDto.attention`). One whose only work is pending starts
+ * waiting is on the bar, counting them, unless it is stopped once its task is done.
  */
 export function desksOf(launch: AutomationLaunchStateDto, front: Say | null): { desks: Desk[]; idle: IdleRole[] } {
   const names = new Map(launch.roles.map((role) => [role.role, role.name]));
@@ -304,8 +317,10 @@ export function desksOf(launch: AutomationLaunchStateDto, front: Say | null): { 
       one.kind === "stopped" && one.role === role.role && one.taskRef !== undefined
         ? [{ ref: one.taskRef, title: one.title ?? "" }]
         : []);
-    if (role.runs.length === 0 && role.waiting === 0 && stopped.length === 0) {
-      idle.push({ role: role.role, name: role.name, icon: role.icon ?? null, headcount: role.headcount, awaits });
+    // A role stopped once its task is done stays a desk: its menu is where it is let go again.
+    const startsAlone = !role.held && role.firstWaiting.length > 0 && role.firstWaiting.every((work) => work.pendingStart !== undefined);
+    if (role.runs.length === 0 && stopped.length === 0 && (role.waiting === 0 || startsAlone)) {
+      idle.push({ role: role.role, name: role.name, icon: role.icon ?? null, headcount: role.headcount, awaits, pending: role.waiting });
       continue;
     }
     desks.push({
@@ -384,7 +399,7 @@ export function runDesks(run: Say, roles: readonly TaskRoleDto[]): { desks: Desk
     role, order, name, icon, headcount: 1, held: false, heldAlone: false, seats: [seat], waiting: 0, first: [], stopped: [], awaits: null,
     atLimit: null, control: null,
   });
-  const idleOf = (role: TaskRoleDto): IdleRole => ({ role: role.id, name: role.name, icon: role.icon, headcount: null, awaits: null });
+  const idleOf = (role: TaskRoleDto): IdleRole => ({ role: role.id, name: role.name, icon: role.icon, headcount: null, awaits: null, pending: 0 });
   if (at === null) {
     // A pane no step has arrived in, on a run that has not read back yet, has no round to draw.
     const drawn = going && (run.round !== undefined || run.step !== "");
@@ -1093,6 +1108,34 @@ function DeskView({ desk, front, now, silenceAt, onOpen, menuAt, onMenu }: {
 }
 
 /**
+ * **What a role on the bar says after its name**: its headcount, then — each after a "・" — how many
+ * pending starts wait for it, and when a trigger next starts it, the nearer hand first.
+ */
+function IdleWords({ headcount, pending, next }: { headcount: number | null; pending: number; next: string | null }) {
+  const words: { key: string; text: string; title?: string }[] = [];
+  if (pending > 0) words.push({ key: "pending", text: tf("auto.run.roles.idlePending", { n: pending }) });
+  if (next !== null) {
+    words.push({
+      key: "next",
+      text: tf("auto.run.roles.idleNext", { at: nextAtShort(next) }),
+      title: tf("auto.run.roles.idleNext", { at: nextAtLabel(next) }),
+    });
+  }
+  if (headcount === null && words.length === 0) return null;
+  return (
+    <span className="runroles__idlecountone">
+      {headcount !== null && tf("auto.run.roles.headcount", { n: headcount })}
+      {words.map((word) => (
+        <Fragment key={word.key}>
+          {t("auto.run.roles.idleSep")}
+          <span className={`runroles__idle${word.key}`} title={word.title}>{word.text}</span>
+        </Fragment>
+      ))}
+    </span>
+  );
+}
+
+/**
  * **A role's tasks waiting for a person's hand** (`AMB-D-1144`, `AMB-D-1155`): how many, and nothing to
  * press — a person looks for them in the list of tasks.
  */
@@ -1129,6 +1172,10 @@ export const RunRoles = memo(
     const launchState = useLaunchState(launch);
     // A launch not read back yet draws nothing rather than the run alone, which it would then take back.
     const reading = launch !== null && launchState === null;
+    // When each role's triggers next start it — read for a launch's roles alone.
+    const triggers = useTriggerList(project);
+    useTriggerTurn(triggers);
+    const nextStarts = useMemo(() => nextStartsByRole(triggers, launchState?.automation ?? null), [triggers, launchState?.automation]);
     const { desks, idle } = useMemo(
       () => (launchState !== null
         ? desksOf(launchState, run)
@@ -1196,9 +1243,7 @@ export const RunRoles = memo(
                     <span className="runroles__idlename">
                       <RoleIcon role={role} size={18} />
                       {role.name}
-                      {role.headcount !== null && (
-                        <span className="runroles__idlecountone">{tf("auto.run.roles.headcount", { n: role.headcount })}</span>
-                      )}
+                      <IdleWords headcount={role.headcount} pending={role.pending} next={nextStarts.get(role.role) ?? null} />
                     </span>
                     {role.awaits !== null && <AwaitsPerson awaits={role.awaits} />}
                   </div>

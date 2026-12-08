@@ -4544,6 +4544,11 @@ pub struct AutomationTriggerRowDto {
     #[ts(type = "number")]
     pub(crate) automation_id: i64,
     pub(crate) automation_name: String,
+    /// The role it is aimed at — its own, or the automation's first where it names none. Absent where
+    /// the automation has no role.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub(crate) role_id: Option<i64>,
     /// The name of the role it is aimed at — its own, or the automation's first where it names none.
     /// Absent where the automation has no role.
     #[serde(skip_serializing_if = "Option::is_none")]

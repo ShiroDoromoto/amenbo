@@ -956,6 +956,51 @@ fn one_trigger_is_rewritten_switched_and_taken_away_by_its_id() {
     assert_ne!(code, 0, "a trigger taken away is not found");
 }
 
+/// **`--skip-next` skips the next time of a trigger that starts on time**: on an `every` trigger with no
+/// `--if-script` it moves `next_at` on by one `--every` and leaves the trigger on. A trigger that fires
+/// on a condition (`--when-idle`, `--every` with `--if-script`), one switched off and an id no trigger
+/// has are refused, as is `--skip-next` with no `--trigger`, beside the automation, or beside a part of a
+/// trigger or another of `--on`, `--off` and `--rm`.
+#[test]
+fn skip_next_moves_the_next_time_of_a_trigger_on_time_on_by_one_every() {
+    let cli = Cli::new();
+    let (_, a, _, _) = an_automation(&cli);
+    let at = |v: &serde_json::Value| chrono::DateTime::parse_from_rfc3339(v["automation_trigger"]["next_at"].as_str().unwrap()).unwrap();
+
+    let every = cli.json(&["automation", "trigger", &a, "--every", "60", "--title", "Look over the inbox", "--json"]);
+    let one = id_of(&every, "automation_trigger");
+    let skipped = cli.json(&["automation", "trigger", "--trigger", &one, "--skip-next", "--json"]);
+    assert_eq!(id_str(&skipped["automation_trigger"]["id"]), one, "{skipped}");
+    assert_eq!(skipped["automation_trigger"]["enabled"], serde_json::json!(true), "it stays on: {skipped}");
+    assert_eq!(at(&skipped) - at(&every), chrono::Duration::minutes(60), "moved on by one --every: {skipped}");
+    let (text, _) = cli.run(&["automation", "trigger", "--trigger", &one, "--skip-next"]);
+    assert!(text.contains(&format!("✓ Skipped the next time of a trigger of automation {a} — trigger {one} on:")), "{text}");
+
+    let idle = id_of(&cli.json(&["automation", "trigger", &a, "--when-idle", "--title", "x", "--json"]), "automation_trigger");
+    // A program is registered by its full path, and Windows only counts a path with its drive as one.
+    let program = if cfg!(windows) { r"C:\Windows\System32\cmd.exe" } else { "/bin/echo" };
+    let scripted = id_of(&cli.json(&["automation", "trigger", &a, "--every", "60", "--if-script", program, "--title", "x", "--json"]), "automation_trigger");
+    let off = id_of(&cli.json(&["automation", "trigger", &a, "--every", "60", "--title", "x", "--json"]), "automation_trigger");
+    cli.json(&["automation", "trigger", "--trigger", &off, "--off", "--json"]);
+
+    for wrong in [
+        vec!["automation", "trigger", "--trigger", idle.as_str(), "--skip-next"],
+        vec!["automation", "trigger", "--trigger", scripted.as_str(), "--skip-next"],
+        vec!["automation", "trigger", "--trigger", off.as_str(), "--skip-next"],
+        vec!["automation", "trigger", "--trigger", "999999", "--skip-next"],
+        vec!["automation", "trigger", "--skip-next"],
+        vec!["automation", "trigger", a.as_str(), "--skip-next"],
+        vec!["automation", "trigger", "--trigger", one.as_str(), "--skip-next", "--off"],
+        vec!["automation", "trigger", "--trigger", one.as_str(), "--skip-next", "--on"],
+        vec!["automation", "trigger", "--trigger", one.as_str(), "--skip-next", "--rm"],
+        vec!["automation", "trigger", "--trigger", one.as_str(), "--skip-next", "--every", "5"],
+        vec!["automation", "trigger", "--trigger", one.as_str(), "--skip-next", "--title", "x"],
+    ] {
+        let (_, code) = cli.run_err(&wrong);
+        assert_ne!(code, 0, "{wrong:?} is refused");
+    }
+}
+
 /// **A trigger is named and files its task under one of its automation's roles**: `--name` and
 /// `--role` are read back by `show`, both left out leave it blank and with no role of its own (so
 /// it files under the automation's first role), another automation's role is refused, and neither

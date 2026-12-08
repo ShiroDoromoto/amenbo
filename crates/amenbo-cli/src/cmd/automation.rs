@@ -650,11 +650,12 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
                 rm,
                 on,
                 off,
+                skip_next,
             } = *args;
             use amenbo_core::model::{TriggerCondition, TriggerWhen};
             use amenbo_core::ops::automation::{NewTrigger, NewTriggerTask};
-            // clap takes the automation or --trigger, never both, and --rm, --on and --off only with
-            // --trigger.
+            // clap takes the automation or --trigger, never both, and --rm, --on, --off and --skip-next
+            // only with --trigger.
             let target = match (id, trigger_id) {
                 (_, Some(trigger_id)) => trigger_id,
                 (Some(automation_id), None) => automation_id,
@@ -674,6 +675,12 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
                 write_envelope(flags, "automation.trigger", "automation_trigger", serde_json::to_value(&t).unwrap(), None, false, line);
                 return Ok(0);
             }
+            if skip_next {
+                let t = store.automation_trigger_skip_next(target).map_err(CliError::from)?;
+                let line = format!("✓ Skipped the next time of a trigger of automation {} — {}", t.automation_id, trigger_line(store, &t)?);
+                write_envelope(flags, "automation.trigger", "automation_trigger", serde_json::to_value(&t).unwrap(), None, false, line);
+                return Ok(0);
+            }
             let condition = match (if_tasks, fewer_than) {
                 (Some(filter), Some(below)) => Some(TriggerCondition { filter, role_id: if_tasks_role, below }),
                 // clap asks for both or neither.
@@ -689,7 +696,7 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
                 (None, true, _, _) => TriggerWhen::Idle,
                 (None, false, Some(_), _) => TriggerWhen::Tasks,
                 (None, false, None, Some(_)) => TriggerWhen::Script,
-                (None, false, None, None) => unreachable!("clap asks for a when unless --rm, --on or --off"),
+                (None, false, None, None) => unreachable!("clap asks for a when unless --rm, --on, --off or --skip-next"),
             };
             let task = match (task_from_file, task_from_script, task_from_if_script) {
                 (Some(path), _, _) => NewTriggerTask::File { path },

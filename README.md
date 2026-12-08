@@ -477,6 +477,7 @@ amenbo automation trigger 4 --every 60 --task-from-file /opt/notes/inbox-task.md
 amenbo automation trigger 4 --when-idle --task-from-script /usr/local/bin/next-mail  # ...or written each time by that program, as {"version":1,"title":"…","notes":"…"} in $AMENBO_OUTPUT (or version 2 with data, a key and files in out/); --task-script-arg and --task-script-timeout-minutes go with it
 amenbo automation trigger --trigger 12 --every 30 --title "Look over the inbox"  # ...write trigger 12 afresh, keeping its id, whether it is on, when it last filed a task and when it last could not start one
 amenbo automation trigger --trigger 12 --off                                  # ...have it asked no more, kept as it is; --on has it asked again
+amenbo automation trigger --trigger 12 --skip-next                            # ...skip its next time, moved on by one --every while it stays on (only an --every trigger with no --if-script)
 amenbo automation trigger --trigger 12 --rm -y                                # ...take it away, the automation's other triggers left as they are
 # A round started by a trigger that stops where no way out of its step answers is filed to --failures-to like any
 # failed round; its pending start goes back to waiting, and is taken again once the task filed for it is closed

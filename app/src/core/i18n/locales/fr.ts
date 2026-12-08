@@ -662,6 +662,7 @@ export const fr: Translation = {
     "pane.size.whole": "1/1", "pane.size.half": "1/2 haute", "pane.size.halfDown": "1/2 large",
     "pane.size.quarter": "1/4", "pane.size.sixth": "1/6", "pane.size.eighth": "1/8",
     "face.panes.one": "{n} volet", "face.panes.many": "{n} volets", "face.panes.other": "{n} volets",
+    "face.triggersOn.one": "{n} démarre seul", "face.triggersOn.many": "{n} démarrent seuls", "face.triggersOn.other": "{n} démarrent seuls",
     "face.pages": "Pages",
     "face.page": "Page {n}",
     "face.order": "Déplacer un volet vers une autre page",

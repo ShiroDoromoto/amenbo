@@ -54,6 +54,7 @@ import type {
   AutomationTestRunDto,
   AutomationTriggerDto,
   AutomationTriggerInputDto,
+  AutomationTriggerListDto,
   AutomationTriggerTriedDto,
   EveryAutomationActionCardDto,
   EveryAutomationCardDto,
@@ -234,6 +235,29 @@ export async function removeAutomationTrigger(triggerId: number): Promise<void> 
 export async function setAutomationTriggerEnabled(triggerId: number, enabled: boolean): Promise<void> {
   if (!inTauri()) return;
   return ack("automation_trigger_set_enabled", { triggerId, enabled });
+}
+
+/**
+ * **Every trigger, listed** — every project's where `projectId` is `null`, that project's otherwise —
+ * with what holds each back and the count of them, project by project (`AMB-D-1275`). It is core's own
+ * list, the one the CLI reads, so the app and the terminal say the same.
+ */
+export async function fetchTriggerList(projectId: number | null): Promise<AutomationTriggerListDto | null> {
+  if (!inTauri()) return null;
+  return invoke<AutomationTriggerListDto>("automation_trigger_list", { projectId });
+}
+
+/**
+ * Subscribing read of the triggers listed. Null until the first answer lands. A trigger written or
+ * switched, a launch paused and a start waiting each move it, and so does a task, which a condition
+ * counts (`./query`).
+ */
+export function useTriggerList(projectId: number | null): AutomationTriggerListDto | null {
+  const { data } = useQuery<AutomationTriggerListDto | null>(
+    ["automationTriggers", projectId ?? "every"],
+    () => fetchTriggerList(projectId),
+  );
+  return data ?? null;
 }
 
 /**

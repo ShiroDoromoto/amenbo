@@ -657,6 +657,7 @@ export const ja: Translation = {
     "pane.size.whole": "1/1", "pane.size.half": "1/2 縦", "pane.size.halfDown": "1/2 横",
     "pane.size.quarter": "1/4", "pane.size.sixth": "1/6", "pane.size.eighth": "1/8",
     "face.panes.other": "{n}枚",
+    "face.triggersOn.other": "自動で起動 {n}件",
     "face.pages": "ページ",
     "face.page": "{n} ページ目",
     "face.order": "ペインを別のページへ移す",

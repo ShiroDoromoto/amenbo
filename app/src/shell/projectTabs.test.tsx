@@ -37,11 +37,16 @@ function twoProjects(): Layout {
   return goProject(layout, 1);
 }
 
-async function draw(compact = false, projects: Project[] = PROJECTS) {
+async function draw(
+  compact = false,
+  projects: Project[] = PROJECTS,
+  triggers: ReadonlyMap<number, number> = new Map(),
+) {
   await act(async () => {
     root.render(createElement(ProjectTabs, {
       layout: twoProjects(),
       projects,
+      triggers,
       compact,
       onCompact: folded,
       onProject: project,
@@ -53,6 +58,7 @@ const tabs = () => [...container.querySelectorAll<HTMLElement>(".ptabs__tab")];
 const marks = () => tabs().map((one) => one.querySelector(".ptabs__mark")!.textContent);
 const names = () => tabs().map((one) => one.querySelector(".ptabs__name")?.textContent ?? null);
 const counts = () => tabs().map((one) => one.querySelector(".ptabs__count")?.textContent ?? null);
+const triggerCounts = () => tabs().map((one) => one.querySelector(".ptabs__triggers")?.textContent ?? null);
 /** What a tab with panes open is read out as, written from the dictionary rather than in English. */
 const spoken = (name: string, panes: number) =>
   tf("face.tabPanes", { name, panes: tn("face.panes", panes) });
@@ -157,6 +163,38 @@ describe("the project tabs", () => {
   // Folding takes the names, not the count: the number is why a folded column can still be read.
   it("keeps the count once the names are folded away", async () => {
     await draw(true);
+    expect(counts()).toEqual(["1", "1"]);
+  });
+
+  // What may open a pane next, with nobody pressing anything (`AMB-D-1275`): the triggers each project
+  // has switched on. It is its own badge, apart from the pane count, and it is drawn on a project that
+  // is not the one on the screen as much as on the one that is.
+  it("says how many triggers each project has switched on, apart from the pane count", async () => {
+    await draw(false, PROJECTS, new Map([[1, 2], [2, 1]]));
+    expect(triggerCounts()).toEqual(["2", "1"]);
+    expect(counts()).toEqual(["1", "1"]);
+    const startsOnItsOwn = tn("face.triggersOn", 2);
+    expect(tabs()[0].querySelector(".ptabs__triggers")!.getAttribute("title")).toBe(startsOnItsOwn);
+    expect(tabs()[0].getAttribute("aria-label"))
+      .toBe(tf("face.tabPanes", { name: spoken("amenbo", 1), panes: startsOnItsOwn }));
+  });
+
+  // A project with no trigger switched on, or none at all, carries no badge and says nothing of it.
+  it("leaves the trigger count off a project with none switched on", async () => {
+    const archive = { id: 3, name: "the archive", color: "#888888", icon: null };
+    const withEmpty = [...PROJECTS, archive] as unknown as Project[];
+    await draw(false, withEmpty, new Map([[1, 0], [3, 4]]));
+    expect(triggerCounts()).toEqual([null, null, "4"]);
+    expect(tabs()[0].getAttribute("aria-label")).toBe(spoken("amenbo", 1));
+    // No pane open and a trigger on: the name, then what starts on its own.
+    expect(tabs()[2].getAttribute("aria-label"))
+      .toBe(tf("face.tabPanes", { name: "the archive", panes: tn("face.triggersOn", 4) }));
+  });
+
+  // Folding takes the names, and the trigger count stays with the pane count.
+  it("keeps the trigger count once the names are folded away", async () => {
+    await draw(true, PROJECTS, new Map([[2, 3]]));
+    expect(triggerCounts()).toEqual([null, "3"]);
     expect(counts()).toEqual(["1", "1"]);
   });
 });

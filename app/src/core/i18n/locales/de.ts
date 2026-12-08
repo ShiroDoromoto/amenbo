@@ -655,6 +655,7 @@ export const de: Translation = {
     "pane.size.whole": "1/1", "pane.size.half": "1/2 hoch", "pane.size.halfDown": "1/2 breit",
     "pane.size.quarter": "1/4", "pane.size.sixth": "1/6", "pane.size.eighth": "1/8",
     "face.panes.one": "{n} Bereich", "face.panes.other": "{n} Bereiche",
+    "face.triggersOn.one": "{n} startet automatisch", "face.triggersOn.other": "{n} starten automatisch",
     "face.pages": "Seiten",
     "face.page": "Seite {n}",
     "face.order": "Einen Bereich auf eine andere Seite verschieben",

@@ -1265,6 +1265,26 @@ body.dragging-row .slot__bar--grab { cursor: grabbing; }
   font-size: var(--fs-xs); line-height: 16px; border-radius: 8px;
   box-shadow: 0 0 0 2px var(--c-surface);
 }
+/* How many triggers the project has switched on (`AMB-D-1275`): what may open a pane in it next, with
+   nobody pressing anything. It is a mark apart from the pane count, so a reader cannot take one number
+   for the other: a round badge in the accent, where the pane count is a neutral pill. The accent is
+   right for it where it was wrong for the panes — a run starting in a project a reader is not in is
+   the thing they are asked to notice. Named, it sits after the pane count; it is the one that pushes
+   to the end of the row when there is no pane count before it. */
+.ptabs__triggers {
+  flex: 0 0 auto; margin-left: auto;
+  min-width: 16px; height: 16px; padding: 0 3px; border-radius: 8px;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--c-accent); color: var(--c-on-accent);
+  font-size: var(--fs-xs); font-weight: 700; line-height: 16px;
+}
+.ptabs__count + .ptabs__triggers { margin-left: 0; }
+/* Compact: the other corner from the pane count — the bottom right, over the mark — ringed in the
+   column's ground the way the pane count is, so the two read as two badges and not one smudge. */
+.ptabs--compact .ptabs__triggers {
+  position: absolute; right: 0; bottom: 0; margin-left: 0;
+  box-shadow: 0 0 0 2px var(--c-surface);
+}
 /* Compact: the mark, centred, with the count off the row and onto the corner over it. There is no
    beside left to put anything in, and the tab keeps the width it had, so folding the names away
    moves no edge. The mark takes the width the column has (`AMB-D-942`, `../shell/projectMark`), and

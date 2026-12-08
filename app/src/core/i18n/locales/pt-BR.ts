@@ -663,6 +663,7 @@ export const ptBR: Translation = {
     "pane.size.whole": "1/1", "pane.size.half": "1/2 vertical", "pane.size.halfDown": "1/2 horizontal",
     "pane.size.quarter": "1/4", "pane.size.sixth": "1/6", "pane.size.eighth": "1/8",
     "face.panes.one": "{n} painel", "face.panes.many": "{n} painéis", "face.panes.other": "{n} painéis",
+    "face.triggersOn.one": "{n} inicia sozinho", "face.triggersOn.many": "{n} iniciam sozinhos", "face.triggersOn.other": "{n} iniciam sozinhos",
     "face.pages": "Páginas",
     "face.page": "Página {n}",
     "face.order": "Mover um painel para outra página",

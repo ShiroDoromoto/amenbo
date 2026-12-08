@@ -72,7 +72,7 @@ use rusqlite::Connection;
 use crate::model::{
     ActorKind, AutomationLaunch, AutomationLaunchStatus, AutomationPauseKind, AutomationRun, AutomationRunDef,
     AutomationRunStatus, AutomationRunStepStatus,
-    AutomationRunTask, AutomationStoppedReason, FailuresTo, TaskStatus,
+    AutomationRunTask, AutomationStoppedReason, AutomationTrigger, FailuresTo, TaskStatus,
 };
 use crate::run_wording::{FailedTask, Failure, Reached};
 use crate::store_engine::{read, record, WriteTx};
@@ -868,12 +868,14 @@ pub fn stop(tx: &WriteTx<'_>, run_id: i64, ending: Ending) -> Result<Ended> {
 
 // ───────────────────────────── a launch, taken as one ─────────────────────────────
 
-/// **What acting on a launch did** — the launch as it stands now, and each run of it that was acted on,
-/// as that run stands now.
+/// **What acting on a launch did** — the launch as it stands now, each run of it that was acted on,
+/// as that run stands now, and each trigger switched off with it ([`stop_launch_and_its_triggers`]),
+/// as that trigger stands now.
 #[derive(Clone, Debug)]
 pub struct LaunchActed {
     pub launch: AutomationLaunch,
     pub runs: Vec<AutomationRun>,
+    pub triggers_off: Vec<AutomationTrigger>,
 }
 
 fn live_launch(tx: &WriteTx<'_>, launch_id: i64) -> Result<AutomationLaunch> {
@@ -925,7 +927,7 @@ pub fn pause_launch(tx: &WriteTx<'_>, launch_id: i64) -> Result<LaunchActed> {
         });
     }
     let launch = set_launch_status(tx, before, AutomationLaunchStatus::Paused)?;
-    Ok(LaunchActed { launch, runs })
+    Ok(LaunchActed { launch, runs, triggers_off: Vec::new() })
 }
 
 /// **Pause a launch before each of its runs takes its next task** (`AMB-D-1019`) — ask each run still
@@ -942,7 +944,7 @@ pub fn pause_launch_before_next_task(tx: &WriteTx<'_>, launch_id: i64) -> Result
         });
     }
     let launch = set_launch_status(tx, before, AutomationLaunchStatus::Paused)?;
-    Ok(LaunchActed { launch, runs })
+    Ok(LaunchActed { launch, runs, triggers_off: Vec::new() })
 }
 
 /// **Pick a launch up again** — each of its paused runs is picked up as one alone is ([`resume`]), by
@@ -979,7 +981,7 @@ pub fn resume_launch(
         }
     }
     let launch = set_launch_status(tx, before, AutomationLaunchStatus::Running)?;
-    Ok(LaunchActed { launch, runs })
+    Ok(LaunchActed { launch, runs, triggers_off: Vec::new() })
 }
 
 /// **What stopping one role of a launch did** — the role's row for the launch as it stands now, and each
@@ -1081,11 +1083,12 @@ pub fn cancel_launch(tx: &WriteTx<'_>, launch_id: i64) -> Result<LaunchActed> {
         runs.push(cancel(tx, run_id)?.run);
     }
     let launch = close_launch(tx, launch_id)?;
-    Ok(LaunchActed { launch, runs })
+    Ok(LaunchActed { launch, runs, triggers_off: Vec::new() })
 }
 
 /// **Stop a launch now** — the force-cancel (`AMB-D-1002`): each run still going ends where it stands
-/// ([`stop`], [`Ending::Canceled`]), and the launch ends.
+/// ([`stop`], [`Ending::Canceled`]), and the launch ends. The triggers that lead to it are left as
+/// they are, so the next one to fire opens a fresh launch.
 pub fn stop_launch(tx: &WriteTx<'_>, launch_id: i64) -> Result<LaunchActed> {
     let before = live_launch(tx, launch_id)?;
     going(&before, "stopped")?;
@@ -1094,7 +1097,22 @@ pub fn stop_launch(tx: &WriteTx<'_>, launch_id: i64) -> Result<LaunchActed> {
         runs.push(stop(tx, run_id, Ending::Canceled)?.run);
     }
     let launch = close_launch(tx, launch_id)?;
-    Ok(LaunchActed { launch, runs })
+    Ok(LaunchActed { launch, runs, triggers_off: Vec::new() })
+}
+
+/// **Stop a launch now, and switch off the triggers that lead to it** (`AMB-D-1275`) — [`stop_launch`],
+/// and in the same write each trigger [`crate::ops::automation_run::launch_triggers`] reads is switched
+/// off ([`crate::ops::automation::trigger_set_enabled`]), so none opens a fresh launch. A launch that
+/// cannot be stopped switches nothing off.
+///
+/// Only a person stopping the launch switches them off: a run that fails leaves its triggers on
+/// (`AMB-D-1263`).
+pub fn stop_launch_and_its_triggers(tx: &WriteTx<'_>, launch_id: i64) -> Result<LaunchActed> {
+    let mut acted = stop_launch(tx, launch_id)?;
+    for trigger in crate::ops::automation_run::launch_triggers(tx.conn(), launch_id)? {
+        acted.triggers_off.push(crate::ops::automation::trigger_set_enabled(tx, trigger.id, false)?);
+    }
+    Ok(acted)
 }
 
 /// End a launch a person canceled or stopped, its runs ended already: nothing starts a run in the
@@ -1670,6 +1688,89 @@ mod tests {
             assert!(gone(tx, runs[1].id));
             assert!(launch_gone(tx, ended_one), "its last run went, and it with it");
             assert!(!launch_gone(tx, going.launch_id.expect("launched")), "the launch still going stays");
+        });
+    }
+
+    fn hourly(title: &str) -> automation::NewTrigger {
+        automation::NewTrigger {
+            name: String::new(),
+            role_id: None,
+            when: crate::model::TriggerWhen::Every { minutes: 60 },
+            condition: None,
+            script: None,
+            task: automation::NewTriggerTask::Fixed {
+                title: title.into(),
+                notes: String::new(),
+                data: String::new(),
+                files: Vec::new(),
+                key: String::new(),
+            },
+            values: Vec::new(),
+            priority: None,
+        }
+    }
+
+    /// **Stopping a launch with its triggers switches off those of its automation that are on**, in the
+    /// same write: one already off is left out, and those of another automation are left alone. Read
+    /// before the stop, they are what is counted.
+    #[test]
+    fn a_launch_stopped_with_its_triggers_switches_them_off() {
+        with_tx(|tx| {
+            let p = picture(tx, false);
+            let first = automation::trigger_add(tx, p.automation.id, hourly("受信箱を見る")).expect("the first");
+            let second = automation::trigger_add(tx, p.automation.id, hourly("点検する")).expect("the second");
+            let off = automation::trigger_add(tx, p.automation.id, hourly("止めてある")).expect("the third");
+            automation::trigger_set_enabled(tx, off.id, false).expect("switch it off");
+            let elsewhere = automation::add(tx, p.project, NewAutomation { name: "よそ".into(), ..Default::default() })
+                .expect("another automation");
+            let other = automation::trigger_add(tx, elsewhere.id, hourly("よそを見る")).expect("another's");
+            let run = a_run(tx, &p.automation);
+            let launch = run.launch_id.expect("launched");
+
+            let leading: Vec<i64> = crate::ops::automation_run::launch_triggers(tx.conn(), launch)
+                .expect("read")
+                .iter()
+                .map(|t| t.id)
+                .collect();
+            assert_eq!(leading, vec![first.id, second.id], "the two that are on");
+
+            let acted = stop_launch_and_its_triggers(tx, launch).expect("stop");
+            assert_eq!(acted.launch.status, AutomationLaunchStatus::Ended);
+            assert_eq!(status_of(tx, run.id), AutomationRunStatus::Canceled);
+            let switched: Vec<i64> = acted.triggers_off.iter().map(|t| t.id).collect();
+            assert_eq!(switched, vec![first.id, second.id]);
+            for id in [first.id, second.id, off.id] {
+                assert!(!read::automation_trigger(tx.conn(), id).expect("read").expect("it").enabled);
+            }
+            assert!(read::automation_trigger(tx.conn(), other.id).expect("read").expect("it").enabled, "left alone");
+            assert!(
+                crate::ops::automation_run::launch_triggers(tx.conn(), launch).expect("read").is_empty(),
+                "none is left to open a fresh launch",
+            );
+        });
+    }
+
+    /// **A launch stopped without its triggers leaves them on**, and one that cannot be stopped switches
+    /// none off.
+    #[test]
+    fn a_launch_stopped_alone_leaves_its_triggers_on() {
+        with_tx(|tx| {
+            let p = picture(tx, false);
+            let trigger = automation::trigger_add(tx, p.automation.id, hourly("受信箱を見る")).expect("a trigger");
+            let launch = a_run(tx, &p.automation).launch_id.expect("launched");
+
+            let acted = stop_launch(tx, launch).expect("stop");
+            assert!(acted.triggers_off.is_empty());
+            assert!(read::automation_trigger(tx.conn(), trigger.id).expect("read").expect("it").enabled);
+            assert_eq!(crate::ops::automation_run::launch_triggers(tx.conn(), launch).expect("read").len(), 1);
+
+            let refused = stop_launch_and_its_triggers(tx, launch);
+            assert!(matches!(refused, Err(Error::Invalid(_))), "it has ended already");
+            assert!(read::automation_trigger(tx.conn(), trigger.id).expect("read").expect("it").enabled);
+            assert!(matches!(
+                crate::ops::automation_run::launch_triggers(tx.conn(), launch + 1000),
+                Err(Error::NotFound(_)),
+            ));
         });
     }
 

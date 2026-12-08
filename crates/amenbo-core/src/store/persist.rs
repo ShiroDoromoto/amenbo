@@ -2261,6 +2261,25 @@ impl Store {
         })
     }
 
+    /// **Stop a launch now, and switch off the triggers that lead to it**
+    /// ([`crate::ops::automation_stop::stop_launch_and_its_triggers`]) — one write, so a launch that
+    /// cannot be stopped switches none off. The triggers are written on the launch's automation.
+    pub fn automation_launch_stop_with_triggers(
+        &mut self,
+        launch_id: i64,
+    ) -> Result<crate::ops::automation_stop::LaunchActed> {
+        let automation_id = crate::store_engine::read::automation_launch(self.engine.conn(), launch_id)?
+            .ok_or_else(|| crate::error::Error::not_found(format!("launch '{launch_id}' not found")))?
+            .automation_id;
+        self.write_one(
+            &[
+                WriteTarget::AutomationPart(AutomationPart::Launch, launch_id),
+                WriteTarget::AutomationPart(AutomationPart::Automation, automation_id),
+            ],
+            |tx| crate::ops::automation_stop::stop_launch_and_its_triggers(tx, launch_id),
+        )
+    }
+
     /// **Change how many are in one role for this launch alone**
     /// ([`crate::ops::automation_run::launch_headcount_set`]).
     pub fn automation_launch_headcount_set(

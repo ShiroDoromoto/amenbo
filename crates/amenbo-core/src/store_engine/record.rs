@@ -22,7 +22,7 @@ use rusqlite::types::Value;
 use crate::model::{
     ActorKind, Attachment, Automation, AutomationAction, AutomationActionVersion, AutomationCfg,
     AutomationEdge, AutomationExit, AutomationPlacement, AutomationPlacementStep, AutomationPort,
-    AutomationLaunch, AutomationLaunchRole, AutomationPendingStart, AutomationRole, AutomationRun,
+    AutomationLaunch, AutomationLaunchRole, AutomationPendingStart, AutomationRole, AutomationRun, AutomationTriggerHold,
     AutomationRunPass, AutomationRunStep, AutomationRunTask, AutomationRunValue,
     AutomationFailureValue, AutomationStep, AutomationStepFile, AutomationStepMcp, AutomationTrigger, AutomationTriggerValue, AutomationVersion,
     TriggerTask, TriggerWhen,
@@ -1003,6 +1003,23 @@ pub fn automation_pending_start(p: &AutomationPendingStart) -> Record {
             ],
             &p.created_at,
             &p.updated_at,
+        ),
+    )
+}
+
+pub fn automation_trigger_hold(h: &AutomationTriggerHold) -> Record {
+    Record::new(
+        "automation_trigger_hold",
+        h.id,
+        with_audit(
+            vec![
+                ("project_id", kv_opt(&h.project_id)),
+                ("held_at", tsv(&h.held_at)),
+                ("until", tsov(&h.until)),
+                ("held_by_kind", kov(&h.held_by_kind)),
+            ],
+            &h.created_at,
+            &h.updated_at,
         ),
     )
 }

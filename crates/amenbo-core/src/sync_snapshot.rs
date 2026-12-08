@@ -248,6 +248,9 @@ fn project_predicate(dataset: &Dataset) -> Option<&'static str> {
         "automation_run" => "project_id = ?1",
         "automation_launch" => "project_id = ?1",
         "automation_launch_role" => "launch_id IN (SELECT id FROM automation_launch WHERE project_id = ?1)",
+        // A hold of one project's triggers travels with the project. The hold of every project belongs to
+        // none, and is outside every closed reach, as a device-wide action is.
+        "automation_trigger_hold" => "project_id = ?1",
 
         "automation_placement"
         | "automation_version"
@@ -1233,6 +1236,12 @@ mod tests {
                   updated_at) \
              VALUES (?1, ?2, 2, 1, ?3, ?3)",
             rusqlite::params![launch, role, at],
+        );
+        // The project's triggers held (`AMB-D-1275`).
+        put(
+            "INSERT INTO automation_trigger_hold (project_id, held_at, until, held_by_kind, created_at, updated_at) \
+             VALUES (?1, ?2, ?2, 'human', ?2, ?2)",
+            rusqlite::params![project, at],
         );
         let run = put(
             "INSERT INTO automation_run \

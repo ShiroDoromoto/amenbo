@@ -1845,7 +1845,36 @@ pub const STEPS: &[Step] = &[
         // version. No task is touched.
         apply: Apply::Custom(let_a_launch_rank_its_roles),
     },
+    Step {
+        to: 172,
+        name: "add automation_trigger_hold, the triggers held for every project or for one",
+        // `AMB-D-1275`. **Nothing is seeded**, so no trigger is held: every one starts as it did. No task
+        // is touched.
+        apply: Apply::Custom(let_the_triggers_be_held),
+    },
 ];
+
+/// v172: **the `automation_trigger_hold` table** — the triggers held for every project or for one
+/// (`AMB-D-1275`), with the index that keeps it to one row for every project and one for each.
+///
+/// **Nothing is seeded.** No trigger was held before this, so the table is empty. The table is `CREATE
+/// TABLE IF NOT EXISTS` over frozen text, for v50's reason, and the index is `IF NOT EXISTS` beside it.
+fn let_the_triggers_be_held(ctx: &Ctx<'_>) -> Result<()> {
+    const TS: &str = "'[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z'";
+    ctx.tx.execute_batch(&format!(
+        "CREATE TABLE IF NOT EXISTS automation_trigger_hold (
+    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+    project_id BIGINT REFERENCES project(id) ON DELETE RESTRICT ON UPDATE CASCADE DEFERRABLE INITIALLY DEFERRED,
+    held_at TEXT NOT NULL DEFAULT '' CHECK(held_at = '' OR held_at GLOB {TS}),
+    until TEXT CHECK(until GLOB {TS}),
+    held_by_kind TEXT CHECK(held_by_kind IN ('human', 'ai')),
+    created_at TEXT NOT NULL DEFAULT '' CHECK(created_at = '' OR created_at GLOB {TS}),
+    updated_at TEXT NOT NULL DEFAULT '' CHECK(updated_at = '' OR updated_at GLOB {TS})
+);
+CREATE UNIQUE INDEX IF NOT EXISTS automation_trigger_hold_scope ON automation_trigger_hold(COALESCE(project_id, 0)) WHERE held_at <> '';"
+    ))?;
+    Ok(())
+}
 
 /// v169: **`automation_trigger.waiting_since` is dropped**, and **`automation_pending_start` gains
 /// `run_id` and `incident_task_id`** — one meaning: what waits for room is the pending start, not the
@@ -17297,6 +17326,46 @@ mod tests {
         assert!(crate::store_engine::read::automation_launch(engine.conn(), 1).unwrap().expect("the launch").prioritized);
         let rows = crate::store_engine::read::automation_launch_roles(engine.conn(), 1).unwrap();
         assert_eq!(rows[0].priority, Some(1));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// v172: the table comes out empty, so no trigger is held. A hold of every project and one of a
+    /// project can then be written and read back through the registry, and a second hold of the same
+    /// scope is refused — every project's as well as one project's.
+    #[test]
+    fn the_triggers_can_be_held_for_every_project_or_for_one_at_v172() {
+        let dir = scratch("trigger-hold");
+        let engine = store_at(&dir, 171);
+        engine.conn().execute_batch("INSERT INTO project (id, name) VALUES (1, 'A');").unwrap();
+
+        run(&engine, &dir, steps_through(172), &mut crate::progress::ignore).unwrap();
+
+        assert_eq!(engine.format_version().unwrap(), 172);
+        assert!(crate::store_engine::read::automation_trigger_holds(engine.conn()).unwrap().is_empty(), "nothing is seeded");
+        let at = "2026-12-08T05:31:00Z";
+        engine
+            .conn()
+            .execute_batch(&format!(
+                "INSERT INTO automation_trigger_hold (id, project_id, held_at, until, held_by_kind, created_at, updated_at)
+                     VALUES (1, NULL, '{at}', '2026-12-08T06:31:00Z', 'human', '{at}', '{at}');
+                 INSERT INTO automation_trigger_hold (id, project_id, held_at, until, held_by_kind, created_at, updated_at)
+                     VALUES (2, 1, '{at}', NULL, 'ai', '{at}', '{at}');"
+            ))
+            .unwrap();
+        let holds = crate::store_engine::read::automation_trigger_holds(engine.conn()).unwrap();
+        let read: Vec<(Option<i64>, Option<String>)> =
+            holds.iter().map(|h| (h.project_id, h.until.map(|u| u.to_rfc3339_z()))).collect();
+        assert_eq!(read, [(None, Some("2026-12-08T06:31:00Z".to_string())), (Some(1), None)]);
+        for scope in ["NULL", "1"] {
+            let second = engine.conn().execute_batch(&format!(
+                "INSERT INTO automation_trigger_hold (project_id, held_at) VALUES ({scope}, '{at}');"
+            ));
+            assert!(second.is_err(), "a second hold of scope {scope} is refused");
+        }
+        engine
+            .conn()
+            .execute_batch("INSERT INTO automation_trigger_hold (id) VALUES (3);")
+            .expect("a row still being written, its id alone, is not yet a hold");
         std::fs::remove_dir_all(&dir).ok();
     }
 

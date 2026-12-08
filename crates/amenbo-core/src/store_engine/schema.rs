@@ -1721,6 +1721,20 @@ datasets! {
         incident_task_id: fk_opt("task", "SET NULL"),
     }
 
+    // **The triggers held, of every project or of one** (`AMB-D-1275`) — while a row holds, no trigger
+    // it covers starts. `project_id` is the project, NULL for every project; one row each at most, held
+    // by `automation_trigger_hold_scope`. `until` is when it stops holding, NULL for until somebody
+    // resumes the triggers: a row past it holds nothing and is left where it is until the next hold or
+    // resume rewrites or takes it. `held_at` is when the triggers began to be held.
+    //
+    // `project_id` is `RESTRICT`: the project delete takes the row first (`ops::project`).
+    automation_trigger_hold {
+        project_id: fk_opt("project", "RESTRICT"),
+        held_at: ts,
+        until: ts_opt,
+        held_by_kind: actor_kind,
+    }
+
     // `acknowledged_at` is when a person said they had seen a failure. Until then the failure stays at
     // the top of the runs tab, because the task it handed back is one nobody is carrying.
     automation_run {
@@ -2463,6 +2477,13 @@ CREATE INDEX IF NOT EXISTS automation_run_task_by_task ON automation_run_task(ta
 -- steps come back in order off the index rather than through a sort. Both columns are there from the
 -- table's first shape, so this belongs here rather than in a step.
 CREATE INDEX IF NOT EXISTS automation_run_step_by_run ON automation_run_step(run_id, seq);
+-- One hold of the triggers for every project and one for each project (`AMB-D-1275`). The project is
+-- the natural key, and NULL is the hold of every project, which SQLite would count as distinct from
+-- another NULL; `COALESCE(project_id, 0)` closes that, `0` being a value no project's id ever is.
+-- A record is written a field at a time, its row first holding its id alone (`StoreEngine::set_field`),
+-- so a project's row reads as every project's until its `project_id` lands. `held_at` is written after
+-- it and is never empty on a hold, so the index counts only rows that have it.
+CREATE UNIQUE INDEX IF NOT EXISTS automation_trigger_hold_scope ON automation_trigger_hold(COALESCE(project_id, 0)) WHERE held_at <> '';
 -- The trigram index over that copy, and the three triggers that keep it in step. External-content
 -- (`content='search_doc'`), so the text is stored once: the index holds only the trigrams, and the row
 -- it points at is the copy itself. The triggers are the seam — a doc row cannot be written without its

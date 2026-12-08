@@ -26,6 +26,8 @@ import {
   setLaunchLimit,
   setLaunchPriority,
   stopLaunch,
+  stopLaunchAndTriggers,
+  fetchLaunchTriggers,
 } from "./automations";
 import type { QueryKey } from "./query";
 
@@ -119,5 +121,21 @@ describe("acting on a whole launch", () => {
     expect(says).not.toHaveBeenCalled();
     expect(invoke).toHaveBeenCalledWith("automation_launch_stop", { launchId: 4 });
     expect(staleOf(drawn)).toEqual(["automationRuns", "launchState", "heldBack", "taskPage"]);
+  });
+
+  // "Stop the triggers too" on the question a launch's pane asks before it goes (`AMB-D-1275`): the
+  // automation the triggers belong to is redrawn with the launch.
+  it("stops it with the triggers that lead to it", async () => {
+    invoke.mockResolvedValue(ack(["automationRuns", "tasks", "automations"]));
+    await stopLaunchAndTriggers(4);
+    expect(says).not.toHaveBeenCalled();
+    expect(invoke).toHaveBeenCalledWith("automation_launch_stop_with_triggers", { launchId: 4 });
+    expect(staleOf(drawn)).toEqual(["automationRuns", "launchState", "heldBack", "taskPage", "automations"]);
+  });
+
+  it("reads the triggers that lead to it", async () => {
+    invoke.mockResolvedValue([{ id: 1 }, { id: 2 }]);
+    expect(await fetchLaunchTriggers(4)).toHaveLength(2);
+    expect(invoke).toHaveBeenCalledWith("automation_launch_triggers", { launchId: 4 });
   });
 });

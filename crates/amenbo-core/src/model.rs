@@ -2079,7 +2079,9 @@ pub const MIN_TRIGGER_EVERY_MINUTES: u32 = 1;
 ///
 /// A time it answers no leaves nothing behind — no task, no pending start, no record — so the only
 /// things it keeps are `next_at` and `last_filed_at`, which move on only when it starts, and
-/// `last_refused`, written only when it was to start and could not. A time it files a task leaves a
+/// `last_refused`, written only when it was to start and could not. One that starts on time
+/// ([`Self::starts_on_time`]) may also have its next time skipped, which moves its `next_at` alone
+/// ([`crate::ops::automation::trigger_skip_next`]). A time it files a task leaves a
 /// line in that task's timeline naming it by `name` ([`crate::activity_log::event::task_filed_by_trigger`]).
 /// Each trigger of an automation keeps its own: one starting moves no other one's on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2122,7 +2124,9 @@ pub struct AutomationTrigger {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<Priority>,
     /// When it is next asked whether to file a task (for an `idle`, a `tasks` or a `script`, the soonest
-    /// it may start): set when the trigger is written, and moved on each time it starts.
+    /// it may start): set when the trigger is written, and moved on each time it starts. Only for one
+    /// that starts on time ([`Self::starts_on_time`]) is it when it starts, and only that one may also
+    /// have it moved on by one time without starting ([`crate::ops::automation::trigger_skip_next`]).
     pub next_at: Timestamp,
     /// When it last started — filed a task or wrote a pending start — or `None` where it has not since
     /// it was written.
@@ -2138,6 +2142,16 @@ pub struct AutomationTrigger {
     pub order_key: String,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+}
+
+impl AutomationTrigger {
+    /// **Does it start at its `next_at`** — an `every` with no script? Only then is `next_at` the time it
+    /// starts, so only then can its next time be told ahead or skipped (`AMB-D-1276`). A condition on
+    /// top of it is weighed at that time, so one with a condition is one too. Any other is asked at its
+    /// `next_at` whether to start, and when it will is not known ahead.
+    pub fn starts_on_time(&self) -> bool {
+        matches!(self.when, TriggerWhen::Every { .. }) && self.script.is_none()
+    }
 }
 
 /// **When a trigger last could not start a run, and why** ([`AutomationTrigger::last_refused`]).
@@ -2210,7 +2224,8 @@ pub struct AutomationTriggerValue {
 pub enum TriggerWhen {
     /// Every `minutes` minutes, counted from when the trigger was written and then from each time it
     /// started — a pending start written each time, whether or not one it wrote before is left
-    /// (`AMB-D-1262`).
+    /// (`AMB-D-1262`). With no script, its next time may be skipped, which moves it on by `minutes`
+    /// without starting ([`crate::ops::automation::trigger_skip_next`]).
     Every { minutes: u32 },
     /// Whenever no seat of the trigger's role is taken by a run under way (`running` or `paused`) —
     /// counted over every run in those seats, whoever started it (`AMB-D-1123`). It still waits

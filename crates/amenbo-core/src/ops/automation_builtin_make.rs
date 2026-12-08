@@ -1788,6 +1788,53 @@ mod tests {
         });
     }
 
+    /// **A skipped next time does not start, and the time after does** (`AMB-D-1276`). Skipped, the
+    /// trigger is no longer due at the time it was: the look passes it over, a fire then files nothing,
+    /// and the check says it is not yet. At the time one `every` on it is due again and files its task.
+    #[test]
+    fn a_skipped_next_time_does_not_start_and_the_time_after_does() {
+        use crate::model::TriggerWhen;
+        use crate::ops::automation_run::{trigger_check, triggers_due, Fired, TriggerHeld};
+        use crate::ops::test_support::fire_saved as fire;
+        with_tx(|tx| {
+            let (automation, _, _) = entry(tx);
+            let every = TriggerWhen::Every { minutes: 60 };
+            let trigger = automation::NewTrigger {
+                name: String::new(),
+                role_id: None,
+                when: every,
+                condition: None,
+                script: None,
+                task: automation::NewTriggerTask::Fixed { title: "受信箱を見る".into(), notes: String::new(), data: String::new(), files: Vec::new(), key: String::new() },
+                values: Vec::new(),
+                priority: None,
+            };
+            let trigger_id = automation::trigger_set(tx, automation.id, Some(trigger)).expect("trigger").triggers[0].id;
+            let due = read::automation_trigger(tx.conn(), trigger_id).expect("read").expect("there").next_at;
+            let claude = ["claude".to_string()];
+            let by = Launcher { default_agent: None, startable: Some(&claude), models: nothing_asked(), workspace_open: None, by: None };
+            let tasks = |tx: &WriteTx<'_>| read::task_ids_in_project(tx.conn(), automation.project_id).expect("read");
+            crate::ops::test_support::save_draft(tx, automation.id);
+            assert_eq!(triggers_due(tx.conn(), due).expect("ask").due, vec![trigger_id], "due before it is skipped");
+
+            let before_due = crate::time::Timestamp(due.0 - chrono::Duration::minutes(1));
+            let skipped = automation::trigger_skip_next(tx, trigger_id, before_due).expect("skip");
+            let then = every.after(due);
+            assert_eq!(skipped.next_at, then);
+            assert!(triggers_due(tx.conn(), due).expect("ask").due.is_empty(), "not due at the time skipped");
+            assert_eq!(trigger_check(tx.conn(), trigger_id, due).expect("check").held, Some(TriggerHeld::NotYet { next_at: then }));
+            assert!(fire(tx, trigger_id, &by, due, None, None, &[]).expect("fire").is_none(), "nothing starts then");
+            assert!(tasks(tx).is_empty(), "and no task");
+
+            assert_eq!(triggers_due(tx.conn(), then).expect("ask").due, vec![trigger_id], "due the time after");
+            let Some(Fired::Task { task_id }) = fire(tx, trigger_id, &by, then, None, None, &[]).expect("fire") else {
+                panic!("the time after files its task");
+            };
+            assert!(tasks(tx).contains(&task_id));
+            assert_eq!(read::automation_trigger(tx.conn(), trigger_id).expect("read").expect("there").next_at, every.after(then));
+        });
+    }
+
     /// **A trigger that cannot file its task keeps why** (`AMB-D-1136`) — here its project came to
     /// require an axis after it was written, and it names no value of it, which its start refuses before
     /// it files the task (`invalid_trigger_axis_empty`). The write that would have started the run takes

@@ -1337,7 +1337,7 @@ datasets! {
         task_script_args: col(REQ),
         task_script_timeout_minutes: col(INT_OPT),
         // When it is next asked whether to file one. Moved on only when it does, so a time it says no
-        // leaves nothing behind.
+        // leaves nothing behind — or, for an `every` with no script, when someone skips its next time.
         next_at: ts,
         // When it last filed one, NULL until it has.
         last_filed_at: ts_opt,

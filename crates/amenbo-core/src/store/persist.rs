@@ -1495,6 +1495,15 @@ impl Store {
         })
     }
 
+    /// Skip one trigger's next time, counted at the present (one operation = one transaction) —
+    /// [`crate::ops::automation::trigger_skip_next`].
+    pub fn automation_trigger_skip_next(&mut self, trigger_id: i64) -> Result<crate::model::AutomationTrigger> {
+        let automation_id = self.automation_of_trigger(trigger_id)?;
+        self.write_one(&[WriteTarget::AutomationPart(AutomationPart::Automation, automation_id)], |tx| {
+            crate::ops::automation::trigger_skip_next(tx, trigger_id, crate::time::Timestamp::now())
+        })
+    }
+
     /// The automation a trigger is one of — what its write is reached through — or not found.
     fn automation_of_trigger(&self, trigger_id: i64) -> Result<i64> {
         crate::store_engine::read::automation_trigger(self.engine.conn(), trigger_id)?

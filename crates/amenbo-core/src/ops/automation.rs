@@ -1968,6 +1968,35 @@ pub fn trigger_set_enabled(tx: &WriteTx<'_>, id: i64, enabled: bool) -> Result<A
     Ok(after)
 }
 
+/// **Skip one trigger's next time** — have it not start at its `next_at`, and start as usual the time
+/// after (`AMB-D-1276`). Only a trigger that starts on time
+/// ([`AutomationTrigger::starts_on_time`]) may: any other is asked at its `next_at` whether to start,
+/// so there is no next time to skip, and is switched off instead. One switched off is refused too: it
+/// starts at no time, so it has none to skip.
+///
+/// Its `next_at` moves on by one `every` from where it was, not from `now`. Where that is still not
+/// after `now` — the time was already due, as when the app was closed — it is counted from `now`
+/// instead, so the time skipped is the one about to start and the next is one `every` away. Nothing
+/// else of it moves: it has not started, so `last_filed_at` and `last_refused` stay as they were, and
+/// the automation's other triggers are left alone.
+pub fn trigger_skip_next(tx: &WriteTx<'_>, id: i64, now: Timestamp) -> Result<AutomationTrigger> {
+    let before = live_trigger(tx, id)?;
+    if !before.starts_on_time() {
+        return Err(Error::invalid(format!(
+            "trigger '{id}' does not start at a set time — only an every with no script does — so it has \
+             no next time to skip; switch it off instead"
+        )));
+    }
+    if !before.enabled {
+        return Err(Error::invalid(format!("trigger '{id}' is switched off, so it has no next time to skip")));
+    }
+    let skipped = before.when.after(before.next_at);
+    let next_at = if skipped > now { skipped } else { before.when.after(now) };
+    let after = AutomationTrigger { next_at, updated_at: Timestamp::now(), ..before.clone() };
+    emit_update(tx, record::automation_trigger(&before), record::automation_trigger(&after))?;
+    Ok(after)
+}
+
 /// The trigger with this id, or not found.
 fn live_trigger(tx: &WriteTx<'_>, id: i64) -> Result<AutomationTrigger> {
     read::automation_trigger(tx.conn(), id)?.ok_or_else(|| not_found("automation trigger", id))
@@ -7501,6 +7530,60 @@ mod tests {
             assert_eq!(live_automation(tx, automation.id).expect("read").triggers, vec![second]);
             assert!(matches!(trigger_delete(tx, first.id), Err(Error::NotFound(_))), "gone already");
             assert!(matches!(trigger_set_enabled(tx, first.id, false), Err(Error::NotFound(_))), "gone already");
+        });
+    }
+
+    /// **A trigger's next time is skipped by moving its `next_at` alone** (`AMB-D-1276`) — on by one
+    /// `every` from where it was, or from `now` where that is still not after it. What it keeps of when it
+    /// last started is left, and so are the other triggers. Only an `every` with no script may be
+    /// skipped, and only while it is switched on.
+    #[test]
+    fn a_trigger_skips_its_next_time_by_moving_only_its_next_at() {
+        with_tx(|tx| {
+            let automation = mk_automation(tx);
+            let first = trigger_add(tx, automation.id, hourly_trigger("受信箱を見る")).expect("the first");
+            let second = trigger_add(tx, automation.id, hourly_trigger("点検する")).expect("the second");
+            let filed = Timestamp(first.next_at.0 - chrono::Duration::hours(1));
+            let marked = AutomationTrigger { last_filed_at: Some(filed), ..first.clone() };
+            emit_update(tx, record::automation_trigger(&first), record::automation_trigger(&marked)).expect("as it stood");
+            let hour = chrono::Duration::hours(1);
+
+            let early = Timestamp(first.next_at.0 - chrono::Duration::minutes(1));
+            let skipped = trigger_skip_next(tx, first.id, early).expect("skip");
+            assert_eq!(skipped.next_at, Timestamp(first.next_at.0 + hour), "one `every` on from where it was");
+            assert_eq!(skipped.last_filed_at, Some(filed), "it has not started");
+            assert_eq!(skipped.last_refused, None);
+            assert!(skipped.enabled);
+            assert_eq!(read::automation_trigger(tx.conn(), first.id).expect("read"), Some(skipped.clone()));
+            assert_eq!(read::automation_trigger(tx.conn(), second.id).expect("read"), Some(second.clone()), "the other left");
+
+            let again = trigger_skip_next(tx, first.id, early).expect("skip the next one too");
+            assert_eq!(again.next_at, Timestamp(skipped.next_at.0 + hour), "each skip moves it one time on");
+
+            let late = Timestamp(again.next_at.0 + chrono::Duration::hours(5));
+            let caught_up = trigger_skip_next(tx, first.id, late).expect("skip one already due");
+            assert_eq!(caught_up.next_at, Timestamp(late.0 + hour), "counted from now where it was long due");
+
+            let condition = TriggerCondition { filter: "status:todo".into(), below: 3, role_id: None };
+            let counted = AutomationTrigger { condition: Some(condition), ..second.clone() };
+            assert!(counted.starts_on_time(), "a condition on top still starts on time");
+            let scripted = AutomationTrigger {
+                script: Some(StepScript { program: a_program(), args: Vec::new(), timeout_minutes: 30 }),
+                ..second.clone()
+            };
+            assert!(!scripted.starts_on_time());
+            emit_update(tx, record::automation_trigger(&second), record::automation_trigger(&scripted)).expect("give it a script");
+            assert!(matches!(trigger_skip_next(tx, second.id, early), Err(Error::Invalid(_))), "an every with a script");
+            let idle = trigger_add(tx, automation.id, NewTrigger { when: TriggerWhen::Idle, ..hourly_trigger("見る") })
+                .expect("an idle");
+            assert!(!idle.starts_on_time());
+            assert!(matches!(trigger_skip_next(tx, idle.id, early), Err(Error::Invalid(_))), "an idle");
+            assert_eq!(read::automation_trigger(tx.conn(), idle.id).expect("read"), Some(idle), "nothing written");
+
+            let off = trigger_set_enabled(tx, first.id, false).expect("switch it off");
+            assert!(matches!(trigger_skip_next(tx, first.id, early), Err(Error::Invalid(_))), "one switched off");
+            assert_eq!(read::automation_trigger(tx.conn(), first.id).expect("read"), Some(off));
+            assert!(matches!(trigger_skip_next(tx, first.id + 1000, early), Err(Error::NotFound(_))), "no such trigger");
         });
     }
 

@@ -656,6 +656,7 @@ export const hi: Translation = {
     "pane.size.whole": "1/1", "pane.size.half": "1/2 खड़ा", "pane.size.halfDown": "1/2 आड़ा",
     "pane.size.quarter": "1/4", "pane.size.sixth": "1/6", "pane.size.eighth": "1/8",
     "face.panes.one": "{n} पैन", "face.panes.other": "{n} पैन",
+    "face.triggersOn.one": "{n} अपने आप शुरू होता है", "face.triggersOn.other": "{n} अपने आप शुरू होते हैं",
     "face.pages": "पृष्ठ",
     "face.page": "पृष्ठ {n}",
     "face.order": "किसी पैन को दूसरे पृष्ठ पर ले जाएँ",

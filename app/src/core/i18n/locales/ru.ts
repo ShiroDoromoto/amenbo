@@ -671,6 +671,7 @@ export const ru: Translation = {
     "pane.size.whole": "1/1", "pane.size.half": "1/2 вертикально", "pane.size.halfDown": "1/2 горизонтально",
     "pane.size.quarter": "1/4", "pane.size.sixth": "1/6", "pane.size.eighth": "1/8",
     "face.panes.one": "{n} панель", "face.panes.few": "{n} панели", "face.panes.many": "{n} панелей", "face.panes.other": "{n} панели",
+    "face.triggersOn.one": "{n} запускается само", "face.triggersOn.few": "{n} запускаются сами", "face.triggersOn.many": "{n} запускаются сами", "face.triggersOn.other": "{n} запускаются сами",
     "face.pages": "Страницы",
     "face.page": "Страница {n}",
     "face.order": "Переместить панель на другую страницу",

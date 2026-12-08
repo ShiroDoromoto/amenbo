@@ -658,6 +658,7 @@ export const vi: Translation = {
     "pane.size.whole": "1/1", "pane.size.half": "1/2 dọc", "pane.size.halfDown": "1/2 ngang",
     "pane.size.quarter": "1/4", "pane.size.sixth": "1/6", "pane.size.eighth": "1/8",
     "face.panes.other": "{n} khung",
+    "face.triggersOn.other": "{n} tự khởi động",
     "face.pages": "Trang",
     "face.page": "Trang {n}",
     "face.order": "Chuyển khung sang trang khác",

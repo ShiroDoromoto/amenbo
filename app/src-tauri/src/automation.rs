@@ -5909,6 +5909,7 @@ mod tests {
         let input = |v: serde_json::Value| serde_json::from_value::<AutomationTriggerInputDto>(v).expect("reads");
         let listed = |project: Option<i64>| serde_json::to_value(automation_trigger_list(project).unwrap()).expect("json");
         assert_eq!(listed(None)["rows"], serde_json::json!([]), "none written yet");
+        assert_eq!(listed(None)["projects"], serde_json::json!([]), "no project carries one");
 
         for (name, when) in [("受信箱", serde_json::json!({ "kind": "every", "minutes": 30 })), ("点検", serde_json::json!({ "kind": "idle" }))] {
             automation_trigger_add(
@@ -5926,6 +5927,8 @@ mod tests {
         assert_eq!(list["rows"][1]["startsOnTime"], false);
         assert_eq!(list["rows"][0]["held"], serde_json::json!({ "kind": "never_saved" }), "nobody has saved it");
         assert_eq!(list["projects"][0]["projectName"], "Listed");
+        assert_eq!(list["projects"][0]["projectId"], project_id);
+        assert_eq!(list["projects"][0]["tally"]["on"], 2, "the one on a condition is counted too");
         assert_eq!(list["tally"]["on"], 2);
         assert!(list.get("allProjectsHold").is_none(), "nothing held");
 
@@ -5934,6 +5937,10 @@ mod tests {
         let list = listed(Some(project_id));
         assert_eq!(list["rows"][1]["held"], serde_json::json!({ "kind": "disabled" }), "switched off is still listed");
         assert_eq!((list["tally"]["on"].clone(), list["tally"]["off"].clone()), (serde_json::json!(1), serde_json::json!(1)));
+        assert_eq!(
+            (list["projects"][0]["tally"]["on"].clone(), list["projects"][0]["tally"]["off"].clone()),
+            (serde_json::json!(1), serde_json::json!(1)),
+        );
 
         automation_triggers_hold(None, AutomationTriggerHoldForDto::UntilResumed).unwrap();
         let list = listed(None);

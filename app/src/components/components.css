@@ -1680,7 +1680,7 @@ button.feed__target:hover { color: var(--c-accent); }
 .trigtab__sum { flex: 1 1 auto; min-width: 0; font-size: var(--fs-md); }
 /* One framed table, scrolled sideways rather than squeezed where the column is narrow. */
 .trigtab {
-  background: var(--c-surface);
+  background: var(--c-surface-pic) var(--c-surface);
   border: var(--border-w) var(--border-style) var(--c-rule); border-radius: var(--r-md);
   overflow-x: auto;
 }
@@ -1696,7 +1696,7 @@ button.feed__target:hover { color: var(--c-accent); }
   border-block-end: var(--border-w) var(--border-style) var(--c-sunken);
 }
 /* A project's heading row, across the six columns. */
-.trigtab__project td { background: var(--c-sunken); font-weight: var(--fw-bold); padding-block: var(--s-1); }
+.trigtab__project td { background: var(--c-sunken-pic) var(--c-sunken); font-weight: var(--fw-bold); padding-block: var(--s-1); }
 .trigtab__project .trigtab__sub { margin-inline-start: var(--s-2); font-weight: normal; }
 /* A whole row is the press that opens its trigger's card. */
 .trigtab__row { cursor: pointer; }
@@ -1719,7 +1719,7 @@ button.feed__target:hover { color: var(--c-accent); }
   position: absolute; inset-block-start: calc(100% + 4px); inset-inline-end: 0; z-index: 20;
   display: flex; flex-direction: column; min-width: max-content;
   padding: var(--s-1) 0;
-  background: var(--c-surface);
+  background: var(--c-surface-pic) var(--c-surface);
   border: var(--border-w) var(--border-style) var(--c-rule); border-radius: var(--r-md);
   box-shadow: var(--shadow-md);
 }

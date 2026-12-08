@@ -655,6 +655,7 @@ export const zhHant: Translation = {
     "pane.size.whole": "1/1", "pane.size.half": "1/2 直", "pane.size.halfDown": "1/2 橫",
     "pane.size.quarter": "1/4", "pane.size.sixth": "1/6", "pane.size.eighth": "1/8",
     "face.panes.other": "{n} 個",
+    "face.triggersOn.other": "自動啟動 {n} 項",
     "face.pages": "頁",
     "face.page": "第 {n} 頁",
     "face.order": "把窗格移到另一頁",

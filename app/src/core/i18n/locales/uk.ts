@@ -671,6 +671,7 @@ export const uk: Translation = {
     "pane.size.whole": "1/1", "pane.size.half": "1/2 вертикально", "pane.size.halfDown": "1/2 горизонтально",
     "pane.size.quarter": "1/4", "pane.size.sixth": "1/6", "pane.size.eighth": "1/8",
     "face.panes.one": "{n} панель", "face.panes.few": "{n} панелі", "face.panes.many": "{n} панелей", "face.panes.other": "{n} панелі",
+    "face.triggersOn.one": "{n} запускається само", "face.triggersOn.few": "{n} запускаються самі", "face.triggersOn.many": "{n} запускаються самі", "face.triggersOn.other": "{n} запускаються самі",
     "face.pages": "Сторінки",
     "face.page": "Сторінка {n}",
     "face.order": "Перемістити панель на іншу сторінку",

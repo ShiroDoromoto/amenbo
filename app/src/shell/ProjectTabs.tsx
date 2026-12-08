@@ -41,18 +41,28 @@ import { t, tf, tn } from "../core/i18n";
  * (`AMB-D-848`), and in the neutral colour rather than the accent: the accent is the inbox saying
  * come and look, and a pane count is not asking for anything.
  *
+ * **How many triggers are switched on, on the tab too** (`AMB-D-1275`). A trigger starts a run, and
+ * the run opens a pane, whether or not anybody has the project open — so a project a reader is not in
+ * can still put a pane in front of them. The count is the triggers switched on, those that start on a
+ * condition included (`AMB-D-1276`), as core counts them for the CLI's `automation trigger-list`
+ * (`AMB-D-1277`); this side does not count them again. It is a mark apart from the pane count — the
+ * other corner, and the accent rather than the neutral colour — because it is not saying what is open
+ * but what may open next, which is the thing a reader is asked to notice.
+ *
  * **The tabs scroll and the control does not.** A machine with a project for every folder it has ever
  * opened must not push the way back to the names off the bottom of the screen. What scrolls past the
  * top is a dot a reader cannot see, which is what the list of projects in the rail did before this
  * and is the price of the column being one press wide.
  */
 export function ProjectTabs({
-  layout, projects, compact, onCompact, onProject,
+  layout, projects, triggers, compact, onCompact, onProject,
 }: {
   /** Which project is being shown, and which panes are in each. */
   layout: Layout;
   /** The projects this machine knows, in the order the ledger keeps them. */
   projects: readonly Project[];
+  /** How many triggers each project has switched on, by its id. A project not in it has none. */
+  triggers: ReadonlyMap<number, number>;
   compact: boolean;
   onCompact: (compact: boolean) => void;
   onProject: (project: number) => void;
@@ -75,6 +85,16 @@ export function ProjectTabs({
           // terminal in would otherwise carry a nought on every tab, which is a mark to read for
           // nothing.
           const panes = panesOf(layout, project.id).length;
+          // The triggers it has switched on. Zero is not drawn either, for the same reason.
+          const on = triggers.get(project.id) ?? 0;
+          const startsOnItsOwn = tn("face.triggersOn", on);
+          // The name is said whether or not it is drawn: compact, nothing on the tab names the
+          // project, and a colour is not something a reader can be asked to read out. The counts
+          // are said with it, because a label on the button is the whole of what is read out —
+          // the badges inside it are never reached — and the numbers are half of what the tab says.
+          let label = project.name;
+          if (panes > 0) label = tf("face.tabPanes", { name: label, panes: tn("face.panes", panes) });
+          if (on > 0) label = tf("face.tabPanes", { name: label, panes: startsOnItsOwn });
           return (
             <button
               key={project.id}
@@ -82,19 +102,14 @@ export function ProjectTabs({
               // Going to a project, the way the row of pages goes to a page: the one on the screen is
               // where the reader already is.
               aria-current={shown ? "page" : undefined}
-              // The name is said whether or not it is drawn: compact, nothing on the tab names the
-              // project, and a colour is not something a reader can be asked to read out. The count
-              // is said with it, because a label on the button is the whole of what is read out —
-              // the badge inside it is never reached — and the number is half of what the tab says.
-              aria-label={panes === 0
-                ? project.name
-                : tf("face.tabPanes", { name: project.name, panes: tn("face.panes", panes) })}
+              aria-label={label}
               title={project.name}
               onClick={() => onProject(project.id)}
             >
               <TabMark name={project.name} color={project.color} ink={ink} icon={icon} compact={compact} />
               {!compact && <span className="ptabs__name">{project.name}</span>}
               {panes > 0 && <span className="ptabs__count">{panes}</span>}
+              {on > 0 && <span className="ptabs__triggers" title={startsOnItsOwn}>{on}</span>}
             </button>
           );
         })}

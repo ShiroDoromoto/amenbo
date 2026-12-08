@@ -667,6 +667,7 @@ export const it: Translation = {
     "pane.size.whole": "1/1", "pane.size.half": "1/2 verticale", "pane.size.halfDown": "1/2 orizzontale",
     "pane.size.quarter": "1/4", "pane.size.sixth": "1/6", "pane.size.eighth": "1/8",
     "face.panes.one": "{n} riquadro", "face.panes.many": "{n} riquadri", "face.panes.other": "{n} riquadri",
+    "face.triggersOn.one": "{n} si avvia da solo", "face.triggersOn.many": "{n} si avviano da soli", "face.triggersOn.other": "{n} si avviano da soli",
     "face.pages": "Pagine",
     "face.page": "Pagina {n}",
     "face.order": "Sposta un riquadro su un'altra pagina",

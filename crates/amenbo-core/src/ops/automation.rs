@@ -48,7 +48,7 @@ use crate::model::{
     AutomationCfgOwner, AutomationEdge, AutomationEnds, AutomationExit,
     AutomationOwner, AutomationPictureOwner, AutomationPlacement, AutomationPlacementStep,
     AutomationPendingStart, AutomationPort, AutomationPortDirection, AutomationPortFill, AutomationPortKind, AutomationPortOwner,
-    AutomationRewrite, AutomationRole,
+    AutomationRewrite, AutomationRole, AutomationTriggerHold,
     AutomationStep, AutomationStepFile, AutomationStepMcp, AutomationVersion, AutomationWire, StepScript, ACTION_BOUNDARY,
     DEFAULT_MAX_TIMES, DEFAULT_ROLE_HEADCOUNT, DEFAULT_SCRIPT_TIMEOUT_MINUTES, DONE_EXIT,
     ERROR_EXIT, FailuresTo, MAX_EXPECTED_MINUTES, MAX_ROLE_HEADCOUNT, MAX_RUN_LIMIT, MAX_SCRIPT_TIMEOUT_MINUTES,
@@ -2011,6 +2011,95 @@ fn refuse_trigger_on_export_only(automation: &Automation) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+/// **How long the triggers are held** (`AMB-D-1275`): for an hour, for the rest of today, or until
+/// somebody resumes them. Where it ends is [`Self::until`], which [`triggers_hold`] is handed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TriggerHoldFor {
+    /// An hour from when they are held.
+    Hour,
+    /// Until the reader's next day begins.
+    Today,
+    /// Until somebody resumes them.
+    UntilResumed,
+}
+
+impl TriggerHoldFor {
+    /// When a hold made at `now` stops holding, on this machine's clock — `None` for until somebody
+    /// resumes the triggers.
+    pub fn until(self, now: Timestamp) -> Option<Timestamp> {
+        self.until_in(now, &chrono::Local)
+    }
+
+    /// [`Self::until`] with the zone said out loud, which is the only way a test can stand east of UTC.
+    pub(crate) fn until_in<Tz: chrono::TimeZone>(self, now: Timestamp, tz: &Tz) -> Option<Timestamp> {
+        match self {
+            TriggerHoldFor::Hour => Some(Timestamp(now.0 + chrono::Duration::hours(1))),
+            TriggerHoldFor::Today => Some(crate::time::next_day_start_in(now, tz)),
+            TriggerHoldFor::UntilResumed => None,
+        }
+    }
+}
+
+/// **Hold the triggers of `project_id`, or of every project where it is `None`** (`AMB-D-1275`), until
+/// `until`, or until somebody resumes them where it is `None` — as `by` held them at `now`. While it
+/// holds, no trigger it covers starts ([`automation_run::fire`]); the runs already under way go on as
+/// they were. Past `until`, the triggers resume by themselves.
+///
+/// A hold already there is rewritten rather than a second written beside it. One that still holds keeps
+/// when it began, and its end is moved; one that ran out begins again at `now`. One that holds as asked
+/// already is left as it is. Refused where the project is not there, and where `until` is not after
+/// `now`.
+pub fn triggers_hold(
+    tx: &WriteTx<'_>,
+    project_id: Option<i64>,
+    until: Option<Timestamp>,
+    by: Option<crate::model::ActorKind>,
+    now: Timestamp,
+) -> Result<AutomationTriggerHold> {
+    if let Some(project_id) = project_id {
+        read::project(tx.conn(), project_id)?.ok_or_else(|| not_found("project", project_id))?;
+    }
+    if until.is_some_and(|until| until <= now) {
+        return Err(Error::invalid("a hold of the triggers has to end after it is made"));
+    }
+    match read::automation_trigger_hold_of(tx.conn(), project_id)? {
+        Some(before) => {
+            let holding = before.holds_at(now);
+            if holding && before.until == until && before.held_by_kind == by {
+                return Ok(before);
+            }
+            let held_at = if holding { before.held_at } else { now };
+            let after = AutomationTriggerHold { held_at, until, held_by_kind: by, updated_at: now, ..before.clone() };
+            emit_update(tx, record::automation_trigger_hold(&before), record::automation_trigger_hold(&after))?;
+            Ok(after)
+        }
+        None => {
+            let hold = AutomationTriggerHold {
+                id: read::next_id(tx.conn(), "automation_trigger_hold")?,
+                project_id,
+                held_at: now,
+                until,
+                held_by_kind: by,
+                created_at: now,
+                updated_at: now,
+            };
+            emit_create(tx, record::automation_trigger_hold(&hold))?;
+            Ok(hold)
+        }
+    }
+}
+
+/// **Resume the triggers of `project_id`, or of every project where it is `None`** (`AMB-D-1275`) —
+/// before the hold ends, or where it holds until somebody resumes them. The hold goes, and the trigger
+/// whose time came while they were held starts once, at the next look, as it does where the hold runs
+/// out ([`automation_run::fire`]). Returns the hold that went — `None` where there was none. Resuming
+/// every project's leaves a project's own hold where it is, and the other way round.
+pub fn triggers_resume(tx: &WriteTx<'_>, project_id: Option<i64>) -> Result<Option<AutomationTriggerHold>> {
+    let Some(hold) = read::automation_trigger_hold_of(tx.conn(), project_id)? else { return Ok(None) };
+    tx.delete_record("automation_trigger_hold", hold.id)?;
+    Ok(Some(hold))
 }
 
 /// **A trigger as it is written** on `automation`, checked as [`trigger_set`] says, its first time to
@@ -12040,6 +12129,87 @@ mod pending_starts {
             assert!(read::automation_pending_start(tx.conn(), pending.id).expect("read").is_none());
             assert_eq!(files_on(tx, pending.id), 0);
             assert!(orphaned.contains(&hash), "the blob it pointed at comes back as a candidate");
+        });
+    }
+}
+
+/// **The triggers held, of every project or of one** (`AMB-D-1275`): how long a hold runs, and how
+/// holding and resuming write its row.
+#[cfg(test)]
+mod trigger_holds {
+    use super::*;
+    use crate::model::ActorKind;
+    use crate::ops::test_support::{mk_project, with_tx};
+
+    fn at(text: &str) -> Timestamp {
+        Timestamp::parse_rfc3339(text).expect("a time")
+    }
+
+    /// An hour runs from when the hold is made. The rest of today runs to the reader's next midnight —
+    /// in Tokyo 15:00 UTC — so a hold made a second before midnight runs a second, and one made at
+    /// midnight runs the whole of the day that has just begun. Until resumed has no end.
+    #[test]
+    fn a_hold_runs_an_hour_to_the_next_midnight_or_until_resumed() {
+        let tokyo = chrono::FixedOffset::east_opt(9 * 3600).expect("+09:00 is a zone offset");
+        let held_at = at("2026-12-08T05:31:00Z");
+        assert_eq!(TriggerHoldFor::Hour.until_in(held_at, &tokyo), Some(at("2026-12-08T06:31:00Z")));
+        assert_eq!(TriggerHoldFor::Today.until_in(held_at, &tokyo), Some(at("2026-12-08T15:00:00Z")));
+        assert_eq!(
+            TriggerHoldFor::Today.until_in(at("2026-12-08T14:59:59Z"), &tokyo),
+            Some(at("2026-12-08T15:00:00Z")),
+            "a second before midnight, today ends a second later",
+        );
+        assert_eq!(
+            TriggerHoldFor::Today.until_in(at("2026-12-08T15:00:00Z"), &tokyo),
+            Some(at("2026-12-09T15:00:00Z")),
+            "at midnight, today is the day that has just begun",
+        );
+        assert_eq!(TriggerHoldFor::UntilResumed.until_in(held_at, &tokyo), None);
+    }
+
+    /// One row for every project and one for each project: holding again rewrites it. While it holds,
+    /// it keeps when it began and its end moves; asked the same, nothing is written; once it has run
+    /// out, a hold begins again. A resume takes the row, and leaves the other scope's where it is.
+    #[test]
+    fn holding_again_rewrites_the_one_hold_and_resuming_takes_it() {
+        with_tx(|tx| {
+            let project = mk_project(tx, "amenbo");
+            let held_at = at("2026-12-08T05:31:00Z");
+            let an_hour = at("2026-12-08T06:31:00Z");
+            let first = triggers_hold(tx, None, Some(an_hour), Some(ActorKind::Human), held_at).expect("hold");
+            let same = triggers_hold(tx, None, Some(an_hour), Some(ActorKind::Human), at("2026-12-08T05:40:00Z"))
+                .expect("again");
+            assert_eq!(same, first, "held as asked already: nothing is written");
+
+            let longer = triggers_hold(tx, None, None, Some(ActorKind::Human), at("2026-12-08T06:00:00Z")).expect("longer");
+            assert_eq!((longer.id, longer.held_at, longer.until), (first.id, held_at, None), "began when it began");
+
+            let own = triggers_hold(tx, Some(project), Some(an_hour), Some(ActorKind::Ai), held_at).expect("its own");
+            assert_ne!(own.id, first.id, "a project's is a row of its own");
+            let later = at("2026-12-08T07:00:00Z");
+            let again = triggers_hold(tx, Some(project), Some(at("2026-12-08T08:00:00Z")), Some(ActorKind::Ai), later)
+                .expect("after it ran out");
+            assert_eq!((again.id, again.held_at), (own.id, later), "a hold that ran out begins again");
+            assert_eq!(read::automation_trigger_holds(tx.conn()).expect("read").len(), 2);
+
+            assert_eq!(triggers_resume(tx, None).expect("resume").map(|h| h.id), Some(first.id));
+            let left = read::automation_trigger_holds(tx.conn()).expect("read");
+            assert_eq!(left.iter().map(|h| h.project_id).collect::<Vec<_>>(), [Some(project)], "the project's stays");
+            assert_eq!(triggers_resume(tx, None).expect("resume"), None, "nothing to resume");
+        });
+    }
+
+    /// A hold that ends at or before it is made holds nothing, and one of a project not there holds
+    /// nobody's triggers: both are refused, and nothing is written.
+    #[test]
+    fn a_hold_ending_before_it_is_made_or_of_no_project_is_refused() {
+        with_tx(|tx| {
+            let now = at("2026-12-08T05:31:00Z");
+            let refused = triggers_hold(tx, None, Some(now), None, now).expect_err("ends as it is made");
+            assert!(refused.to_string().contains("end after it is made"), "{refused}");
+            let refused = triggers_hold(tx, Some(9999), None, None, now).expect_err("no such project");
+            assert!(refused.to_string().contains("not found"), "{refused}");
+            assert!(read::automation_trigger_holds(tx.conn()).expect("read").is_empty());
         });
     }
 }

@@ -3083,6 +3083,40 @@ pub struct AutomationPendingStart {
     pub updated_at: Timestamp,
 }
 
+/// **The triggers held, of every project or of one** (`AMB-D-1275`) — while it holds, no trigger it
+/// covers starts: it files no task and writes no pending start. The runs already under way go on as they
+/// were. One row for every project at most, and one for each project.
+///
+/// It holds until [`Self::until`], or until somebody resumes the triggers where that is `None`. Past
+/// it, the row holds nothing, and reads as if it were not there: the triggers resume by themselves, and a
+/// trigger whose time came while they were held starts once, at the next look
+/// ([`crate::ops::automation_run::fire`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomationTriggerHold {
+    pub id: i64,
+    /// The project whose triggers it holds — `None` for every project's.
+    #[serde(default)]
+    pub project_id: Option<i64>,
+    /// When the triggers began to be held. A hold made again after one ran out begins again; one whose
+    /// end is moved while it holds keeps when it began.
+    pub held_at: Timestamp,
+    /// When it stops holding — `None` for until somebody resumes the triggers.
+    #[serde(default)]
+    pub until: Option<Timestamp>,
+    /// Who held them, a person or their AI.
+    #[serde(default)]
+    pub held_by_kind: Option<ActorKind>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+impl AutomationTriggerHold {
+    /// Whether it holds the triggers at `now`: it has no end, or `now` is before it.
+    pub fn holds_at(&self, now: Timestamp) -> bool {
+        self.until.is_none_or(|until| now < until)
+    }
+}
+
 /// Where one run of one automation stands (`AMB-D-955`).
 ///
 /// `Running` is where every launch begins, so a launch never waits (`AMB-D-947`): one past the

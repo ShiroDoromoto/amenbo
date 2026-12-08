@@ -7829,6 +7829,22 @@ pub fn automation_launch_ids_in_project(conn: &Connection, project_id: i64) -> R
     select_ids(conn, L.id, Some(&Pred::eq(L.project_id, project_id)))
 }
 
+/// **Every hold of the triggers** ([`crate::model::AutomationTriggerHold`]), `id` ascending — the one of
+/// every project and one for each project held, whether or not each still holds. The table holds one row
+/// for every project at most and one a project, so it is read whole.
+pub fn automation_trigger_holds(conn: &Connection) -> Result<Vec<crate::model::AutomationTriggerHold>> {
+    super::hydrate::rows(conn, "automation_trigger_hold", super::hydrate::automation_trigger_hold_row)
+}
+
+/// The hold of the triggers of `project_id`, or of every project where it is `None` — whether or not it
+/// still holds.
+pub fn automation_trigger_hold_of(
+    conn: &Connection,
+    project_id: Option<i64>,
+) -> Result<Option<crate::model::AutomationTriggerHold>> {
+    Ok(automation_trigger_holds(conn)?.into_iter().find(|hold| hold.project_id == project_id))
+}
+
 /// The `automation_pending_start` record with this id.
 pub fn automation_pending_start(
     conn: &Connection,

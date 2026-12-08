@@ -36,7 +36,7 @@ use crate::model::{
     AutomationActionVersion, AutomationCfg, AutomationCfgKind, AutomationCfgOwner, AutomationEdge,
     AutomationEnds,
     AutomationExit, AutomationOwner, AutomationPictureOwner, AutomationPlacement,
-    AutomationLaunch, AutomationLaunchRole, AutomationLaunchStatus, AutomationPauseKind, AutomationPendingStart,
+    AutomationLaunch, AutomationLaunchRole, AutomationLaunchStatus, AutomationPauseKind, AutomationPendingStart, AutomationTriggerHold,
     AutomationPlacementStep,
     AutomationRole,
     AutomationPort, AutomationPortDirection, AutomationPortFill, AutomationPortKind,
@@ -994,6 +994,20 @@ pub(super) fn automation_pending_start_row(r: &Row) -> rusqlite::Result<Automati
         data: get(r, C.data)?,
         run_id: get(r, C.run_id)?,
         incident_task_id: get(r, C.incident_task_id)?,
+        created_at,
+        updated_at,
+    })
+}
+
+pub(super) fn automation_trigger_hold_row(r: &Row) -> rusqlite::Result<AutomationTriggerHold> {
+    const C: col::automation_trigger_hold::Cols = col::automation_trigger_hold::ALL;
+    let (created_at, updated_at) = audit(r, C.created_at, C.updated_at)?;
+    Ok(AutomationTriggerHold {
+        id: get(r, C.id)?,
+        project_id: get(r, C.project_id)?,
+        held_at: ts(r, C.held_at)?,
+        until: ts_opt(r, C.until)?,
+        held_by_kind: enum_opt(r, C.held_by_kind, ActorKind::parse)?,
         created_at,
         updated_at,
     })

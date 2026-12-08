@@ -206,6 +206,10 @@ pub fn delete(tx: &WriteTx<'_>, id: i64, actor: ActorKind) -> Result<Vec<String>
     for action_id in read::automation_action_ids_in_project(tx.conn(), id)? {
         crate::ops::automation::action_delete(tx, action_id)?;
     }
+    // The hold of the project's triggers, whether or not it still holds. The hold of every project stays.
+    if let Some(hold) = read::automation_trigger_hold_of(tx.conn(), Some(id))? {
+        tx.delete_record("automation_trigger_hold", hold.id)?;
+    }
     // Nor has the project itself: a project is not one of the kinds `attachment.target_type` admits, so
     // there is nothing polymorphic left here to sweep — the kind that arrived with the automation tables
     // (`automation_run_step`) hangs off a step execution, and the sweep above took it with the run.
@@ -516,6 +520,23 @@ mod tests {
             .unwrap();
             assert!(left.is_empty());
             assert!(orphaned.contains(&hash), "the blob it pointed at comes back as a candidate");
+        });
+    }
+
+    /// The hold of the project's triggers goes with the project (`AMB-D-1275`); the hold of every
+    /// project stays.
+    #[test]
+    fn delete_takes_the_hold_of_the_projects_triggers() {
+        with_tx(|tx| {
+            let p = mk_project(tx, "消えるPJ");
+            let now = Timestamp::now();
+            crate::ops::automation::triggers_hold(tx, Some(p), None, Some(ActorKind::Human), now).unwrap();
+            crate::ops::automation::triggers_hold(tx, None, None, Some(ActorKind::Human), now).unwrap();
+
+            delete(tx, p, ActorKind::Human).unwrap();
+
+            let left = read::automation_trigger_holds(tx.conn()).unwrap();
+            assert_eq!(left.iter().map(|h| h.project_id).collect::<Vec<_>>(), [None]);
         });
     }
 

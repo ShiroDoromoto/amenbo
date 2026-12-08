@@ -113,6 +113,12 @@ fn day_start_in<Tz: TimeZone>(d: NaiveDate, tz: &Tz) -> Timestamp {
     local_instant_in(midnight, tz)
 }
 
+/// The instant the day after the one `now` falls on begins, in `tz` — where "today" ends for a reader
+/// there. The zone is said out loud, as on [`day_start_in`], so a test can stand east of UTC.
+pub(crate) fn next_day_start_in<Tz: TimeZone>(now: Timestamp, tz: &Tz) -> Timestamp {
+    day_start_in(now.date_in(tz) + Duration::days(1), tz)
+}
+
 /// Interpret a date expression. `base` is the day a relative form counts from — normally today.
 pub fn parse_date(input: &str, base: NaiveDate) -> Result<NaiveDate> {
     let s = input.trim();

@@ -1852,7 +1852,32 @@ pub const STEPS: &[Step] = &[
         // is touched.
         apply: Apply::Custom(let_the_triggers_be_held),
     },
+    Step {
+        to: 173,
+        name: "add automation_trigger.met_while_held_at, when a trigger's time came while the triggers were held",
+        // `AMB-D-1275`. **Unseeded.** No look kept a trigger whose time came while the triggers were held,
+        // so every trigger reads as not met; the next look under a hold finds the ones that are. No task
+        // is touched.
+        apply: Apply::Custom(let_a_trigger_keep_that_it_was_met_while_held),
+    },
 ];
+
+/// v173: `automation_trigger.met_while_held_at`, when a look last found a trigger would have started but
+/// for the triggers held (`AMB-D-1275`). NULL on every row already there.
+///
+/// **Appended only where missing**, v68's guard and for v53's reason. Nullable with no default but NULL,
+/// so `ALTER TABLE` adds it as it stands; the `CHECK` is the one every timestamp column carries, frozen
+/// here as text.
+fn let_a_trigger_keep_that_it_was_met_while_held(ctx: &Ctx<'_>) -> Result<()> {
+    let tx = ctx.tx;
+    if !column_names(tx, "automation_trigger")?.iter().any(|c| c == "met_while_held_at") {
+        tx.execute_batch(
+            "ALTER TABLE automation_trigger ADD COLUMN met_while_held_at TEXT CHECK(met_while_held_at GLOB \
+             '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z');",
+        )?;
+    }
+    Ok(())
+}
 
 /// v172: **the `automation_trigger_hold` table** — the triggers held for every project or for one
 /// (`AMB-D-1275`), with the index that keeps it to one row for every project and one for each.
@@ -17366,6 +17391,41 @@ mod tests {
             .conn()
             .execute_batch("INSERT INTO automation_trigger_hold (id) VALUES (3);")
             .expect("a row still being written, its id alone, is not yet a hold");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// v173: a trigger written at v172 was not met while the triggers were held, and one written then
+    /// keeps when it was.
+    #[test]
+    fn a_trigger_written_before_v173_was_not_met_while_held() {
+        let dir = scratch("trigger-met-while-held");
+        let engine = store_at(&dir, 172);
+        let at = "2026-12-08T05:31:00Z";
+        engine
+            .conn()
+            .execute_batch(&format!(
+                r#"INSERT INTO project (id, name) VALUES (1, 'A');
+                 INSERT INTO automation (id, project_id, name, created_at, updated_at) VALUES (1, 1, 'auto', '{at}', '{at}');
+                 INSERT INTO automation_trigger (id, automation_id, enabled, name, when_kind, every_minutes, task_kind,
+                                                 task_path, next_at, order_key, created_at, updated_at)
+                 VALUES (1, 1, 1, '毎朝', 'every', 60, 'file', '/tmp/next.md', '{at}', 'm', '{at}', '{at}');"#
+            ))
+            .unwrap();
+
+        run(&engine, &dir, steps_through(173), &mut crate::progress::ignore).unwrap();
+
+        assert_eq!(engine.format_version().unwrap(), 173);
+        // Read through the registry once the store is raised to the latest, as the registry names the
+        // later steps' columns too.
+        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+        let read = || crate::store_engine::read::automation_trigger(engine.conn(), 1).unwrap().expect("the trigger");
+        assert_eq!(read().met_while_held_at, None, "no trigger was kept as met while held before");
+        engine.conn().execute("UPDATE automation_trigger SET met_while_held_at = ?1 WHERE id = 1", [at]).unwrap();
+        assert_eq!(read().met_while_held_at.map(|at| at.to_rfc3339_z()), Some(at.to_string()));
+        assert!(
+            engine.conn().execute("UPDATE automation_trigger SET met_while_held_at = 'yesterday' WHERE id = 1", []).is_err(),
+            "an instant, as every time is",
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 

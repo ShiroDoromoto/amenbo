@@ -2079,7 +2079,8 @@ pub const MIN_TRIGGER_EVERY_MINUTES: u32 = 1;
 ///
 /// A time it answers no leaves nothing behind — no task, no pending start, no record — so the only
 /// things it keeps are `next_at` and `last_filed_at`, which move on only when it starts, and
-/// `last_refused`, written only when it was to start and could not. One that starts on time
+/// `last_refused`, written only when it was to start and could not, and `met_while_held_at`, written
+/// only when its time came while the triggers were held. One that starts on time
 /// ([`Self::starts_on_time`]) may also have its next time skipped, which moves its `next_at` alone
 /// ([`crate::ops::automation::trigger_skip_next`]). A time it files a task leaves a
 /// line in that task's timeline naming it by `name` ([`crate::activity_log::event::task_filed_by_trigger`]).
@@ -2138,6 +2139,14 @@ pub struct AutomationTrigger {
     /// writes nothing here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_refused: Option<TriggerRefusal>,
+    /// **When a look last found it would have started but for the triggers held** (`AMB-D-1275`,
+    /// [`AutomationTriggerHold`]) — its time come, its condition holding, nothing else of its own holding
+    /// it back ([`crate::ops::automation_run::triggers_due`]). It counts as met while the hold in force
+    /// holds only where it is at or after when that hold began ([`Self::met_while`]), so a hold begun again
+    /// counts afresh. `None` where no look has found so; a start clears it, as it starts the once it was
+    /// held back from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub met_while_held_at: Option<Timestamp>,
     /// The order the automation's triggers are written in.
     pub order_key: String,
     pub created_at: Timestamp,
@@ -2151,6 +2160,12 @@ impl AutomationTrigger {
     /// `next_at` whether to start, and when it will is not known ahead.
     pub fn starts_on_time(&self) -> bool {
         matches!(self.when, TriggerWhen::Every { .. }) && self.script.is_none()
+    }
+
+    /// **Whether it was found to have been met while `hold` holds** ([`Self::met_while_held_at`]) — at or
+    /// after the hold began. One found so under a hold that has since run out and been made again is not.
+    pub fn met_while(&self, hold: &AutomationTriggerHold) -> bool {
+        self.met_while_held_at.is_some_and(|at| at >= hold.held_at)
     }
 }
 
@@ -3098,7 +3113,8 @@ pub struct AutomationTriggerHold {
     #[serde(default)]
     pub project_id: Option<i64>,
     /// When the triggers began to be held. A hold made again after one ran out begins again; one whose
-    /// end is moved while it holds keeps when it began.
+    /// end is moved while it holds keeps when it began. A trigger counts as met while it holds only where
+    /// a look found so at or after this ([`AutomationTrigger::met_while`]), so one begun again counts afresh.
     pub held_at: Timestamp,
     /// When it stops holding — `None` for until somebody resumes the triggers.
     #[serde(default)]

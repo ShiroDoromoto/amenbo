@@ -1978,6 +1978,27 @@ impl Store {
         )
     }
 
+    /// **Keep on these triggers that their time came while the triggers are held** (`AMB-D-1275`) —
+    /// [`crate::ops::automation_run::note_met_while_held`], in one write, for the ones a look found
+    /// ([`crate::ops::automation_run::TriggersDue::met_while_held`]). A trigger taken away since is passed
+    /// over.
+    pub fn automation_triggers_met_while_held(&mut self, trigger_ids: &[i64]) -> Result<()> {
+        let mut automations = std::collections::BTreeSet::new();
+        for &trigger_id in trigger_ids {
+            if let Some(trigger) = crate::store_engine::read::automation_trigger(self.engine.conn(), trigger_id)? {
+                automations.insert(trigger.automation_id);
+            }
+        }
+        if automations.is_empty() {
+            return Ok(());
+        }
+        let targets: Vec<WriteTarget> =
+            automations.into_iter().map(|id| WriteTarget::AutomationPart(AutomationPart::Automation, id)).collect();
+        self.write_one(&targets, |tx| {
+            crate::ops::automation_run::note_met_while_held(tx, trigger_ids, crate::time::Timestamp::now())
+        })
+    }
+
     /// [`Self::automation_trigger_fire`], before what it answers is kept.
     fn fire_trigger(
         &mut self,

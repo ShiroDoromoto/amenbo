@@ -77,6 +77,7 @@ use crate::dto::{
     AutomationRunTaskDto,
     AutomationSavedDto, AutomationStepDto, AutomationStepFileDto, AutomationStepMcpDto,
     AutomationTriggerConditionDto, AutomationTriggerInputDto,
+    AutomationTriggerListDto, AutomationTriggerProjectDto, AutomationTriggerRowDto,
     AutomationTriggerTriedDto,
     AutomationStepOpenDto, AutomationStepRunDto, AutomationTestRunDto, AutomationTestStepDto,
     AutomationWaitingTaskDto, AutomationWireDto, EveryAutomationActionCardDto, EveryAutomationCardDto,
@@ -305,6 +306,65 @@ pub fn automation_trigger_set_enabled(trigger_id: i64, enabled: bool) -> Result<
         Ok(())
     })?;
     Ok(WriteAck::new(&["automations"]))
+}
+
+/// **Every trigger, listed** — those of every project where `project_id` is absent, of that project
+/// alone otherwise (`AMB-D-1275`): on or off, what holds each back, and the count of them, project by
+/// project — the count the workspace's project marks carry ([`amenbo_core::ops::automation_run::trigger_list`]).
+/// It is the same answer the CLI reads, so the app and the terminal cannot disagree on what starts on
+/// its own. It writes nothing.
+#[tauri::command]
+pub fn automation_trigger_list(project_id: Option<i64>) -> Result<AutomationTriggerListDto, CmdError> {
+    let _perf = amenbo_core::perf::Timer::start("automation_trigger_list");
+    let store = open_store_read()?;
+    let list = automation_run::trigger_list(store.read_model().conn(), project_id, amenbo_core::time::Timestamp::now())?;
+    trigger_list_dto(&store, list)
+}
+
+/// The list in its wire shape, with the name of the role each condition counts the tasks
+/// of read beside it — what the condition column names.
+fn trigger_list_dto(
+    store: &amenbo_core::Store,
+    list: automation_run::TriggerList,
+) -> Result<AutomationTriggerListDto, CmdError> {
+    let conn = store.read_model().conn();
+    let mut rows = Vec::with_capacity(list.rows.len());
+    for row in list.rows {
+        let condition_role_name = match row.trigger.condition.as_ref().and_then(|c| c.role_id) {
+            Some(id) => read::automation_role(conn, id)?.map(|role| role.name),
+            None => None,
+        };
+        rows.push(AutomationTriggerRowDto {
+            project_id: row.project_id,
+            project_name: row.project_name,
+            automation_id: row.automation_id,
+            automation_name: row.automation_name,
+            role_name: row.role_name,
+            condition_role_name,
+            trigger: row.trigger.into(),
+            starts_on_time: row.starts_on_time,
+            held: row.held.map(Into::into),
+            pending: row.pending,
+            at_run_limit: row.at_run_limit,
+            run_limit: row.run_limit,
+            met_while_held: row.met_while_held,
+        });
+    }
+    Ok(AutomationTriggerListDto {
+        rows,
+        all_projects_hold: list.all_projects_hold.map(Into::into),
+        projects: list
+            .projects
+            .into_iter()
+            .map(|p| AutomationTriggerProjectDto {
+                project_id: p.project_id,
+                project_name: p.project_name,
+                hold: p.hold.map(Into::into),
+                tally: p.tally.into(),
+            })
+            .collect(),
+        tally: list.tally.into(),
+    })
 }
 
 /// **How many tasks a trigger's condition counts now, as it is typed** — before it is saved, so the
@@ -5803,6 +5863,58 @@ mod tests {
             }))
             .is_err(),
             "a kind core does not know is refused"
+        );
+    }
+
+    /// **Every trigger is listed, and counted project by project** (`AMB-D-1275`) — the count a
+    /// project's tab in the workspace carries. Two triggers, one starting on time and one on a
+    /// condition, are both counted as on (`AMB-D-1276`); one switched off moves to the off count and is
+    /// still listed.
+    #[test]
+    fn every_trigger_is_listed_and_counted_by_project() {
+        let _env = env_guard();
+        let tmp = amenbo_scratch::scratch("automation-trigger-list");
+        std::env::set_var("AMENBO_HOME", &tmp);
+        let (project_id, automation_id) = {
+            let mut store = amenbo_core::Store::open().unwrap();
+            let project = store
+                .project_add(amenbo_core::ops::project::NewProject {
+                    name: "Listed".into(),
+                    view: amenbo_core::model::View::List,
+                    notes: String::new(),
+                    color: None,
+                })
+                .unwrap();
+            let id = store.automation_add(project.id, NewAutomation { name: "Dev".into(), ..Default::default() }).unwrap().id;
+            (project.id, id)
+        };
+        let input = |v: serde_json::Value| serde_json::from_value::<AutomationTriggerInputDto>(v).expect("reads");
+        let listed = |project: Option<i64>| serde_json::to_value(automation_trigger_list(project).unwrap()).expect("json");
+        assert_eq!(listed(None)["rows"], serde_json::json!([]), "none written yet");
+        assert_eq!(listed(None)["projects"], serde_json::json!([]), "no project carries one");
+
+        for (name, when) in [("受信箱", serde_json::json!({ "kind": "every", "minutes": 30 })), ("点検", serde_json::json!({ "kind": "idle" }))] {
+            automation_trigger_add(
+                automation_id,
+                input(serde_json::json!({ "name": name, "when": when, "task": { "kind": "fixed", "title": "見る", "notes": "" } })),
+            )
+            .unwrap();
+        }
+        let list = listed(None);
+        assert_eq!(list["rows"].as_array().map(Vec::len), Some(2));
+        assert_eq!(list["rows"][0]["startsOnTime"], true);
+        assert_eq!(list["rows"][1]["startsOnTime"], false);
+        assert_eq!(list["projects"][0]["projectId"], project_id);
+        assert_eq!(list["projects"][0]["tally"]["on"], 2, "the one on a condition is counted too");
+        assert_eq!(list["tally"]["on"], 2);
+
+        let idle = automation_detail(automation_id).unwrap().expect("the automation").triggers[1].id;
+        automation_trigger_set_enabled(idle, false).unwrap();
+        let list = listed(None);
+        assert_eq!(list["rows"][1]["held"], serde_json::json!({ "kind": "disabled" }), "switched off is still listed");
+        assert_eq!(
+            (list["projects"][0]["tally"]["on"].clone(), list["projects"][0]["tally"]["off"].clone()),
+            (serde_json::json!(1), serde_json::json!(1)),
         );
     }
 

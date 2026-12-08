@@ -650,6 +650,7 @@ export const th: Translation = {
     "pane.size.whole": "1/1", "pane.size.half": "1/2 แนวตั้ง", "pane.size.halfDown": "1/2 แนวนอน",
     "pane.size.quarter": "1/4", "pane.size.sixth": "1/6", "pane.size.eighth": "1/8",
     "face.panes.other": "{n} บาน",
+    "face.triggersOn.other": "เริ่มเอง {n} รายการ",
     "face.pages": "หน้า",
     "face.page": "หน้า {n}",
     "face.order": "ย้ายบานหน้าต่างไปหน้าอื่น",

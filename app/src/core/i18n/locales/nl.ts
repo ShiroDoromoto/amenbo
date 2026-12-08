@@ -648,6 +648,7 @@ export const nl: Translation = {
     "pane.size.whole": "1/1", "pane.size.half": "1/2 hoog", "pane.size.halfDown": "1/2 breed",
     "pane.size.quarter": "1/4", "pane.size.sixth": "1/6", "pane.size.eighth": "1/8",
     "face.panes.one": "{n} deelvenster", "face.panes.other": "{n} deelvensters",
+    "face.triggersOn.one": "{n} start vanzelf", "face.triggersOn.other": "{n} starten vanzelf",
     "face.pages": "Pagina's",
     "face.page": "Pagina {n}",
     "face.order": "Een deelvenster naar een andere pagina verplaatsen",

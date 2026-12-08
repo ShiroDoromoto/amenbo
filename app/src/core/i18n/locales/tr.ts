@@ -648,6 +648,7 @@ export const tr: Translation = {
     "pane.size.whole": "1/1", "pane.size.half": "1/2 dikey", "pane.size.halfDown": "1/2 yatay",
     "pane.size.quarter": "1/4", "pane.size.sixth": "1/6", "pane.size.eighth": "1/8",
     "face.panes.one": "{n} bölme", "face.panes.other": "{n} bölme",
+    "face.triggersOn.one": "{n} kendiliğinden başlar", "face.triggersOn.other": "{n} kendiliğinden başlar",
     "face.pages": "Sayfalar",
     "face.page": "Sayfa {n}",
     "face.order": "Bir bölmeyi başka sayfaya taşı",

@@ -755,6 +755,10 @@ const ui = {
   // (`app/src/shell/ProjectTabs.tsx`). As words rather than a bare digit: what stands beside the
   // number is a name, so nothing but this says what the number counts.
   "face.panes.one": "{n} pane", "face.panes.other": "{n} panes",
+  // What starts on its own in a project, read out with its name on its tab after the panes
+  // (`app/src/shell/ProjectTabs.tsx`, `AMB-D-1275`): the triggers switched on, whatever holds
+  // them back. It is joined to the rest with `face.tabPanes`, the same pause the panes take.
+  "face.triggersOn.one": "starts {n} on its own", "face.triggersOn.other": "starts {n} on their own",
   "face.pages": "Pages",
   "face.page": "Page {n}",
   // Moving a pane to another page (`app/src/shell/PaneOrder.tsx`). The button carries only an icon,

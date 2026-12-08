@@ -50,7 +50,7 @@ import type { PtySessionDto } from "../bindings/bindings";
 import { inTauri } from "../core/snapshot";
 import { errText, t, tf } from "../core/i18n";
 import { builtinWord } from "../core/builtinWords";
-import { fetchLiveLaunches, fetchLiveRuns, fetchRunCards, useRunCards } from "../core/automations";
+import { fetchLiveLaunches, fetchLiveRuns, fetchRunCards, useRunCards, useTriggerList } from "../core/automations";
 import { useQuery } from "../core/query";
 import { roomWaitState, roundOf, runSayOf, waitingState } from "../core/runWords";
 import { focusTerminal, pasteIntoTerminal, quotedPaths } from "../talk/terminal";
@@ -418,6 +418,13 @@ export function WorkspaceFace({
 
   const projects = dataAdapter.listProjects();
   const bound = useBoundFolders(layout.project);
+  // How many triggers each project has switched on, for its tab (`./ProjectTabs`, `AMB-D-1275`). It is
+  // every project's, because a project nobody has open is the one whose run would come as a surprise.
+  const triggerList = useTriggerList(null);
+  const triggersOn = useMemo(
+    () => new Map((triggerList?.projects ?? []).map((p) => [p.projectId, p.tally.on])),
+    [triggerList],
+  );
 
   // The frames a person has just asked for a terminal in. It is a ref rather than state because it is
   // read at the moment a pane is put up and never drawn: a frame that has had its terminal started is
@@ -2272,6 +2279,7 @@ export function WorkspaceFace({
           <ProjectTabs
             layout={layout}
             projects={projects}
+            triggers={triggersOn}
             compact={tabsCompact}
             onCompact={wantCompact}
             onProject={takeProject}

@@ -663,6 +663,7 @@ export const pl: Translation = {
     "pane.size.whole": "1/1", "pane.size.half": "1/2 pionowo", "pane.size.halfDown": "1/2 poziomo",
     "pane.size.quarter": "1/4", "pane.size.sixth": "1/6", "pane.size.eighth": "1/8",
     "face.panes.one": "{n} panel", "face.panes.few": "{n} panele", "face.panes.many": "{n} paneli", "face.panes.other": "{n} panelu",
+    "face.triggersOn.one": "{n} uruchamia się samo", "face.triggersOn.few": "{n} uruchamiają się same", "face.triggersOn.many": "{n} uruchamia się samo", "face.triggersOn.other": "{n} uruchamia się samo",
     "face.pages": "Strony",
     "face.page": "Strona {n}",
     "face.order": "Przenieś panel na inną stronę",

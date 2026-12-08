@@ -77,6 +77,8 @@ export type Nav = {
   action?: number;
   builtin?: string;
   placement?: number;
+  /** The trigger that build screen arrives with its card open — pressed on the "triggers" tab. */
+  trigger?: number;
   /** On a project: the axis its classification panel opens on (`openDimension`). */
   dimension?: number;
   nth?: number;

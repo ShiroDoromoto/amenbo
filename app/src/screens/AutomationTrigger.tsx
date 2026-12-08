@@ -467,7 +467,7 @@ function Part({ no, title, children }: { no: number; title: string; children: Re
 }
 
 /** How often an "every" trigger is asked, in the largest unit the minutes divide into. */
-function everyLine(minutes: number): string {
+export function everyLine(minutes: number): string {
   if (minutes % 1440 === 0) return tf("auto.side.everyDays", { days: minutes / 1440 });
   if (minutes % 60 === 0) return tf("auto.side.everyHours", { hours: minutes / 60 });
   return tf("auto.side.every", { minutes });
@@ -478,7 +478,10 @@ function everyLine(minutes: number): string {
  * (`filterValueLabel`): the values one key takes are joined by "/", the keys and the role the tasks
  * are worked under stand side by side. Empty where every task is counted.
  */
-function countedWords(condition: AutomationTriggerConditionDto, roles: readonly AutomationRoleDto[]): string {
+export function countedWords(
+  condition: AutomationTriggerConditionDto,
+  roles: readonly Pick<AutomationRoleDto, "id" | "name">[],
+): string {
   const groups: string[] = [];
   for (const part of condition.filter.split(/\s+/)) {
     const at = part.indexOf(":");

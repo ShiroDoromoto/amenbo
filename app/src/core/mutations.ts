@@ -154,6 +154,10 @@ export const ACK_WATCHERS: Readonly<Record<string, AckWatcher>> = {
   // (`core/automations`).
   automation: (_k, scopes) => scopes.has("automations"),
   automationLaunchCheck: (_k, scopes) => scopes.has("automations"),
+  // Every trigger as the "triggers" tab lists it (`core/automations`): switching one and holding the
+  // triggers ack with "automations", a press on a run with "automationRuns", a task with "tasks".
+  automationTriggers: (_k, scopes) =>
+    scopes.has("automations") || scopes.has("automationRuns") || scopes.has("tasks"),
   // How many tasks a trigger's condition counts as it is typed (`core/automations`): a task written
   // here moves it, and so does a role of the automation going away.
   automationTriggerCount: (_k, scopes) => scopes.has("tasks") || scopes.has("automations"),

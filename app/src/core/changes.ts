@@ -138,8 +138,9 @@ const DATASET_SCOPES: Readonly<Record<string, readonly string[]>> = {
   // A pending start a trigger wrote for a role started by a trigger waits for a seat in a run, so it
   // folds to the scope of the "running" tab, as the runs do.
   automation_pending_start: ["automationRuns"],
-  // The triggers held, of every project or of one. No screen reads the hold yet, so it is folded to nothing.
-  automation_trigger_hold: [],
+  // The triggers held, of every project or of one. The "triggers" tab reads the hold with the triggers,
+  // as the CLI's `trigger-pause` writes it.
+  automation_trigger_hold: ["automations"],
   // A run being launched, moving on or ending moves the row the "running" tab draws for it.
   automation_run: ["automationRuns"],
   // The stretch a run is spending on one task, and each step it opens. Both move what the "running"

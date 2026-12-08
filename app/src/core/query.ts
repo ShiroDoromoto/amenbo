@@ -194,6 +194,10 @@ export const SCOPE_WATCHERS: Readonly<Record<string, readonly string[]>> = {
   automations: ["automations"],
   automation: ["automations"],
   automationLaunchCheck: ["automations"],
+  // Every trigger as the "triggers" tab lists it: a trigger written or switched and a hold of the
+  // triggers fold to "automations", a launch paused and a start waiting to "automationRuns", and the
+  // tasks a condition counts to "tasks".
+  automationTriggers: ["automations", "automationRuns", "tasks"],
   // How many tasks a trigger's condition counts as it is typed: the tasks move it, and so does a
   // role of the automation going away.
   automationTriggerCount: ["tasks", "automations"],

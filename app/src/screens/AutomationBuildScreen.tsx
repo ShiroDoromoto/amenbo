@@ -231,7 +231,7 @@ const TABS: { id: Tab; label: () => string }[] = [
 ];
 
 export function AutomationBuildScreen({
-  id, projectId, workspaceOpen, openingBox, onBack, onOpenAction, onGoToRun,
+  id, projectId, workspaceOpen, openingBox, openingTrigger, onBack, onOpenAction, onGoToRun,
 }: {
   id: number;
   /** Whose project this automation is — what the machine is asked about, and where its folders are. */
@@ -245,6 +245,9 @@ export function AutomationBuildScreen({
   /** The box to arrive with pressed — the one a run stopped at, sent here from its pane
    *  (`AMB-T-5539`). */
   openingBox?: number;
+  /** The trigger whose card to arrive with open — one pressed on the "triggers" tab, which lists every
+   *  project's (`./TriggersTab`). */
+  openingTrigger?: number;
   onBack: () => void;
   /** Go to one library action's own build screen, full screen — the press over the one opened here. */
   onOpenAction: (actionId: number) => void;
@@ -283,8 +286,11 @@ export function AutomationBuildScreen({
   const [roleId, setRoleId] = useState<number | null>(null);
   const role = automation?.roles.find((one) => one.id === roleId) ?? automation?.roles[0];
   // The trigger whose card stands beside the roles: one written, by its id, or a new one, aimed at the
-  // role it was added from. One taken away meanwhile closes its card.
-  const [triggerOpen, setTriggerOpen] = useState<{ id: number } | { new: number | undefined } | null>(null);
+  // role it was added from. One taken away meanwhile closes its card. None is open on arrival but the
+  // one pressed on the "triggers" tab.
+  const [triggerOpen, setTriggerOpen] = useState<{ id: number } | { new: number | undefined } | null>(
+    openingTrigger === undefined ? null : { id: openingTrigger },
+  );
   const openTrigger =
     triggerOpen === null || "new" in triggerOpen
       ? undefined

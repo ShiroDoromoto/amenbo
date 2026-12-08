@@ -1660,7 +1660,6 @@ export const zhHant: Translation = {
     "auto.run.priority.discard": "放棄變更",
     "auto.run.priority.apply": "套用",
     "auto.run.priority.applying": "正在套用…",
-    "auto.run.roles.rank": "第 {n}",
     "auto.run.roles.holdHelp": "進行中的任務會做完，不再領取新任務。",
     "auto.run.roles.releaseHelp": "已停止的席位重新開始領取待開始的任務。",
     "auto.run.roles.pausedHelp": "整個執行暫停期間不可用。",

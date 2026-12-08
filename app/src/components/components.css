@@ -2974,19 +2974,14 @@ body.dragging-row .priolist__row { cursor: grabbing; }
 .runroles__desk[data-state="stop"] { border-color: var(--c-stop); }
 .runroles__desk[data-state="stall"] { border-color: var(--c-heed); }
 .runroles__desk[data-held] { border-style: dashed; }
-/* The head, on one line within the desk whatever the width: the role's name, its place in the ranking,
-   how many are at work of the headcount ("2 / 3", said whole on hover), the squares and the "⋯". Only the
-   name gives up its room, down to an ellipsis, so the rest stays inside the desk. */
+/* The head, on one line within the desk whatever the width: the role's name, how many are at work of
+   the headcount ("2 / 3", said whole on hover), the squares and the "⋯". Only the name gives up its
+   room, down to an ellipsis, so the rest stays inside the desk. */
 .runroles__head { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; min-width: 0; }
 .runroles__head > .identicon { flex: none; }
 .runroles__name {
   flex: 0 1 auto; min-width: 2em; overflow: hidden; text-overflow: ellipsis;
   font-weight: var(--fw-bold); white-space: nowrap;
-}
-/* Its place in the launch's ranking, where the launch ranks its roles: a ring in the accent. */
-.runroles__rank {
-  flex: none; padding: 0 8px; border: var(--border-w) solid var(--c-accent); border-radius: 999px; line-height: 18px;
-  color: var(--c-accent-text); font-size: var(--fs-xs); white-space: nowrap; font-variant-numeric: tabular-nums;
 }
 /* "Stops after the task", on a line of its own under the head, so it takes no room from the name. */
 .runroles__held {

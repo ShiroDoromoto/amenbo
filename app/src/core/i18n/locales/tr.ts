@@ -1658,7 +1658,6 @@ export const tr: Translation = {
     "auto.run.priority.discard": "Değişiklikleri geri al",
     "auto.run.priority.apply": "Uygula",
     "auto.run.priority.applying": "Uygulanıyor…",
-    "auto.run.roles.rank": "{n}.",
     "auto.run.roles.holdHelp": "Süren görevler sonuna kadar yürür, yeni görev alınmaz.",
     "auto.run.roles.releaseHelp": "Durdurulan koltuklar bekleyen görevleri yeniden almaya başlar.",
     "auto.run.roles.pausedHelp": "Tüm çalıştırma duraklatılmışken kullanılamaz.",

@@ -1905,7 +1905,6 @@ const ui = {
   "auto.run.priority.discard": "Discard changes",
   "auto.run.priority.apply": "Apply",
   "auto.run.priority.applying": "Applying…",
-  "auto.run.roles.rank": "#{n}",
   "auto.run.roles.holdHelp": "Tasks in progress run to the end, and no new task is taken.",
   "auto.run.roles.releaseHelp": "The stopped seats start taking tasks waiting to be started again.",
   "auto.run.roles.pausedHelp": "Not available while the whole run is paused.",

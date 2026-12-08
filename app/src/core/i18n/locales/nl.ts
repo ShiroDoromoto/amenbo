@@ -1658,7 +1658,6 @@ export const nl: Translation = {
     "auto.run.priority.discard": "Wijzigingen verwerpen",
     "auto.run.priority.apply": "Toepassen",
     "auto.run.priority.applying": "Wordt toegepast…",
-    "auto.run.roles.rank": "Nr. {n}",
     "auto.run.roles.holdHelp": "Lopende taken worden afgemaakt, er worden geen nieuwe taken opgepakt.",
     "auto.run.roles.releaseHelp": "De gestopte plekken pakken weer wachtende taken op.",
     "auto.run.roles.pausedHelp": "Niet beschikbaar zolang de hele run gepauzeerd is.",

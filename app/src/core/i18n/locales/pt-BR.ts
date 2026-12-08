@@ -1671,7 +1671,6 @@ export const ptBR: Translation = {
     "auto.run.priority.discard": "Descartar alterações",
     "auto.run.priority.apply": "Aplicar",
     "auto.run.priority.applying": "Aplicando…",
-    "auto.run.roles.rank": "Nº {n}",
     "auto.run.roles.holdHelp": "As tarefas em andamento vão até o fim, e nenhuma tarefa nova é pega.",
     "auto.run.roles.releaseHelp": "Os postos parados voltam a pegar tarefas aguardando início.",
     "auto.run.roles.pausedHelp": "Indisponível enquanto toda a execução está pausada.",

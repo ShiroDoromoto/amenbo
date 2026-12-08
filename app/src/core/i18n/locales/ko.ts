@@ -1655,7 +1655,6 @@ export const ko: Translation = {
     "auto.run.priority.discard": "변경 취소",
     "auto.run.priority.apply": "적용",
     "auto.run.priority.applying": "적용 중…",
-    "auto.run.roles.rank": "{n}순위",
     "auto.run.roles.holdHelp": "진행 중인 작업은 끝까지 하고, 새 작업은 가져가지 않습니다.",
     "auto.run.roles.releaseHelp": "멈춘 자리가 대기 중인 작업을 다시 가져가기 시작합니다.",
     "auto.run.roles.pausedHelp": "실행 전체가 일시 중지된 동안에는 쓸 수 없습니다.",

@@ -1660,7 +1660,6 @@ export const zhHans: Translation = {
     "auto.run.priority.discard": "放弃更改",
     "auto.run.priority.apply": "应用",
     "auto.run.priority.applying": "正在应用…",
-    "auto.run.roles.rank": "第 {n}",
     "auto.run.roles.holdHelp": "进行中的任务会做完，不再领取新任务。",
     "auto.run.roles.releaseHelp": "已停止的席位重新开始领取待开始的任务。",
     "auto.run.roles.pausedHelp": "整个运行暂停期间不可用。",

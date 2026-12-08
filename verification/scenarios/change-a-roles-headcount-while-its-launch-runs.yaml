@@ -228,6 +228,9 @@ steps_gui:
     with:
       target: auto
 
+  # An automation never saved cannot be started: the run goes on a saved version.
+  - { type: action, domain: automation, op: save, with: { target: auto } }
+
   - type: action
     domain: automation
     op: start

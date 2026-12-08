@@ -4668,22 +4668,23 @@ impl Instructor {
             // The report made without the run's pane. The step's number is not on any screen — the
             // window hands it to the step's terminal and nowhere else — so it is read off the run's
             // own account, and the run's number off its row, the one place it is drawn outside the
-            // pane this road leaves shut.
+            // run's pane. A start stands that pane up in its project, so the road goes to another
+            // project before this, and the pane is not on screen while the report is made.
             //
             // It leaves by the done way out alone: any other is typed by its id, and the step's
-            // own text — the one place the ids are listed — is in the pane this road leaves shut.
+            // own text — the one place the ids are listed — is in the pane this road keeps off screen.
             //
             // Both lines carry `--actor human`: the shell that is up may sit in another project than
             // the run's, and the AI's facet reaches only the project its folder is tied to.
             (Domain::Automation, "done-outside-pane") => {
                 if arg_str(with, "exit").is_some() {
                     return Err(
-                        "`done-outside-pane` leaves by the done way out alone — another is typed by its id, and the step's text that lists the ids is in the pane this op leaves shut"
+                        "`done-outside-pane` leaves by the done way out alone — another is typed by its id, and the step's text that lists the ids is in the pane this op keeps off screen"
                             .to_string(),
                     );
                 }
                 format!(
-                    "Without opening the pane this run is drawn in, read the run's number off its row on the running tab of the automations the sidebar opens. Then, in the plain shell of the pane that is up in the workspace, type `amenbo automation run-show <run> --json --actor human`, putting that number where the command says `<run>`, and take the `id` under `step` in the last entry of `steps` — the step still running. Type `AMENBO_AUTOMATION_STEP=<step> amenbo automation step-done --report \"{}\" --actor human` with that id where the command says `<step>`, run it, and confirm the line comes back saying the step is done.",
+                    "Without going back to the pane this run is drawn in, read the run's number off its row on the running tab of the automations the sidebar opens. Then, in the plain shell of the pane that is up in the workspace, type `amenbo automation run-show <run> --json --actor human`, putting that number where the command says `<run>`, and take the `id` under `step` in the last entry of `steps` — the step still running. Type `AMENBO_AUTOMATION_STEP=<step> amenbo automation step-done --report \"{}\" --actor human` with that id where the command says `<step>`, run it, and confirm the line comes back saying the step is done.",
                     req(with, "report")?
                 )
             }
@@ -4731,9 +4732,10 @@ impl Instructor {
                 desk_menu(req(with, "role")?)
             ),
             // While the launch is paused as a whole, the item is shut and says why, rather than being
-            // pressed and turned away.
+            // pressed and turned away. The whole pause is shown on the launch's header and its seats,
+            // not on the desk, so no tag is asked of the desk here.
             (Domain::Automation, op @ ("launch-role-hold" | "launch-role-release")) if with.contains_key("refused") => format!(
-                "{}. In the menu, find the item \"{}\" shut, saying \"Not available while the whole run is paused.\" under it, and the desk's head already carrying the tag \"Stop after the task\" beside its name. Press Esc to close the menu without pressing anything.",
+                "{}. In the menu, find the item \"{}\" shut, saying \"Not available while the whole run is paused.\" under it. Press Esc to close the menu without pressing anything.",
                 desk_menu(req(with, "role")?),
                 if op == "launch-role-hold" { "Stop after the task" } else { "Resume" }
             ),
@@ -4746,7 +4748,8 @@ impl Instructor {
                 desk_menu(req(with, "role")?)
             ),
             // The press beside a row of the list the sidebar opens — beside it, not inside it, so it
-            // starts the run rather than going to the project.
+            // starts the run rather than opening the automation. The start then takes the workspace to
+            // the run's project, where its pane stands.
             (Domain::Automation, "start-from-list") => {
                 hands_nothing_at_start(with)?;
                 format!(
@@ -6926,8 +6929,9 @@ impl Instructor {
             // the bar while none has a task; no seat's row, no terminal and no button to open one.
             (Domain::Automation, "launch-pane") => "In the workspace, confirm a pane is standing for this automation's launch, headed with the chip saying it is automatic, the automation's name and the chip saying \"Running\", with no row of a run under that header and no terminal or button to open one in it, and that its body is the roles of the launch — each role on the bar under the desks, by its name and its headcount.".to_string(),
             // One role of the launch, read off its desk (`app/src/shell/RunPicture.tsx`, `DeskView` and
-            // `deskLetGo`): the count of seats working out of the headcount on its head, the note of the
-            // seats still to go under it, and the tag a role stopped after the task carries. The note is
+            // `deskLetGo`): the count of seats working out of the headcount on its head, as "2 / 3" with
+            // a square per seat beside it, the note of the seats still to go under it, and the tag a role
+            // stopped after the task carries on the line under its head. The note is
             // drawn only while there is something to say, so a road that names the numbers is also
             // saying it is not there. The default headcount is said in the desk's "⋯" menu alone, beside
             // the stepper, with the way back to it where the two differ.
@@ -6944,8 +6948,8 @@ impl Instructor {
                 let held = with.get("held").and_then(|v| v.as_bool());
                 let mut said: Vec<String> = Vec::new();
                 match (under_way, headcount) {
-                    (Some(u), Some(h)) => said.push(format!("its head says \"{u} / {h} working\"")),
-                    (None, Some(h)) => said.push(format!("the count on its head ends \"/ {h} working\"")),
+                    (Some(u), Some(h)) => said.push(format!("its head says \"{u} / {h}\", with a square beside it for each seat")),
+                    (None, Some(h)) => said.push(format!("the count on its head ends \"/ {h}\"")),
                     (Some(_), None) => return Err("`under_way` is read beside the headcount on the desk's head — name `headcount` too".to_string()),
                     (None, None) => {}
                 }
@@ -6974,8 +6978,8 @@ impl Instructor {
                     }
                 }
                 match held {
-                    Some(true) => said.push("its head carries the tag \"Stop after the task\" beside its name, and each seat at work says \"Stops after this task\"".to_string()),
-                    Some(false) => said.push("no tag saying \"Stop after the task\" stands beside its name".to_string()),
+                    Some(true) => said.push("the line under its head carries the tag \"Stop after the task\", and each seat at work says \"Stops after this task\"".to_string()),
+                    Some(false) => said.push("no tag saying \"Stop after the task\" stands on the line under its head".to_string()),
                     None => {}
                 }
                 let said = match said.is_empty() {

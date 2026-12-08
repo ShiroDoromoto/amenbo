@@ -1857,3 +1857,25 @@ fn a_trigger_that_could_not_start_keeps_when_and_why() {
     assert_eq!(still.last_refused, Some(why), "a store held is not the trigger's failure");
     fs::remove_dir_all(&dir).ok();
 }
+
+/// **The list of the triggers is the bound project's alone under a narrowed reach** (`AMB-D-1277`):
+/// left out, the project is the bound one, listed with its hold even where it carries no trigger, and
+/// naming another is `out_of_reach`. A human with no project named reads every project's.
+#[test]
+fn the_list_of_the_triggers_narrows_to_the_bound_project() {
+    let (mut s, dir) = fresh_store("trigger-list-reach");
+    let a = s.project_add(project("PJ A")).unwrap();
+    let b = s.project_add(project("PJ B")).unwrap();
+
+    let every = s.automation_trigger_list(None).unwrap();
+    assert!(every.projects.is_empty(), "a human with no project named lists every project's: {every:?}");
+    let one = s.automation_trigger_list(Some(b.id)).unwrap();
+    assert_eq!(one.projects.iter().map(|p| p.project_id).collect::<Vec<_>>(), vec![b.id]);
+
+    let ai = s.with_reach(crate::reach::Reach::binding(a.id));
+    let mine = ai.automation_trigger_list(None).unwrap();
+    assert_eq!(mine.projects.iter().map(|p| p.project_id).collect::<Vec<_>>(), vec![a.id], "the bound one");
+    let refused = ai.automation_trigger_list(Some(b.id));
+    assert!(matches!(refused, Err(crate::error::Error::OutOfReach(_))), "{refused:?}");
+    fs::remove_dir_all(&dir).ok();
+}

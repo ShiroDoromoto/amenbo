@@ -1001,6 +1001,81 @@ fn skip_next_moves_the_next_time_of_a_trigger_on_time_on_by_one_every() {
     }
 }
 
+/// **`trigger-list` reads the triggers of every project, or of one, and an AI its own project's**: on and
+/// off, one that starts on time beside one that fires on a condition, what holds each back, the holds of
+/// the triggers and the count of them. A human names one project with `--project`, this command's or
+/// the global one; an AI names none — not even its own — and reads its bound project's alone.
+#[test]
+fn trigger_list_reads_every_project_or_one_and_an_ai_its_own() {
+    let cli = Cli::new();
+    cli.run(&["init", "--name", "tester"]);
+    let bound = cli.bound_project();
+    let other = id_str(&cli.json(&["project", "add", "--name", "Other", "--json"])["project"]["id"]);
+    let a_trigger = |project: &str, when: &[&str]| -> (String, String) {
+        let a = id_of(&cli.json(&["automation", "add", "--project", project, "--name", "A", "--failures-to", "human", "--json"]), "automation");
+        a_start(&cli, &a, "take_task");
+        let added = cli.json(&[&["automation", "trigger", a.as_str()][..], when, &["--title", "x", "--json"][..]].concat());
+        (a, id_of(&added, "automation_trigger"))
+    };
+    let (mine, on_time) = a_trigger(&bound, &["--every", "60"]);
+    let off = id_of(&cli.json(&["automation", "trigger", &mine, "--every", "30", "--title", "y", "--json"]), "automation_trigger");
+    cli.json(&["automation", "trigger", "--trigger", &off, "--off", "--json"]);
+    let (_, on_condition) = a_trigger(&other, &["--if-tasks", "status:todo", "--fewer-than", "3"]);
+
+    let ids = |v: &Value| {
+        let mut ids: Vec<String> = v["rows"].as_array().expect("rows").iter().map(|r| id_str(&r["trigger"]["id"])).collect();
+        ids.sort();
+        ids
+    };
+    let sorted = |mut v: Vec<String>| {
+        v.sort();
+        v
+    };
+    let projects = |v: &Value| -> Vec<String> { v["projects"].as_array().expect("projects").iter().map(|p| id_str(&p["project_id"])).collect() };
+    let row = |v: &Value, id: &str| v["rows"].as_array().unwrap().iter().find(|r| id_str(&r["trigger"]["id"]) == id).cloned().expect("listed");
+
+    let every = cli.json(&["automation", "trigger-list", "--json"]);
+    assert_eq!(ids(&every), sorted(vec![on_time.clone(), off.clone(), on_condition.clone()]), "{every}");
+    assert_eq!(sorted(projects(&every)), sorted(vec![bound.clone(), other.clone()]), "{every}");
+    assert!(every["all_projects_hold"].is_null(), "nothing holds every project's: {every}");
+    assert!(every["projects"].as_array().unwrap().iter().all(|p| p["hold"].is_null()), "{every}");
+    assert_eq!((every["tally"]["on"].as_u64(), every["tally"]["off"].as_u64()), (Some(2), Some(1)), "{every}");
+    assert_eq!(row(&every, &on_time)["starts_on_time"], true, "{every}");
+    assert_eq!(row(&every, &on_condition)["starts_on_time"], false, "{every}");
+    assert_eq!(row(&every, &on_time)["held"]["kind"], "never_saved", "{every}");
+    assert_eq!(row(&every, &off)["held"]["kind"], "disabled", "{every}");
+
+    let (text, _) = cli.run(&["automation", "trigger-list"]);
+    assert!(text.contains("3 trigger(s) — every project: 2 on (0 paused), 1 off"), "{text}");
+    assert!(text.contains(&format!("trigger {on_time} on")) && text.contains("next start at"), "{text}");
+    assert!(text.contains(&format!("trigger {on_condition} on")) && text.contains("next looked at"), "{text}");
+    assert!(text.contains(&format!("trigger {off} off")), "{text}");
+    assert!(text.contains("held: its automation has never been saved"), "{text}");
+
+    for one in [
+        cli.json(&["automation", "trigger-list", "--project", &other, "--json"]),
+        cli.json(&["--project", &other, "automation", "trigger-list", "--json"]),
+    ] {
+        assert_eq!(ids(&one), vec![on_condition.clone()], "{one}");
+        assert_eq!(projects(&one), vec![other.clone()], "{one}");
+    }
+
+    let ai = cli.json(&["automation", "trigger-list", "--actor", "ai", "--json"]);
+    assert_eq!(ids(&ai), sorted(vec![on_time.clone(), off.clone()]), "an AI reads its own project's: {ai}");
+    assert_eq!(projects(&ai), vec![bound.clone()], "{ai}");
+    let (text, _) = cli.run(&["automation", "trigger-list", "--actor", "ai"]);
+    assert!(text.contains(&format!("2 trigger(s) — project {bound} ")), "{text}");
+    for args in [
+        vec!["automation", "trigger-list", "--project", bound.as_str(), "--actor", "ai", "--json"],
+        vec!["automation", "trigger-list", "--project", other.as_str(), "--actor", "ai", "--json"],
+        vec!["--project", other.as_str(), "automation", "trigger-list", "--actor", "ai", "--json"],
+    ] {
+        let (err, code) = cli.run_err(&args);
+        assert_ne!(code, 0, "{args:?} is a human's to name");
+        assert!(err.contains("out_of_reach"), "{args:?}: {err}");
+    }
+}
+
 /// **A trigger is named and files its task under one of its automation's roles**: `--name` and
 /// `--role` are read back by `show`, both left out leave it blank and with no role of its own (so
 /// it files under the automation's first role), another automation's role is refused, and neither

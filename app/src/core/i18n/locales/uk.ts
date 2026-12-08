@@ -341,6 +341,7 @@ export const uk: Translation = {
     "smartview.inbox": "Вхідні @я", "smartview.activity": "Активність",
     "smartview.due": "Терміни",
     "smartview.automations": "Автоматизації",
+    "smartview.automationsNext": "Наступний {at}",
     "smartview.dueStop": "Прострочено або термін сьогодні", "smartview.dueHeed": "Термін завтра",
     "mailbox.notifyTitle": "Вхідні Amenbo",
     "mailbox.notifyBody.one": "{n} елемент потребує вашої уваги",

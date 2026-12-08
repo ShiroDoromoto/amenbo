@@ -162,6 +162,34 @@ export function formatTimeOfDay(at: Date, locale: string = dateLocale()): string
   return dateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" }).format(at);
 }
 
+/** Whether two instants fall on the same day, on this machine's clock. */
+function sameDay(a: Date, b: Date): boolean {
+  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+}
+
+/**
+ * When something next happens, on the reader's clock: the time alone where it falls today, the day and
+ * the time otherwise — so "09:00" is never read as today's when it is tomorrow's.
+ */
+export function nextAtLabel(at: string, locale: string = dateLocale(), now: Date = new Date()): string {
+  const d = new Date(at);
+  if (!Number.isFinite(d.getTime())) return "";
+  return sameDay(d, now) ? formatTimeOfDay(d, locale) : formatDayTime(d, locale);
+}
+
+/**
+ * {@link nextAtLabel} cut to fit beside a name: the time alone where it falls today, the day alone
+ * otherwise. The day and the time together are wider than the space a row leaves beside its name, so
+ * whoever shows this one shows {@link nextAtLabel} where there is room for it (a tooltip, say).
+ */
+export function nextAtShort(at: string, locale: string = dateLocale(), now: Date = new Date()): string {
+  const d = new Date(at);
+  if (!Number.isFinite(d.getTime())) return "";
+  return sameDay(d, now)
+    ? formatTimeOfDay(d, locale)
+    : dateTimeFormat(locale, { month: "numeric", day: "numeric" }).format(d);
+}
+
 /** The calendar's month heading (month is 0..11, as in `getMonth`). */
 export function monthLabel(year: number, month: number, locale: string = dateLocale()): string {
   return dateTimeFormat(locale, { year: "numeric", month: "long", timeZone: "UTC" })

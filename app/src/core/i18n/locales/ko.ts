@@ -335,6 +335,7 @@ export const ko: Translation = {
     "smartview.inbox": "받은 편지함 @나", "smartview.activity": "활동",
     "smartview.due": "기한",
     "smartview.automations": "오토메이션",
+    "smartview.automationsNext": "다음 {at}",
     "smartview.dueStop": "기한 초과 또는 오늘 마감", "smartview.dueHeed": "내일 마감",
     "mailbox.notifyTitle": "Amenbo 받은 편지함", "mailbox.notifyBody.other": "확인이 필요한 항목이 {n}건 있습니다",
     "mailbox.notifyFailed": "시스템 알림을 띄우지 못했습니다(시스템 설정에서 Amenbo 알림을 허용하세요)",

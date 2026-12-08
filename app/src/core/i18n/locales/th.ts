@@ -338,6 +338,7 @@ export const th: Translation = {
     "smartview.inbox": "กล่องเข้า @ฉัน", "smartview.activity": "ความเคลื่อนไหว",
     "smartview.due": "กำหนดส่ง",
     "smartview.automations": "ออโตเมชัน",
+    "smartview.automationsNext": "ถัดไป {at}",
     "smartview.dueStop": "เลยกำหนดหรือครบกำหนดวันนี้", "smartview.dueHeed": "ครบกำหนดพรุ่งนี้",
     "mailbox.notifyTitle": "กล่องเข้า Amenbo", "mailbox.notifyBody.other": "มี {n} รายการรอให้คุณดู",
     "mailbox.notifyFailed": "แสดงการแจ้งเตือนของระบบไม่ได้ (อนุญาตการแจ้งเตือนของ Amenbo ในการตั้งค่าระบบ)",

@@ -336,6 +336,7 @@ export const de: Translation = {
     "smartview.inbox": "Eingang @ich", "smartview.activity": "Aktivität",
     "smartview.due": "Fällig",
     "smartview.automations": "Automationen",
+    "smartview.automationsNext": "Nächster {at}",
     "smartview.dueStop": "Überfällig oder heute fällig", "smartview.dueHeed": "Morgen fällig",
     "mailbox.notifyTitle": "Amenbo-Eingang",
     "mailbox.notifyBody.one": "{n} Eintrag braucht deine Aufmerksamkeit",

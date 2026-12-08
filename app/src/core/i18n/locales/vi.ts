@@ -338,6 +338,7 @@ export const vi: Translation = {
     "smartview.inbox": "Hộp thư @tôi", "smartview.activity": "Hoạt động",
     "smartview.due": "Hạn chót",
     "smartview.automations": "Tự động hoá",
+    "smartview.automationsNext": "Tiếp theo {at}",
     "smartview.dueStop": "Quá hạn hoặc đến hạn hôm nay", "smartview.dueHeed": "Đến hạn ngày mai",
     "mailbox.notifyTitle": "Hộp thư Amenbo", "mailbox.notifyBody.other": "{n} mục đang cần bạn để mắt tới",
     "mailbox.notifyFailed": "Không hiện được thông báo hệ thống (hãy cho phép thông báo của Amenbo trong cài đặt hệ thống)",

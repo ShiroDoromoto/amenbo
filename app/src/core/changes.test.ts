@@ -84,6 +84,14 @@ describe("foldScopes — folding datasets into invalidation scopes", () => {
     expect([...scopes]).toEqual(["automations"]);
   });
 
+  // A hold put on or taken off at the terminal moves which triggers are held back, and so when the
+  // next one starts — what the sidebar's automations row says — so it moves the triggers listed.
+  it("a hold of the triggers folds into automations (the triggers listed read it)", () => {
+    const { scopes, unknown } = foldScopes([row("automation_trigger_hold")]);
+    expect(unknown).toBe(false);
+    expect([...scopes]).toEqual(["automations"]);
+  });
+
   it("no changes means no scopes", () => {
     expect(foldScopes([])).toEqual({ scopes: new Set(), unknown: false });
   });

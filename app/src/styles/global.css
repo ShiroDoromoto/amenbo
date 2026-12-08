@@ -2780,6 +2780,16 @@ body.dragging-row { user-select: none; }
 /* The inbox's needs-attention badge: the accent colour carries "unread / needs a look". */
 .navitem__count--alert { background: var(--c-accent); color: var(--c-on-accent); font-weight: var(--fw-medium); }
 .navitem--active .navitem__count--alert { background: var(--c-accent); color: var(--c-on-accent); }
+/* When a trigger next starts, on the automations row: words rather than a count, so no round badge —
+   the accent's text colour alone, a size under the badges', which is what says it is something coming
+   rather than something waiting. The name comes first: beside it the name takes its full width and
+   the time gives way, cut short, where a column dragged narrow leaves room for only one of them.
+   Both start at their own width, and the time shrinks a thousand times as fast as the name. */
+.navitem__name--first { flex: 1 1 auto; }
+.navitem__next {
+  margin-left: auto; font-size: 11px; color: var(--c-accent-text);
+  flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 /* The due row warns on two steps at once, so its badges travel as a group. Only the group takes the
    auto margin: two of them side by side would each claim a share of the free space and drift apart. */
 .navitem__counts { margin-left: auto; display: flex; align-items: center; gap: var(--s-1); }

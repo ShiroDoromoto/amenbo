@@ -336,6 +336,7 @@ export const hi: Translation = {
     "smartview.inbox": "इनबॉक्स @मैं", "smartview.activity": "गतिविधि",
     "smartview.due": "नियत तिथि",
     "smartview.automations": "ऑटोमेशन",
+    "smartview.automationsNext": "अगला {at}",
     "smartview.dueStop": "समय बीत चुका या आज नियत", "smartview.dueHeed": "कल नियत",
     "mailbox.notifyTitle": "Amenbo इनबॉक्स", "mailbox.notifyBody.one": "{n} चीज़ आपके ध्यान की प्रतीक्षा में है", "mailbox.notifyBody.other": "{n} चीज़ें आपके ध्यान की प्रतीक्षा में हैं",
     "mailbox.notifyFailed": "OS की सूचना नहीं दिखाई जा सकी (सिस्टम सेटिंग में Amenbo की सूचनाएँ चालू करें)",

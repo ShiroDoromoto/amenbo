@@ -341,6 +341,7 @@ export const ru: Translation = {
     "smartview.inbox": "Входящие @я", "smartview.activity": "Активность",
     "smartview.due": "Сроки",
     "smartview.automations": "Автоматизации",
+    "smartview.automationsNext": "Следующий {at}",
     "smartview.dueStop": "Просрочено или срок сегодня", "smartview.dueHeed": "Срок завтра",
     "mailbox.notifyTitle": "Входящие Amenbo",
     "mailbox.notifyBody.one": "{n} элемент требует вашего внимания",

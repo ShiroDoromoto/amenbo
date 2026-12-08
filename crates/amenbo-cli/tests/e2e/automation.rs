@@ -3677,3 +3677,79 @@ fn a_clean_room_step_is_handed_mcp_servers() {
     let saved = cli.json(&["automation", "action-show", &action, "--saved", "--json"]);
     assert_eq!(saved["steps"][0]["mcp"].as_array().map(Vec::len), Some(2), "the saved version keeps both: {saved}");
 }
+
+/// **The triggers of a project are held and resumed by hand** (`AMB-D-1275`, `AMB-D-1277`):
+/// `trigger-pause` holds the bound project's for an hour, for today or until resumed, and answers with
+/// the hold; held again, it keeps when it began. `trigger-resume` takes it away, and answers null once
+/// nothing holds them. An AI holds and resumes its own project's only: `--all-projects` is a person's,
+/// and so is `--project`. How long is required, once.
+#[test]
+fn the_triggers_of_a_project_are_held_and_resumed() {
+    let cli = Cli::new();
+    cli.run(&["init", "--name", "tester"]);
+    let pid = cli.bound_project();
+
+    let hour = cli.json(&["automation", "trigger-pause", "--for", "1h", "--json"]);
+    assert_eq!(hour["action"], "automation.trigger-pause", "{hour}");
+    let hold = &hour["automation_trigger_hold"];
+    assert_eq!(id_str(&hold["project_id"]), pid, "{hour}");
+    assert!(hold["until"].is_string(), "an hour has an end: {hour}");
+    assert_eq!(hold["held_by_kind"], "human", "{hour}");
+    let (text, code) = cli.run(&["automation", "trigger-pause", "--for", "today"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains(&format!("✓ The triggers of project {pid} are held until ")), "{text}");
+    let today = cli.json(&["automation", "trigger-pause", "--for", "today", "--json"]);
+    assert_eq!(today["automation_trigger_hold"]["held_at"], hold["held_at"], "a hold moved keeps when it began: {today}");
+
+    // An AI holds its own project's, until it resumes them.
+    let mine = cli.json(&["automation", "trigger-pause", "--until-resume", "--actor", "ai", "--json"]);
+    assert_eq!(id_str(&mine["automation_trigger_hold"]["project_id"]), pid, "{mine}");
+    assert!(mine["automation_trigger_hold"]["until"].is_null(), "{mine}");
+    assert_eq!(mine["automation_trigger_hold"]["held_by_kind"], "ai", "{mine}");
+
+    // How long is asked for, and once.
+    for args in [
+        &["automation", "trigger-pause"][..],
+        &["automation", "trigger-pause", "--for", "1h", "--until-resume"][..],
+        &["automation", "trigger-pause", "--for", "2h"][..],
+    ] {
+        let (err, code) = cli.run_err(args);
+        assert_eq!(code, 2, "{args:?}: {err}");
+    }
+
+    // Every project's is a person's, and so is naming a project.
+    for args in [
+        &["automation", "trigger-pause", "--for", "1h", "--all-projects", "--actor", "ai", "--json"][..],
+        &["automation", "trigger-resume", "--all-projects", "--actor", "ai", "--json"][..],
+    ] {
+        let (err, code) = cli.run_err(args);
+        assert_ne!(code, 0, "{args:?}: {err}");
+        assert!(err.contains("ai_guardrail"), "{args:?}: {err}");
+    }
+    let (err, code) =
+        cli.run_err(&["--project", &pid, "automation", "trigger-pause", "--for", "1h", "--actor", "ai", "--json"]);
+    assert_ne!(code, 0, "{err}");
+    assert!(err.contains("out_of_reach"), "{err}");
+    let (err, code) = cli.run_err(&["--project", &pid, "automation", "trigger-pause", "--for", "1h", "--all-projects", "--json"]);
+    assert_ne!(code, 0, "{err}");
+    assert!(err.contains("--all-projects and --project"), "{err}");
+
+    // A person holds every project's, and names a project with --project.
+    let all = cli.json(&["automation", "trigger-pause", "--for", "1h", "--all-projects", "--json"]);
+    assert!(all["automation_trigger_hold"]["project_id"].is_null(), "{all}");
+    let named = cli.json(&["--project", &pid, "automation", "trigger-pause", "--until-resume", "--json"]);
+    assert_eq!(id_str(&named["automation_trigger_hold"]["project_id"]), pid, "{named}");
+
+    // Resumed, the project's hold is taken away; asked again, nothing holds them.
+    let resumed = cli.json(&["automation", "trigger-resume", "--actor", "ai", "--json"]);
+    assert_eq!(resumed["action"], "automation.trigger-resume", "{resumed}");
+    assert_eq!(id_str(&resumed["automation_trigger_hold"]["project_id"]), pid, "{resumed}");
+    let again = cli.json(&["automation", "trigger-resume", "--actor", "ai", "--json"]);
+    assert!(again["automation_trigger_hold"].is_null(), "{again}");
+    let (text, code) = cli.run(&["automation", "trigger-resume"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains(&format!("Nothing held the triggers of project {pid}")), "{text}");
+    let every = cli.json(&["automation", "trigger-resume", "--all-projects", "--json"]);
+    assert!(every["automation_trigger_hold"]["project_id"].is_null(), "{every}");
+    assert!(every["automation_trigger_hold"].is_object(), "{every}");
+}

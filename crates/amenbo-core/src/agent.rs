@@ -455,6 +455,8 @@ commands! {
     AutomationLaunchRoleHold => "automation launch-role-hold",
     AutomationLaunchRoleRelease => "automation launch-role-release",
     AutomationLaunchStop => "automation launch-stop",
+    AutomationTriggerPause => "automation trigger-pause",
+    AutomationTriggerResume => "automation trigger-resume",
     AutomationStepOut => "automation step-out",
     AutomationStepDone => "automation step-done",
     AutomationActionAdd => "automation action-add",
@@ -1294,7 +1296,7 @@ fn capabilities() -> Value {
             &["hard-erase comment", "hard-erase decision-comment", "hard-erase decision"],
         ),
         cap(
-            "Build an automation — its library of actions, their steps, their placements on a picture, and the settings each answers. Changes go into a draft that `automation action-save` and `automation save` version; only `automation place-version` moves a placement on",
+            "Build an automation — its library of actions, their steps, their placements on a picture, and the settings each answers. Changes go into a draft until saved; a placement keeps its version until moved",
             &[
                 "automation add", "automation import", "automation update", "automation trigger", "automation stop", "automation rm",
                 "automation place-add", "automation place-rm", "automation place-version",
@@ -1311,7 +1313,7 @@ fn capabilities() -> Value {
             ],
         ),
         cap(
-            "Read automations back — a project's, one in full, its library, an action's contents, one exported for another project, and the triggers and their holds",
+            "Read automations back — a project's, one in full, its library, an action's contents, an export for another project, its triggers and holds",
             &["automation list", "automation show", "automation export", "automation action-list", "automation action-show", "automation builtin-list", "automation role-list", "automation trigger-list"],
         ),
         cap(
@@ -1319,8 +1321,8 @@ fn capabilities() -> Value {
             &["automation run-list", "automation run-show"],
         ),
         cap(
-            "Run an automation — test-run its draft, start its newest saved version, pause, resume, cancel, or acknowledge a failed one; while it runs, change a role's headcount, the run limit or the ranking for that launch alone or reset them, hold or release a role, or stop it",
-            &["automation test-run", "automation start", "automation pause", "automation resume", "automation cancel", "automation acknowledge", "automation launch-show", "automation launch-headcount-set", "automation launch-headcount-reset", "automation launch-limit-set", "automation launch-limit-reset", "automation launch-priority-set", "automation launch-priority-reset", "automation launch-role-hold", "automation launch-role-release", "automation launch-stop"],
+            "Run an automation — test-run its draft, start its newest saved version, pause, resume, cancel, or acknowledge a failed one; change a launch's headcounts, run limit or ranking, hold a role, or stop it; hold your project's triggers",
+            &["automation test-run", "automation start", "automation pause", "automation resume", "automation cancel", "automation acknowledge", "automation launch-show", "automation launch-headcount-set", "automation launch-headcount-reset", "automation launch-limit-set", "automation launch-limit-reset", "automation launch-priority-set", "automation launch-priority-reset", "automation launch-role-hold", "automation launch-role-release", "automation launch-stop", "automation trigger-pause", "automation trigger-resume"],
         ),
         cap(
             "Report the step of a run you carry out — hand things on, and say you are done",
@@ -2190,6 +2192,16 @@ fn all_commands() -> Value {
                    { "name": "--stop-triggers", "help": "switch off the triggers that lead to this launch too" },
                    { "name": "--json", "help": "machine-readable output" }]),
             json!(["amenbo automation launch-stop 4 --actor ai", "amenbo automation launch-stop 4 --stop-triggers --actor ai"])),
+        cmd("automation trigger-pause", "Holds the triggers of the bound project — of every automation in it — so none of them files a task or writes a pending start while they are held: --for 1h holds them for an hour, --for today until the next day begins on this machine's clock, and --until-resume until `automation trigger-resume`; one of the three is required. The runs already under way go on as they were, and a person's start is not held. Past the end, the triggers resume by themselves. Held again while they are held, the hold keeps when it began and takes the new end; the app reads the same hold, so triggers held here do not start in the app either. Answers with the hold (`automation_trigger_hold`: its project, when it began, when it ends — null for until resumed — and who held it). An AI holds its own project's triggers only: the project is the one it is bound to, and it names none with --project. --all-projects holds every project's at once and is a person's: an AI is refused it as ai_guardrail, and beside --project it is refused as invalid.",
+            json!([{ "name": "--for <1h|today>", "help": "hold them for an hour, or until the next day begins" },
+                   { "name": "--until-resume", "help": "hold them until `automation trigger-resume`" },
+                   { "name": "--all-projects", "help": "hold every project's triggers (a person's)" },
+                   { "name": "--json", "help": "machine-readable output" }]),
+            json!(["amenbo automation trigger-pause --for 1h --actor ai", "amenbo automation trigger-pause --until-resume --actor ai"])),
+        cmd("automation trigger-resume", "Resumes the triggers of the bound project that `automation trigger-pause` held, before the hold ends. A trigger whose time came while they were held starts once, at the next look — not once for every time it missed. Answers with the hold it took away (`automation_trigger_hold`), or null where nothing held them. A hold of every project's is not taken away by resuming one project's: the project's triggers stay held until it is resumed too. An AI resumes its own project's triggers only: --all-projects resumes every project's hold and is a person's, refused to an AI as ai_guardrail.",
+            json!([{ "name": "--all-projects", "help": "resume every project's triggers (a person's)" },
+                   { "name": "--json", "help": "machine-readable output" }]),
+            json!(["amenbo automation trigger-resume --actor ai"])),
 
         cmd("automation step-out", "Puts down one thing this step produced, on the output its id names — the step's text lists each output with its id, under the way out it belongs to. Written <id>=<value>, or <id> --file <path> for a file, which is attached to this step execution first. WHAT THE OUTPUT WAS DECLARED TO CARRY DECIDES HOW THE WORDS ARE READ: on a value port they are the answer, and on a task_make port they name a task this step raised along the way, which is written as the task — and which must be of the run's project (or of none); a task filed in another project is refused. The task the run is about does not come this way and is refused here: a built-in takes it, never a step. An id the step declares no output of is refused, naming the ones it does, and so is a payload of the wrong kind, and so is an output Amenbo fills on the error way out (種類, 理由, 時刻): how a step fell over is the run's to write. Putting the same output down twice replaces the first. Two ways out may each declare an output of one name; they are two ids, and only the one on the way out the step leaves by is handed on.",
             json!([{ "name": "<id>=<value>", "help": "what is handed on, or just <id> beside --file", "required": true },

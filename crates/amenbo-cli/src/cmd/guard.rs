@@ -55,3 +55,14 @@ pub(crate) fn guard_ai_task_delete(store: &Store, flags: &Flags, task_id: i64) -
         ))
     }
 }
+
+/// An AI may hold or resume the triggers of its own project only, never every project's at once
+/// (`AMB-D-1277`): stopping them all is a person's. Unconditional, with no config setting to open it.
+pub(crate) fn guard_ai_all_projects_triggers(flags: &Flags) -> Result<(), CliError> {
+    if flags.actor == Some(ActorKind::Ai) {
+        return Err(CliError::ai_guardrail(
+            "AI can hold or resume only its own project's triggers: every project's is a human's to hold or resume (E guardrail).",
+        ));
+    }
+    Ok(())
+}

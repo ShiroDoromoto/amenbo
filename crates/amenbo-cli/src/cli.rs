@@ -2905,6 +2905,30 @@ pub enum AutomationCmd {
         #[arg(long)]
         stop_triggers: bool,
     },
+    /// Hold the triggers of the bound project (or of the one `--project` names), or of every project
+    /// with --all-projects, for an hour, for the rest of today, or until `automation trigger-resume`:
+    /// while they are held no trigger starts a run. An AI holds its own project's only; every project's
+    /// is a person's
+    #[command(group(clap::ArgGroup::new("how_long").required(true).args(["for_", "until_resume"])))]
+    TriggerPause {
+        /// how long: `1h` (an hour) or `today` (until the next day begins)
+        #[arg(long = "for", value_name = "PERIOD", value_parser = ["1h", "today"])]
+        for_: Option<String>,
+        /// until `automation trigger-resume`
+        #[arg(long)]
+        until_resume: bool,
+        /// hold every project's triggers (a person's)
+        #[arg(long)]
+        all_projects: bool,
+    },
+    /// Resume the triggers of the bound project (or of the one `--project` names), or of every project
+    /// with --all-projects. A trigger whose time came while they were held starts once, at the next look.
+    /// An AI resumes its own project's only; every project's is a person's
+    TriggerResume {
+        /// resume every project's triggers (a person's)
+        #[arg(long)]
+        all_projects: bool,
+    },
 
     /// **Put down one thing this step produced**, on the output the step's text lists it under. Written
     /// `<id>=<value>`, or `<id> --file <path>` for a file

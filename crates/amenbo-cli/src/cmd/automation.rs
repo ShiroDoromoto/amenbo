@@ -29,7 +29,7 @@ use amenbo_core::model::AttachmentTarget;
 use amenbo_core::ops::automation_stop::Ending;
 use amenbo_core::model::AutomationPictureOwner;
 use amenbo_core::model::{AutomationFailureValue, AutomationRole, ClassifiedSide, FailuresTo, RoleStart};
-use amenbo_core::ops::automation::{lines_back, EdgeTarget, NewAutomation, NewRole, NewScript, NewStep, RoleChange};
+use amenbo_core::ops::automation::{lines_back, EdgeTarget, NewAutomation, NewRole, NewScript, NewStep, RoleChange, TriggerHoldFor};
 use amenbo_core::ops::automation_report::{Next, Produced};
 use amenbo_core::ops::automation_run::{
     Carrier, ChosenAt, ForRoom, HandedAtLaunch, LaunchLimit, LaunchRanking, LaunchRoleState, Launcher, Ranking, ReadsFrom,
@@ -47,6 +47,7 @@ use amenbo_core::Store;
 use crate::cli::*;
 use crate::cmd::arg::{body_arg, body_arg_opt};
 use crate::cmd::labels::task_label;
+use crate::cmd::guard::guard_ai_all_projects_triggers;
 use crate::cmd::place::{project_or_bound, resolve_dim_pairs};
 use crate::cmd::task::resolve_task;
 use crate::output::{confirm, human, print_json, write_envelope, write_envelope_with, CliError, Flags};
@@ -1835,6 +1836,32 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
             let value = serde_json::to_value(&stopped.launch).unwrap();
             write_envelope_with(flags, "automation.launch-stop", "automation_launch", value, None, false, line, &[("runs_ended", json!(ended)), ("triggers_off", json!(off))]);
         }
+        AutomationCmd::TriggerPause { for_, until_resume: _, all_projects } => {
+            let project = trigger_hold_scope(store, flags, all_projects)?;
+            let for_ = match for_.as_deref() {
+                Some("1h") => TriggerHoldFor::Hour,
+                Some("today") => TriggerHoldFor::Today,
+                // clap takes no other value, and asks for --until-resume where --for is not given.
+                _ => TriggerHoldFor::UntilResumed,
+            };
+            let hold = store.automation_triggers_hold(project, for_, flags.facet()?).map_err(CliError::from)?;
+            let till = match hold.until {
+                Some(until) => format!("until {}", until.to_rfc3339_z()),
+                None => "until `automation trigger-resume`".to_string(),
+            };
+            let line = format!("✓ The triggers of {} are held {till}", trigger_hold_scope_name(project));
+            write_envelope(flags, "automation.trigger-pause", "automation_trigger_hold", serde_json::to_value(&hold).unwrap(), None, false, line);
+        }
+        AutomationCmd::TriggerResume { all_projects } => {
+            let project = trigger_hold_scope(store, flags, all_projects)?;
+            let resumed = store.automation_triggers_resume(project).map_err(CliError::from)?;
+            let scope = trigger_hold_scope_name(project);
+            let line = match resumed {
+                Some(_) => format!("✓ The triggers of {scope} are resumed — one whose time came while they were held starts once"),
+                None => format!("Nothing held the triggers of {scope}"),
+            };
+            write_envelope(flags, "automation.trigger-resume", "automation_trigger_hold", serde_json::to_value(&resumed).unwrap(), None, false, line);
+        }
 
         AutomationCmd::StepOut { value, file } => {
             let step = speaking_for()?;
@@ -3077,6 +3104,30 @@ fn named_step(defs: &[AutomationRunDef], m: &AutomationRunStep) -> String {
         .unwrap_or_else(|| "a step".to_string())
 }
 
+/// **Whose triggers `trigger-pause` and `trigger-resume` hold or resume**: every project's with
+/// `--all-projects` (`None`), a person's alone (`AMB-D-1277`); else the project `--project` names, or
+/// the bound one. `--all-projects` beside `--project` names two at once, and is refused.
+fn trigger_hold_scope(store: &Store, flags: &Flags, all_projects: bool) -> Result<Option<i64>, CliError> {
+    if !all_projects {
+        return project_or_bound(store, None).map(Some);
+    }
+    guard_ai_all_projects_triggers(flags)?;
+    if crate::PROJECT_OVERRIDE.get().is_some() {
+        return Err(CliError::from(amenbo_core::Error::invalid(
+            "--all-projects and --project name two scopes at once: give one of them",
+        )));
+    }
+    Ok(None)
+}
+
+/// A scope of [`trigger_hold_scope`], as a line names it.
+fn trigger_hold_scope_name(project: Option<i64>) -> String {
+    match project {
+        Some(project) => format!("project {project}"),
+        None => "every project".to_string(),
+    }
+}
+
 /// The versions the run went by, in turn, each with when it took it up: the version each step ran on —
 /// a step on the version of the one before it is no change, and is not listed — and the version the run
 /// points at now, where no step has run on it yet. A version the run was pointed at and moved on from
@@ -3240,6 +3291,7 @@ mod tests {
             next_at: at,
             last_filed_at: None,
             last_refused: None,
+            met_while_held_at: None,
             order_key: "a0".into(),
             created_at: at,
             updated_at: at,

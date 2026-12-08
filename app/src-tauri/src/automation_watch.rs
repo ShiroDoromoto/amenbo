@@ -419,12 +419,16 @@ type Fire = (i64, Option<Box<ScriptsSaid>>);
 /// finds the answer fires it, handing it what they said. Whatever they said, they are not asked again
 /// for `SCRIPT_ASKED_AGAIN`. One that said nothing — a program that fell over — is warned about, files
 /// nothing, and keeps why on the trigger ([`keep_unanswered`]).
+///
+/// The triggers whose time came while the triggers are held are kept as such before anything is fired
+/// ([`keep_met_while_held`]).
 fn triggers_to_fire(
     held: &mut HashMap<i64, Instant>,
     asking: &mut HashMap<i64, Asking>,
 ) -> Result<(Vec<Fire>, Option<Instant>), crate::error::CmdError> {
     let now = amenbo_core::time::Timestamp::now();
     let found = read(|store| Ok(amenbo_core::ops::automation_run::triggers_due(store.read_model().conn(), now)?))?;
+    keep_met_while_held(&found.met_while_held);
     let to_ask = |trigger: &i64| found.ask.iter().any(|(asked, _)| asked == trigger);
     held.retain(|trigger, due| (found.due.contains(trigger) || to_ask(trigger)) && Instant::now() < *due);
     asking.retain(|trigger, standing| match standing {
@@ -540,6 +544,21 @@ fn nobody(offered: &amenbo_core::ops::automation_run::ModelsHere) -> amenbo_core
         models: offered,
         workspace_open: None,
         by: None,
+    }
+}
+
+/// **Keep on the triggers whose time came while the triggers are held that it did** (`AMB-D-1275`,
+/// [`amenbo_core::ops::automation_run::TriggersDue::met_while_held`]), so the hold can say how many start
+/// once it ends. Only the ones not yet kept under the hold in force are found, so a look under a hold
+/// writes nothing once it has kept them. Warned about and left for the next look where it cannot be
+/// written.
+fn keep_met_while_held(triggers: &[i64]) {
+    if triggers.is_empty() {
+        return;
+    }
+    let kept = crate::commands::with_store_mut(|store| Ok(store.automation_triggers_met_while_held(triggers)?));
+    if let Err(e) = kept {
+        log::warn!("triggers {triggers:?} could not keep that their time came while held: {}", e.message_en);
     }
 }
 

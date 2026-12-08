@@ -680,6 +680,7 @@ pub fn automation_trigger(t: &AutomationTrigger) -> Record {
                         None => Value::Null,
                     },
                 ),
+                ("met_while_held_at", tsov(&t.met_while_held_at)),
             ],
             &t.created_at,
             &t.updated_at,

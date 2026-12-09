@@ -22,11 +22,11 @@
 // stays, as the one way back.
 import { useEffect, useState } from "react";
 import { useTriggerList } from "../core/automations";
-import { formatDayTime, t, tf } from "../core/i18n";
-import { formatTimeOfDay } from "../core/i18n/format";
+import { t, tf } from "../core/i18n";
 import { useRefNav } from "../core/refNav";
 import { TriggerHold } from "../components/TriggerHold";
 import { whenLine } from "../screens/AutomationTrigger";
+import { atLabel, untilWords } from "./triggerWords";
 import type { AutomationTriggerListDto, AutomationTriggerRowDto } from "../bindings/bindings";
 
 /** How often the times drawn are read against the clock: "in 1 min" goes stale on the minute. */
@@ -39,14 +39,6 @@ export function RailTriggers({ projectId }: { projectId: number }) {
   return <RailTriggersOf projectId={projectId} list={list} />;
 }
 
-/** An instant as the row says it: the time of day where it is today, the day as well otherwise. */
-function atLabel(at: string, now: Date): string {
-  const when = new Date(at);
-  const today =
-    when.getFullYear() === now.getFullYear() && when.getMonth() === now.getMonth() && when.getDate() === now.getDate();
-  return today ? formatTimeOfDay(when) : formatDayTime(when);
-}
-
 /** How long until `at`, in the largest unit that says it. */
 function untilLabel(at: string, now: Date): string {
   const minutes = Math.ceil((new Date(at).getTime() - now.getTime()) / 60_000);
@@ -54,11 +46,6 @@ function untilLabel(at: string, now: Date): string {
   if (minutes < 60) return tf("auto.trig.inMinutes", { n: minutes });
   if (minutes < 1440) return tf("auto.trig.inHours", { n: Math.floor(minutes / 60) });
   return tf("auto.trig.inDays", { n: Math.floor(minutes / 1440) });
-}
-
-/** Until when a hold holds, as words: a time, or until somebody resumes the triggers. */
-function untilWords(until: string | null | undefined, now: Date): string {
-  return until == null ? t("auto.trig.untilResumed") : tf("auto.trig.until", { at: atLabel(until, now) });
 }
 
 /** When the trigger files a task, with its condition's role named as the list carries it. */

@@ -6,8 +6,8 @@
 // tally, not a count of its own — and leaves the time out where none starts on time; **it draws
 // nothing** with nothing on and nothing held; **its menu holds every project's triggers** for the span
 // pressed, the hour saying when it ends, and **opens the "triggers" tab on every project**; Escape and
-// a press elsewhere close the menu; **while every project's are held, it resumes them**; and a write
-// refused is said beside it.
+// a press elsewhere close the menu; **while every project's are held, it says so and until when** — a
+// time, or until resumed — and is not pressed; and a write refused is said beside it.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -26,14 +26,12 @@ vi.mock("../core/automations", () => ({
     if (hoisted.refuse !== null) throw new Error(hoisted.refuse);
     hoisted.wrote.push(`hold ${project} ${span}`);
   },
-  resumeTriggers: async (project: number | null) => {
-    hoisted.wrote.push(`resume ${project}`);
-  },
 }));
 
 import { t, tf } from "../core/i18n";
 import { formatTimeOfDay, nextAtShort } from "../core/i18n/format";
 import { RefNavProvider } from "../core/refNav";
+import { untilWords } from "./triggerWords";
 import { TriggerChip } from "./TriggerChip";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -170,11 +168,23 @@ describe("the bar's chip of what starts on its own", () => {
     expect(hoisted.wrote).toEqual([]);
   });
 
-  it("resumes every project's triggers while they are held", async () => {
+  it("says every project's triggers are held, until when, and is not pressed", async () => {
+    const until = new Date(Date.now() + 3_600_000).toISOString();
+    draw(list({ on: 0, nextStartAt: undefined }, { allProjectsHold: { heldAt: NEXT, until } }));
+    const held = container.querySelector<HTMLElement>(".trigchip--held")!;
+    expect(held.tagName).toBe("SPAN");
+    expect(held.querySelector(".trigchip__pause")!.textContent).toBe("❚❚");
+    expect(held.textContent).toBe(`❚❚${tf("auto.trig.chipHeld", { until: untilWords(until, new Date()) })}`);
+    expect(held.textContent).toContain(formatTimeOfDay(new Date(until)));
+    expect(chip()!.querySelector(".trigchip__dot")).toBeNull();
+    await press(held);
+    expect(menu()).toBeNull();
+    expect(hoisted.wrote).toEqual([]);
+  });
+
+  it("says a hold with no end lasts until resumed", () => {
     draw(list({ on: 0, nextStartAt: undefined }, { allProjectsHold: { heldAt: NEXT } }));
-    expect(chip()!.textContent).toBe(t("auto.trig.resume"));
-    await press(chip()!);
-    expect(hoisted.wrote).toEqual(["resume null"]);
+    expect(chip()!.textContent).toBe(`❚❚${tf("auto.trig.chipHeld", { until: t("auto.trig.untilResumed") })}`);
   });
 
   it("says a refused hold beside the chip", async () => {

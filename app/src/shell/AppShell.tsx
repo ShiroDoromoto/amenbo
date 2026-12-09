@@ -77,6 +77,8 @@ export type Nav = {
   action?: number;
   builtin?: string;
   placement?: number;
+  /** The trigger that build screen arrives with its card open — pressed on the "triggers" tab. */
+  trigger?: number;
   /** On a project: the axis its classification panel opens on (`openDimension`). */
   dimension?: number;
   nth?: number;
@@ -676,6 +678,11 @@ export function AppShell() {
     navTo({ type: "view", id: "automations", pick: project, tab, nth: arrivals.current });
     setFace("tasks");
   }, [navTo]);
+  const openTriggers = useCallback((project: number) => {
+    arrivals.current += 1;
+    navTo({ type: "view", id: "automations", pick: project, tab: "triggers", nth: arrivals.current });
+    setFace("tasks");
+  }, [navTo]);
   const openWorkspace = useCallback(() => selectFace("workspace"), [selectFace]);
   // The other way: a record pressed on the workspace opens on the ledger. Held steady, since the
   // workspace's panes read the navigation built from it (`useLedgerNav`).
@@ -701,8 +708,8 @@ export function AppShell() {
     navTo({ type: "view", id: "automations", pick: nav.pick, tab: nav.tab });
   }, [prev, goBack, navTo, nav.pick, nav.tab]);
   const refNav = useMemo(
-    () => ({ selectTask, selectDecision, openAutomation, openRuns, openWorkspace, openDimension }),
-    [selectTask, selectDecision, openAutomation, openRuns, openWorkspace, openDimension],
+    () => ({ selectTask, selectDecision, openAutomation, openRuns, openTriggers, openWorkspace, openDimension }),
+    [selectTask, selectDecision, openAutomation, openRuns, openTriggers, openWorkspace, openDimension],
   );
 
   // A run's pane followed from the workspace's own window (`AMB-T-5539`). The host has brought this
@@ -718,6 +725,8 @@ export function AppShell() {
           openDimension(payload.project, payload.dimension);
         } else if (payload.automation !== undefined) {
           openAutomation(payload.project, payload.automation, payload.placement ?? null);
+        } else if (payload.triggers === true) {
+          openTriggers(payload.project);
         } else {
           openRuns(payload.project, payload.runs ?? "history");
         }
@@ -730,7 +739,7 @@ export function AppShell() {
       disposed = true;
       unlisten?.();
     };
-  }, [openAutomation, openRuns, openDimension]);
+  }, [openAutomation, openRuns, openTriggers, openDimension]);
 
   // Only the detail closes on a blank-space click. A build panel sits beside a picture whose every box
   // and line is a press, and it closes with its own ×.

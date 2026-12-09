@@ -1955,6 +1955,12 @@ heldAt: string,
 until?: string, };
 
 /**
+ * **How long the triggers are held** ([`amenbo_core::ops::automation::TriggerHoldFor`]): an hour,
+ * the rest of today, or until somebody resumes them.
+ */
+export type AutomationTriggerHoldForDto = "hour" | "today" | "untilResumed";
+
+/**
  * **A trigger as a screen writes it** ([`amenbo_core::ops::automation::NewTrigger`]) —
  * [`AutomationTriggerDto`] without `nextAt`, which is counted from the write.
  */
@@ -3476,7 +3482,8 @@ cmd: string, };
  */
 export type LedgerPlaceDto = { project: number, 
 /**
- * The automation whose build screen to open. Absent is the tab named by `runs`.
+ * The automation whose build screen to open. Absent is the tab named by `runs`, or the
+ * "triggers" tab where `triggers` is set.
  */
 automation?: number, 
 /**
@@ -3490,9 +3497,14 @@ placement?: number,
  */
 runs?: "running" | "history", 
 /**
- * The axis to open the project's classification panel on. Named, it wins over the other two.
+ * The axis to open the project's classification panel on. Named, it wins over the others.
  */
-dimension?: number, };
+dimension?: number, 
+/**
+ * With no automation named, open the "triggers" tab rather than one listing runs — the
+ * workspace sidebar's "see all" under what starts on its own (`AMB-D-1275`). Absent is false.
+ */
+triggers?: boolean, };
 
 /**
  * The two license files the app ships beside itself, for the credits screen: Amenbo's own and the

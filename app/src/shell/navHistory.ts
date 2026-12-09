@@ -36,12 +36,12 @@ export type NavAction = { type: "push"; loc: Location } | { type: "back" } | { t
 // is part of it for the same reason: a run's pane sending the reader to a picture or to the history
 // of the project already picked in front of them is a move, and an arrival counted again is another one
 // (`AMB-T-5539`). So is what the automations screen has open inside it — its tab, and the automation,
-// action or built-in on it (`AMB-D-993`).
+// action or built-in on it, and the trigger whose card an automation opens on (`AMB-D-993`).
 const sameNav = (a: Nav, b: Nav) =>
   a.type === b.type && a.id === b.id && a.pick === b.pick &&
   a.tab === b.tab && a.automation === b.automation && a.automationIn === b.automationIn &&
   a.action === b.action && a.builtin === b.builtin &&
-  a.placement === b.placement && a.nth === b.nth;
+  a.placement === b.placement && a.trigger === b.trigger && a.nth === b.nth;
 const sameSel = (a: Selection, b: Selection) =>
   a.type === b.type && (a.type === "none" || a.id === (b as { id: string | number }).id);
 const sameLocation = (a: Location | undefined, b: Location) =>

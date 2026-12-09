@@ -1372,7 +1372,7 @@ button.feed__target:hover { color: var(--c-accent); }
    reader looks first for which projects the screen is showing. */
 .autopick { display: flex; align-items: center; gap: var(--s-2); align-self: flex-start; }
 .autopick__label { font-size: var(--fs-xs); color: var(--c-text-faint); }
-/* The four tabs, left to right on a rule, the one open underlined in the accent. Each is as wide as
+/* The five tabs, left to right on a rule, the one open underlined in the accent. Each is as wide as
    its word: they name lists, and a tab stretched to a quarter of the screen would be read as a field. */
 .autotabs {
   display: flex; gap: 2px;
@@ -1391,6 +1391,12 @@ button.feed__target:hover { color: var(--c-accent); }
 .autotabs__tab--on {
   color: var(--c-text); font-weight: var(--fw-bold);
   border-block-end-color: var(--c-accent);
+}
+/* How many triggers are on, beside the "triggers" tab's name (`AMB-D-1275`). */
+.autotabs__count {
+  margin-inline-start: var(--s-1); padding: 0 6px; border-radius: 8px;
+  font-size: var(--fs-xs); font-weight: normal;
+  background: var(--c-accent-weak); color: var(--c-accent-text);
 }
 /* A tab with nothing in it, and the wait before the first answer: one muted line where the rows
    would be, so neither reads as the other. */
@@ -1667,6 +1673,61 @@ button.feed__target:hover { color: var(--c-accent); }
 }
 .autopic__open:enabled:hover { background: var(--c-accent-faint); }
 .autopic__open:disabled { cursor: default; opacity: 0.5; }
+
+/* ---------- the "triggers" tab (`app/src/screens/TriggersTab.tsx`) ---------- */
+/* The count of them on one line, and the press that holds them all at its end. */
+.trigtab__head { display: flex; align-items: center; gap: var(--s-3); }
+.trigtab__sum { flex: 1 1 auto; min-width: 0; font-size: var(--fs-md); }
+/* One framed table, scrolled sideways rather than squeezed where the column is narrow. */
+.trigtab {
+  background: var(--c-surface-pic) var(--c-surface);
+  border: var(--border-w) var(--border-style) var(--c-rule); border-radius: var(--r-md);
+  overflow-x: auto;
+}
+.trigtab table { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
+.trigtab th {
+  font-size: var(--fs-xs); color: var(--c-text-muted); font-weight: var(--fw-bold); text-align: start;
+  padding: var(--s-2) var(--s-3);
+  border-block-end: var(--border-w) var(--border-style) var(--c-rule);
+  white-space: nowrap;
+}
+.trigtab td {
+  padding: var(--s-2) var(--s-3); vertical-align: top; line-height: 1.5;
+  border-block-end: var(--border-w) var(--border-style) var(--c-sunken);
+}
+/* A project's heading row, across the six columns. */
+.trigtab__project td { background: var(--c-sunken-pic) var(--c-sunken); font-weight: var(--fw-bold); padding-block: var(--s-1); }
+.trigtab__project .trigtab__sub { margin-inline-start: var(--s-2); font-weight: normal; }
+/* A whole row is the press that opens its trigger's card. */
+.trigtab__row { cursor: pointer; }
+.trigtab__row:hover td { background: var(--c-hover); }
+.trigtab__row:focus-visible { outline: 2px solid var(--c-accent); outline-offset: -2px; }
+.trigtab__switch { text-align: end; white-space: nowrap; }
+.trigtab__switch label { cursor: pointer; }
+/* The quieter line under a cell's first. */
+.trigtab__sub { color: var(--c-text-muted); }
+.trigtab__accent { color: var(--c-accent-text); }
+.trigtab__heed { color: var(--c-heed); }
+.trigtab__stop { color: var(--c-stop); }
+.trigtab__muted { color: var(--c-text-muted); }
+.trigtab__foot { margin: 0; font-size: var(--fs-xs); color: var(--c-text-muted); }
+
+/* "Hold all", in the colour of something that moves while it holds, and the spans it holds for. */
+.trighold__at { position: relative; display: inline-flex; }
+.trighold--hold { color: var(--c-heed); border-color: var(--c-heed); }
+.trighold__menu {
+  position: absolute; inset-block-start: calc(100% + 4px); inset-inline-end: 0; z-index: 20;
+  display: flex; flex-direction: column; min-width: max-content;
+  padding: var(--s-1) 0;
+  background: var(--c-surface-pic) var(--c-surface);
+  border: var(--border-w) var(--border-style) var(--c-rule); border-radius: var(--r-md);
+  box-shadow: var(--shadow-md);
+}
+.trighold__one {
+  background: none; border: 0; text-align: start; cursor: pointer;
+  padding: var(--s-1) var(--s-3); color: var(--c-text); font: inherit; font-size: var(--fs-md);
+}
+.trighold__one:hover { background: var(--c-hover); }
 
 /* ---------- the "running" and "history" tabs (`app/src/screens/RunningTab.tsx`, `HistoryTab.tsx`) ---------- */
 /* One bordered stack of runs, the shape the list of definitions has (`.autolist`). */

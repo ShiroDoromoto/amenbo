@@ -76,7 +76,8 @@ use crate::dto::{
     AutomationRunHistoryDto, AutomationRunIncidentDto, AutomationRunPassDto, AutomationRunStartedDto,
     AutomationRunTaskDto,
     AutomationSavedDto, AutomationStepDto, AutomationStepFileDto, AutomationStepMcpDto,
-    AutomationTriggerConditionDto, AutomationTriggerDto, AutomationTriggerInputDto,
+    AutomationTriggerConditionDto, AutomationTriggerDto, AutomationTriggerHoldForDto,
+    AutomationTriggerInputDto,
     AutomationTriggerListDto, AutomationTriggerProjectDto, AutomationTriggerRowDto,
     AutomationTriggerTriedDto,
     AutomationStepOpenDto, AutomationStepRunDto, AutomationTestRunDto, AutomationTestStepDto,
@@ -322,25 +323,17 @@ pub fn automation_trigger_skip_next(trigger_id: i64) -> Result<WriteAck, CmdErro
 }
 
 /// **Every trigger, listed** — those of every project where `project_id` is absent, of that project
-/// alone otherwise (`AMB-D-1275`): on or off, what holds each back, and the count of them, project by
-/// project — the count the workspace's project marks carry ([`amenbo_core::ops::automation_run::trigger_list`]).
-/// It is the same answer the CLI reads, so the app and the terminal cannot disagree on what starts on
-/// its own. It writes nothing.
+/// alone otherwise — as the "triggers" tab draws them (`AMB-D-1275`): on or off, what holds each back,
+/// and the count of them ([`amenbo_core::ops::automation_run::trigger_list`]). It is the same answer
+/// the CLI reads, so the tab and the terminal cannot disagree on what starts next. It writes nothing.
 #[tauri::command]
 pub fn automation_trigger_list(project_id: Option<i64>) -> Result<AutomationTriggerListDto, CmdError> {
     let _perf = amenbo_core::perf::Timer::start("automation_trigger_list");
     let store = open_store_read()?;
-    let list = automation_run::trigger_list(store.read_model().conn(), project_id, amenbo_core::time::Timestamp::now())?;
-    trigger_list_dto(&store, list)
-}
-
-/// The list in its wire shape, with the name of the role each condition counts the tasks
-/// of read beside it — what the condition column names.
-fn trigger_list_dto(
-    store: &amenbo_core::Store,
-    list: automation_run::TriggerList,
-) -> Result<AutomationTriggerListDto, CmdError> {
     let conn = store.read_model().conn();
+    let list = automation_run::trigger_list(conn, project_id, amenbo_core::time::Timestamp::now())?;
+    // Each row carries the name of the role its condition counts the tasks of: what the condition
+    // column names.
     let mut rows = Vec::with_capacity(list.rows.len());
     for row in list.rows {
         let condition_role_name = match row.trigger.condition.as_ref().and_then(|c| c.role_id) {
@@ -378,6 +371,31 @@ fn trigger_list_dto(
             .collect(),
         tally: list.tally.into(),
     })
+}
+
+/// **Hold the triggers** of one project, or of every project where `project_id` is absent, for `span`
+/// ([`amenbo_core::ops::automation::triggers_hold`], `AMB-D-1275`). While it holds, none of them starts
+/// a run; the runs already under way go on. It is kept in the store, so the CLI reads it too.
+#[tauri::command]
+pub fn automation_triggers_hold(project_id: Option<i64>, span: AutomationTriggerHoldForDto) -> Result<WriteAck, CmdError> {
+    with_store_mut(|store| {
+        store.automation_triggers_hold(project_id, span.into(), ActorKind::Human)?;
+        Ok(())
+    })?;
+    Ok(WriteAck::new(&["automations"]))
+}
+
+/// **Resume the triggers** of one project, or of every project where `project_id` is absent
+/// ([`amenbo_core::ops::automation::triggers_resume`]). A trigger whose time came while they were held
+/// starts once, so the look is woken rather than left to its next turn.
+#[tauri::command]
+pub fn automation_triggers_resume(project_id: Option<i64>) -> Result<WriteAck, CmdError> {
+    with_store_mut(|store| {
+        store.automation_triggers_resume(project_id)?;
+        Ok(())
+    })?;
+    crate::automation_watch::wake();
+    Ok(WriteAck::new(&["automations"]))
 }
 
 /// **How many tasks a trigger's condition counts now, as it is typed** — before it is saved, so the
@@ -5909,12 +5927,13 @@ mod tests {
         );
     }
 
-    /// **Every trigger is listed, and counted project by project** (`AMB-D-1275`) — the count a
-    /// project's tab in the workspace carries. Two triggers, one starting on time and one on a
-    /// condition, are both counted as on (`AMB-D-1276`); one switched off moves to the off count and is
-    /// still listed.
+    /// **Every trigger is listed with what holds it back, and the triggers are held and resumed through
+    /// the same doors the tab presses** (`AMB-D-1275`). Two triggers of an automation nobody has saved are
+    /// listed in the order they were written, held back by that; one switched off is listed too, as off,
+    /// and counted apart. A hold of every project's triggers reads back on the list until it is resumed,
+    /// and a project's own hold on that project, with when it ends.
     #[test]
-    fn every_trigger_is_listed_and_counted_by_project() {
+    fn every_trigger_is_listed_and_the_triggers_are_held_and_resumed() {
         let _env = env_guard();
         let tmp = amenbo_scratch::scratch("automation-trigger-list");
         std::env::set_var("AMENBO_HOME", &tmp);
@@ -5945,20 +5964,42 @@ mod tests {
         }
         let list = listed(None);
         assert_eq!(list["rows"].as_array().map(Vec::len), Some(2));
+        assert_eq!(list["rows"][0]["trigger"]["name"], "受信箱");
+        assert_eq!(list["rows"][0]["projectName"], "Listed");
+        assert_eq!(list["rows"][0]["automationName"], "Dev");
         assert_eq!(list["rows"][0]["startsOnTime"], true);
         assert_eq!(list["rows"][1]["startsOnTime"], false);
+        assert_eq!(list["rows"][0]["held"], serde_json::json!({ "kind": "never_saved" }), "nobody has saved it");
+        assert_eq!(list["projects"][0]["projectName"], "Listed");
         assert_eq!(list["projects"][0]["projectId"], project_id);
         assert_eq!(list["projects"][0]["tally"]["on"], 2, "the one on a condition is counted too");
         assert_eq!(list["tally"]["on"], 2);
+        assert!(list.get("allProjectsHold").is_none(), "nothing held");
 
         let idle = automation_detail(automation_id).unwrap().expect("the automation").triggers[1].id;
         automation_trigger_set_enabled(idle, false).unwrap();
-        let list = listed(None);
+        let list = listed(Some(project_id));
         assert_eq!(list["rows"][1]["held"], serde_json::json!({ "kind": "disabled" }), "switched off is still listed");
+        assert_eq!((list["tally"]["on"].clone(), list["tally"]["off"].clone()), (serde_json::json!(1), serde_json::json!(1)));
         assert_eq!(
             (list["projects"][0]["tally"]["on"].clone(), list["projects"][0]["tally"]["off"].clone()),
             (serde_json::json!(1), serde_json::json!(1)),
         );
+
+        automation_triggers_hold(None, AutomationTriggerHoldForDto::UntilResumed).unwrap();
+        let list = listed(None);
+        assert!(list["allProjectsHold"].get("heldAt").is_some(), "held");
+        assert!(list["allProjectsHold"].get("until").is_none(), "until somebody resumes them");
+        automation_triggers_resume(None).unwrap();
+        assert!(listed(None).get("allProjectsHold").is_none(), "resumed");
+
+        automation_triggers_hold(Some(project_id), AutomationTriggerHoldForDto::Hour).unwrap();
+        let list = listed(Some(project_id));
+        assert!(list.get("allProjectsHold").is_none(), "only the project's are held");
+        assert_eq!(list["projects"][0]["hold"]["projectId"], project_id);
+        assert!(list["projects"][0]["hold"]["until"].is_string(), "an hour from now");
+        automation_triggers_resume(Some(project_id)).unwrap();
+        assert!(listed(Some(project_id))["projects"][0].get("hold").is_none(), "resumed");
     }
 
     /// **Skipping a trigger's next start moves its `nextAt` on by one interval** and switches nothing

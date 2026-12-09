@@ -3173,7 +3173,8 @@ button.runseat:focus-visible { outline: 2px solid var(--c-accent); outline-offse
 .runroles__sheets::after { left: 0; top: 3px; }
 .runroles__none { margin: 0; font-size: var(--fs-xs); color: var(--c-text-muted); }
 /* The roles with no task, under the desks in the room they scroll in: each on one line — its icon, its
-   name, its headcount and its tasks waiting for a person — wrapping onto more lines. It runs the room's
+   name, its headcount, its pending starts in the heed colour and when a trigger next starts it in the
+   accent's, then its tasks waiting for a person — wrapping onto more lines. It runs the room's
    whole width, ruled off from the desks above. While the desks leave the room height to spare it stands
    at the room's foot (`margin-top: auto`); once they fill it, it follows them by the room's gap and
    scrolls with them. */
@@ -3188,6 +3189,8 @@ button.runseat:focus-visible { outline: 2px solid var(--c-accent); outline-offse
 .runroles__idleone { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; padding: 2px 8px; border: 1px dashed var(--c-rule); border-radius: var(--r-sm); white-space: nowrap; }
 .runroles__idlename > .identicon { flex: none; opacity: .6; }
 .runroles__idlecountone { font-variant-numeric: tabular-nums; }
+.runroles__idlepending { color: var(--c-heed); }
+.runroles__idlenext { color: var(--c-accent-text); }
 .runroles__idlename { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 /* **The bar over a run's terminal** (`../shell/RunPicture`): the way back to the roles, whose round
    this is — role, seat, task and step — and how long it has run, then — where a step turned the pane —

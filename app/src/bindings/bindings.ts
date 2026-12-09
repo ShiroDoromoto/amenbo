@@ -2067,6 +2067,11 @@ fields: { [key in string]: string }, };
  */
 export type AutomationTriggerRowDto = { projectId: number, projectName: string, automationId: number, automationName: string, 
 /**
+ * The role it is aimed at — its own, or the automation's first where it names none. Absent where
+ * the automation has no role.
+ */
+roleId?: number, 
+/**
  * The name of the role it is aimed at — its own, or the automation's first where it names none.
  * Absent where the automation has no role.
  */

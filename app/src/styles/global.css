@@ -300,6 +300,30 @@ input[type="color"] {
 }
 .workspace__track::-webkit-scrollbar { display: none; }
 
+/* **What holds the panes** — the row of pages, and floated over its lower right corner the notice a
+   minute before a trigger starts (`app/src/shell/TriggerSoonNotice.tsx`). The notice is positioned
+   against this box rather than the row, so it stays put while the pages scroll under it. */
+.workspace__main { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; }
+
+/* **The notice a minute before a trigger starts**: a card a start, stacked up from the corner. Over
+   the panes rather than beside them, so nothing moves when it comes and goes. */
+.triggersoon {
+  position: absolute; right: 24px; bottom: 24px; z-index: 5;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.triggersoon__card {
+  width: 400px; max-width: calc(100vw - 48px); box-sizing: border-box;
+  background: var(--c-pane-frame); border: 1px solid var(--c-edge); border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+  padding: 14px 16px;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.triggersoon__head { display: flex; justify-content: space-between; align-items: center; }
+.btn.triggersoon__close { border: 0; background: transparent; font-size: 14px; }
+.triggersoon__what { overflow-wrap: anywhere; }
+.triggersoon__actions { display: flex; gap: 8px; justify-content: flex-end; }
+.btn.triggersoon__action { padding: 8px 12px; }
+
 /* The page: twelve cells across and two down, with every pane placed on it by the rectangle its size
    comes to (`app/src/talk/layout.ts`). Twelve is the smallest number every size divides — an eighth
    is three cells, a sixth four, a quarter six — so one grid draws all six of them and the shape a

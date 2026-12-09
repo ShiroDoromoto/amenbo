@@ -46,6 +46,7 @@ pub const ON_WORKER: &[&str] = &[
     "snapshot", "automation_steps_standing", "automation_page", "automation_page_everywhere",
     "automation_add", "automation_import", "automation_edit", "automation_trigger_add",
     "automation_trigger_update", "automation_trigger_delete", "automation_trigger_set_enabled",
+    "automation_trigger_skip_next",
     "automation_trigger_list", "automation_triggers_hold", "automation_triggers_resume",
     "automation_trigger_count", "automation_trigger_axes_empty",
     "automation_remove", "automation_history", "automation_action_page",

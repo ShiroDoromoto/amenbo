@@ -309,6 +309,19 @@ pub fn automation_trigger_set_enabled(trigger_id: i64, enabled: bool) -> Result<
     Ok(WriteAck::new(&["automations"]))
 }
 
+/// **Skip a trigger's next start, once** ([`amenbo_core::ops::automation::trigger_skip_next`]) — what
+/// the notice a minute before it starts offers. Its `nextAt` moves on by one interval, so the start it
+/// was about to make is not made and the one after it is. Core refuses one that does not start on time
+/// or is switched off, and the refusal reaches the caller as it is (`AMB-D-1276`).
+#[tauri::command]
+pub fn automation_trigger_skip_next(trigger_id: i64) -> Result<WriteAck, CmdError> {
+    with_store_mut(|store| {
+        store.automation_trigger_skip_next(trigger_id)?;
+        Ok(())
+    })?;
+    Ok(WriteAck::new(&["automations"]))
+}
+
 /// **Every trigger, listed** — those of every project where `project_id` is absent, of that project
 /// alone otherwise — as the "triggers" tab draws them (`AMB-D-1275`): on or off, what holds each back,
 /// and the count of them ([`amenbo_core::ops::automation_run::trigger_list`]). It is the same answer
@@ -5988,6 +6001,61 @@ mod tests {
         assert!(list["projects"][0]["hold"]["until"].is_string(), "an hour from now");
         automation_triggers_resume(Some(project_id)).unwrap();
         assert!(listed(Some(project_id))["projects"][0].get("hold").is_none(), "resumed");
+    }
+
+    /// **Skipping a trigger's next start moves its `nextAt` on by one interval** and switches nothing
+    /// (`AMB-D-1276`). One that starts on a condition has no next time to skip, and neither has one
+    /// switched off: both are core's refusals, passed on, and leave the trigger as it was.
+    #[test]
+    fn the_next_start_of_a_trigger_is_skipped_once() {
+        let _env = env_guard();
+        let tmp = amenbo_scratch::scratch("automation-trigger-skip-next");
+        std::env::set_var("AMENBO_HOME", &tmp);
+        let automation_id = {
+            let mut store = amenbo_core::Store::open().unwrap();
+            let project = store
+                .project_add(amenbo_core::ops::project::NewProject {
+                    name: "Skipped".into(),
+                    view: amenbo_core::model::View::List,
+                    notes: String::new(),
+                    color: None,
+                })
+                .unwrap();
+            store.automation_add(project.id, NewAutomation { name: "Dev".into(), ..Default::default() }).unwrap().id
+        };
+        let input = |v: serde_json::Value| serde_json::from_value::<AutomationTriggerInputDto>(v).expect("reads");
+        for (name, when) in [("受信箱", serde_json::json!({ "kind": "every", "minutes": 30 })), ("点検", serde_json::json!({ "kind": "idle" }))] {
+            automation_trigger_add(
+                automation_id,
+                input(serde_json::json!({ "name": name, "when": when, "task": { "kind": "fixed", "title": "見る", "notes": "" } })),
+            )
+            .unwrap();
+        }
+        let triggers = || {
+            let triggers = automation_detail(automation_id).unwrap().expect("the automation").triggers;
+            serde_json::to_value(triggers).expect("json").as_array().cloned().expect("triggers")
+        };
+        let at = |t: &serde_json::Value| {
+            amenbo_core::time::Timestamp::parse_rfc3339(t["nextAt"].as_str().expect("nextAt")).expect("an instant")
+        };
+        let before = triggers();
+        let (every, idle) = (before[0]["id"].as_i64().unwrap(), before[1]["id"].as_i64().unwrap());
+
+        automation_trigger_skip_next(every).unwrap();
+        let after = triggers();
+        assert_eq!(
+            (at(&after[0]).0 - at(&before[0]).0).num_minutes(),
+            30,
+            "the start it was about to make is skipped, and the one after it kept",
+        );
+        assert_eq!(after[0]["enabled"], true, "skipping switches nothing off");
+
+        assert!(automation_trigger_skip_next(idle).is_err(), "one on a condition has no next time to skip");
+        assert_eq!(triggers()[1], after[1], "and is left as it was");
+
+        automation_trigger_set_enabled(every, false).unwrap();
+        assert!(automation_trigger_skip_next(every).is_err(), "one switched off has none either");
+        assert_eq!(at(&triggers()[0]), at(&after[0]), "and keeps its time");
     }
 
     /// **The trigger commands write through core and read back on the detail.** Two are added and read

@@ -23,7 +23,8 @@
 // reads them (`amenbo_core::ops::automation_run::check`), so what a screen says is in the way and
 // what a press refuses cannot come to disagree. What this side supplies is the one fact the store
 // cannot answer: which agents this machine can actually start.
-import { useQuery } from "./query";
+import { useEffect, useState } from "react";
+import { invalidateQueries, useQuery } from "./query";
 import { inTauri } from "./snapshot";
 import { invoke } from "./ipc";
 import { confirmDialog } from "./dialog";
@@ -52,9 +53,11 @@ import type {
   AutomationRunHistoryDto,
   AutomationRunStartedDto,
   AutomationTestRunDto,
+  AutomationTriggerDto,
   AutomationTriggerHoldForDto,
   AutomationTriggerInputDto,
   AutomationTriggerListDto,
+  AutomationTriggerRowDto,
   AutomationTriggerTriedDto,
   EveryAutomationActionCardDto,
   EveryAutomationCardDto,
@@ -238,6 +241,16 @@ export async function setAutomationTriggerEnabled(triggerId: number, enabled: bo
 }
 
 /**
+ * **Skip a trigger's next start, once** — what the notice a minute before it starts offers. Its
+ * `nextAt` moves on by one interval; it stays switched on. Core refuses one that does not start on
+ * time or is switched off (`AMB-D-1276`), and that refusal reaches the caller as it is.
+ */
+export async function skipAutomationTriggerNext(triggerId: number): Promise<void> {
+  if (!inTauri()) return;
+  return ack("automation_trigger_skip_next", { triggerId });
+}
+
+/**
  * **Every trigger, listed** — every project's where `projectId` is `null`, that project's otherwise —
  * with what holds each back and the count of them, as the "triggers" tab draws them (`AMB-D-1275`).
  * It is core's own list, the one the CLI reads, so the tab and the terminal say the same.
@@ -258,6 +271,148 @@ export function useTriggerList(projectId: number | null): AutomationTriggerListD
     () => fetchTriggerList(projectId),
   );
   return data ?? null;
+}
+
+/** The longest a timer is set for. Past it the list is read again, and the wait set afresh from that. */
+const LONGEST_WAIT_MS = 86_400_000;
+
+/**
+ * **When the answer of {@link useNextTriggerStart} goes stale with nothing written** — the soonest of
+ * the next start itself, a hold of every project or of one running out at its `until`, and the
+ * midnight that turns the next start's day into today. A hold runs out and a start comes due without
+ * a row being written, so the feed never says so; it is read again at the time instead. Only instants
+ * still ahead count: one gone by is what the watch is about to act on, and that act is written.
+ */
+export function nextTriggerTurn(list: AutomationTriggerListDto, now: number): number | null {
+  const ats: number[] = [];
+  const next = list.tally.nextStartAt;
+  if (next) {
+    ats.push(Date.parse(next));
+    const day = new Date(now);
+    ats.push(new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1).getTime());
+  }
+  if (list.allProjectsHold?.until) ats.push(Date.parse(list.allProjectsHold.until));
+  for (const p of list.projects) if (p.hold?.until) ats.push(Date.parse(p.hold.until));
+  const ahead = ats.filter((at) => Number.isFinite(at) && at > now);
+  return ahead.length === 0 ? null : Math.min(...ahead);
+}
+
+/**
+ * **When a trigger next starts on its own, of every project** — the instant core counts as the next
+ * start (`tally.nextStartAt` of {@link useTriggerList}, the one `automation trigger-list` prints), or
+ * null where none will. The sidebar's "Automations" row says it. A hold put on or taken off moves it
+ * through the feed; a hold running out, and the start's own time going by, are waited for here
+ * ({@link nextTriggerTurn}).
+ */
+export function useNextTriggerStart(): string | null {
+  const list = useTriggerList(null);
+  useTriggerTurn(list);
+  return list?.tally.nextStartAt ?? null;
+}
+
+/**
+ * **Reads the triggers listed again at {@link nextTriggerTurn}** — when what they say goes stale with
+ * nothing written. Each reader of a list that draws a time from it sets it beside the read.
+ */
+export function useTriggerTurn(list: AutomationTriggerListDto | null): void {
+  useEffect(() => {
+    if (!list) return;
+    const now = Date.now();
+    const turn = nextTriggerTurn(list, now);
+    if (turn === null) return;
+    // A second past the turn, so the write the watch makes at that instant has landed first.
+    const wait = Math.min(turn - now + 1000, LONGEST_WAIT_MS);
+    const timer = setTimeout(() => invalidateQueries((k) => k[0] === "automationTriggers"), wait);
+    return () => clearTimeout(timer);
+  }, [list]);
+}
+
+/**
+ * **When a trigger aimed at each role of the automation `automationId` next starts on its own** — the
+ * soonest `nextAt` of its triggers that are switched on, start on time (`AMB-D-1276`) and are held back
+ * by nothing but their time, as core counts the next start. A role none of whose triggers will start so
+ * is left out: one started by a condition has no time to say.
+ */
+export function nextStartsByRole(list: AutomationTriggerListDto | null, automationId: number | null): Map<number, string> {
+  const starts = new Map<number, string>();
+  if (list === null || automationId === null) return starts;
+  for (const row of list.rows) {
+    if (row.automationId !== automationId || row.roleId === undefined) continue;
+    const free = row.held === undefined || row.held.kind === "not_yet";
+    if (!row.trigger.enabled || !row.startsOnTime || !free) continue;
+    const at = row.trigger.nextAt;
+    const before = starts.get(row.roleId);
+    if (before === undefined || Date.parse(at) < Date.parse(before)) starts.set(row.roleId, at);
+  }
+  return starts;
+}
+
+/** How long before a trigger starts the notice saying so comes up. */
+export const STARTS_SOON_MS = 60_000;
+
+/**
+ * Whether a row starts at its `nextAt` for certain: switched on, starting on time, and held back by
+ * nothing but its time — core's own test for the next start (`TriggerListRow::next_start_at`). One
+ * starting on a condition is only looked at then, so it is never said to start (`AMB-D-1276`).
+ */
+function startsAtItsTime(row: AutomationTriggerRowDto): boolean {
+  const free = row.held === undefined || row.held.kind === "not_yet";
+  return row.trigger.enabled && row.startsOnTime && free;
+}
+
+/**
+ * **The triggers that start within the minute ahead of `now`**, in the order they are listed — what
+ * the notice a minute before a start is drawn from. One whose time has gone by is not among them: the
+ * watch is about to start it, and that start is written.
+ */
+export function triggersStartingSoon(list: AutomationTriggerListDto, now: number): AutomationTriggerRowDto[] {
+  return list.rows.filter((row) => {
+    if (!startsAtItsTime(row)) return false;
+    const at = Date.parse(row.trigger.nextAt);
+    return Number.isFinite(at) && at - STARTS_SOON_MS <= now && now < at;
+  });
+}
+
+/**
+ * **When what {@link triggersStartingSoon} answers next changes with nothing written** — the soonest
+ * instant still ahead at which a trigger comes within the minute, or its start goes by.
+ */
+export function startingSoonTurn(list: AutomationTriggerListDto, now: number): number | null {
+  const ats = list.rows
+    .filter(startsAtItsTime)
+    .flatMap((row) => {
+      const at = Date.parse(row.trigger.nextAt);
+      return [at - STARTS_SOON_MS, at];
+    })
+    .filter((at) => Number.isFinite(at) && at > now);
+  return ats.length === 0 ? null : Math.min(...ats);
+}
+
+/**
+ * **The triggers starting within the minute, as of now**, of every project — kept current with no
+ * write to move it: a timer is set for the next instant one comes within the minute or starts
+ * ({@link startingSoonTurn}), and for a hold running out ({@link nextTriggerTurn}); the list is read
+ * again then too, so a start the watch has just made is taken off.
+ */
+export function useTriggersStartingSoon(): AutomationTriggerRowDto[] {
+  const list = useTriggerList(null);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!list) return;
+    const at = Date.now();
+    const turns = [startingSoonTurn(list, at), nextTriggerTurn(list, at)].filter((x): x is number => x !== null);
+    if (turns.length === 0) return;
+    // A second past the turn, so the write the watch makes at a start has landed first.
+    const wait = Math.min(Math.min(...turns) - at + 1000, LONGEST_WAIT_MS);
+    const timer = setTimeout(() => {
+      setNow(Date.now());
+      invalidateQueries((k) => k[0] === "automationTriggers");
+    }, wait);
+    return () => clearTimeout(timer);
+  }, [list, now]);
+  // Read against the clock rather than `now`, which is only when the timer last went off: a list
+  // that lands later is measured against the moment it is drawn.
+  return list ? triggersStartingSoon(list, Date.now()) : [];
 }
 
 /**
@@ -1826,6 +1981,27 @@ export async function resumeLaunch(launch: number): Promise<void> {
 export async function stopLaunch(launch: number): Promise<void> {
   if (!inTauri()) return;
   return invokeAck("automation_launch_stop", { launchId: launch });
+}
+
+/**
+ * **Stop a launch now, and switch off the triggers that lead to it** (`AMB-D-1275`) — {@link stopLaunch},
+ * with its automation's enabled triggers switched off in the same write
+ * (`amenbo_core::ops::automation_stop::stop_launch_and_its_triggers`). Without it the next trigger opens
+ * a new launch, and a new pane, after the one just taken away.
+ */
+export async function stopLaunchAndTriggers(launch: number): Promise<void> {
+  if (!inTauri()) return;
+  return invokeAck("automation_launch_stop_with_triggers", { launchId: launch });
+}
+
+/**
+ * **The enabled triggers that lead to a launch** — its automation's
+ * (`amenbo_core::ops::automation_run::launch_triggers`): what {@link stopLaunchAndTriggers} switches
+ * off, and what the question before a launch's pane goes counts. Empty outside Tauri.
+ */
+export async function fetchLaunchTriggers(launch: number): Promise<AutomationTriggerDto[]> {
+  if (!inTauri()) return [];
+  return invoke<AutomationTriggerDto[]>("automation_launch_triggers", { launchId: launch });
 }
 
 /**

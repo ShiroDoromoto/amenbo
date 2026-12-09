@@ -1236,7 +1236,8 @@ pub struct RefTargetDto {
 pub struct LedgerPlaceDto {
     #[ts(type = "number")]
     pub(crate) project: i64,
-    /// The automation whose build screen to open. Absent is the tab named by `runs`.
+    /// The automation whose build screen to open. Absent is the tab named by `runs`, or the
+    /// "triggers" tab where `triggers` is set.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub(crate) automation: Option<i64>,
@@ -1250,10 +1251,15 @@ pub struct LedgerPlaceDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "\"running\" | \"history\"")]
     pub(crate) runs: Option<String>,
-    /// The axis to open the project's classification panel on. Named, it wins over the other two.
+    /// The axis to open the project's classification panel on. Named, it wins over the others.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub(crate) dimension: Option<i64>,
+    /// With no automation named, open the "triggers" tab rather than one listing runs — the
+    /// workspace sidebar's "see all" under what starts on its own (`AMB-D-1275`). Absent is false.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub(crate) triggers: Option<bool>,
 }
 
 /// A folder to work in and the project it belongs to — the first loop's one press, on its way from
@@ -4544,6 +4550,11 @@ pub struct AutomationTriggerRowDto {
     #[ts(type = "number")]
     pub(crate) automation_id: i64,
     pub(crate) automation_name: String,
+    /// The role it is aimed at — its own, or the automation's first where it names none. Absent where
+    /// the automation has no role.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub(crate) role_id: Option<i64>,
     /// The name of the role it is aimed at — its own, or the automation's first where it names none.
     /// Absent where the automation has no role.
     #[serde(skip_serializing_if = "Option::is_none")]

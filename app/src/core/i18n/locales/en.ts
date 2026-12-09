@@ -359,6 +359,13 @@ const ui = {
   "smartview.inbox": "Inbox @me", "smartview.activity": "Activity",
   "smartview.due": "Due",
   "smartview.automations": "Automations",
+  "smartview.automationsNext": "Next {at}",
+  "triggerSoon.title": "Starts in 1 minute",
+  "triggerSoon.close": "Close (it still starts)",
+  "triggerSoon.what": "{trigger} ({project}: {automation})",
+  "triggerSoon.whatUnnamed": "{project}: {automation}",
+  "triggerSoon.skip": "Skip this time",
+  "triggerSoon.off": "Turn off",
   "smartview.dueStop": "Overdue or due today", "smartview.dueHeed": "Due tomorrow",
   "mailbox.notifyTitle": "Amenbo inbox", "mailbox.notifyBody.one": "{n} item needs your attention", "mailbox.notifyBody.other": "{n} items need your attention",
   "mailbox.notifyFailed": "Couldn't show an OS notification (allow Amenbo notifications in system settings)",
@@ -701,7 +708,10 @@ const ui = {
   "face.elapsed": "Elapsed {time}",
   "face.dropRunLive": "Can't be removed while the run is going",
   "face.dropLaunch": "Remove this pane and stop the run",
-  "face.dropLaunchConfirm": "Remove this pane? The run stops with it: every role's step under way ends where it stands, so changes made partway and worktrees may be left behind.",
+  "face.dropLaunchTitle": "Remove this pane?",
+  "face.dropLaunchBody": "The run stops with it: every role's step under way ends where it stands, so changes made partway and worktrees may be left behind.",
+  "face.dropLaunchTriggers": "Stop the triggers too ({n})",
+  "face.dropLaunchTriggersNote": "Untick it and the next trigger opens the pane again.",
   "face.runStoppedAt": "Stopped at {exit}",
   // The way out of the whole app, which ends every terminal at once and is asked about for the same
   // reason one pane is (`app/src/shell/openPanes.ts`, `crate::quit`). It is its own sentence rather
@@ -735,6 +745,14 @@ const ui = {
   // panes (`AMB-D-835`). Each word names what its half holds rather than what pressing it does, because
   // both are always drawn and one of them is always on.
   "face.railFolders": "Folders",
+  "face.trig.title": "What starts on its own",
+  "face.trig.holdThis": "Hold this project",
+  "face.trig.held": "Held · {until}",
+  "face.trig.next": "Next start {at} ({left})",
+  "face.trig.check": "Starts on a condition · next checked {at}",
+  "face.trig.atLimit": "(waiting at the run limit)",
+  "face.trig.off": "{n} switched off",
+  "face.trig.seeAll": "See all",
   // The fold button on the rail, which says what pressing it does rather than which state the rail is
   // in: a button that names a state reads as either the state it is in or the one it goes to, and a
   // person cannot tell which (`AMB-D-848`). Neither word says "project", because the sidebar on the
@@ -755,6 +773,10 @@ const ui = {
   // (`app/src/shell/ProjectTabs.tsx`). As words rather than a bare digit: what stands beside the
   // number is a name, so nothing but this says what the number counts.
   "face.panes.one": "{n} pane", "face.panes.other": "{n} panes",
+  // What starts on its own in a project, read out with its name on its tab after the panes
+  // (`app/src/shell/ProjectTabs.tsx`, `AMB-D-1275`): the triggers switched on, whatever holds
+  // them back. It is joined to the rest with `face.tabPanes`, the same pause the panes take.
+  "face.triggersOn.one": "starts {n} on its own", "face.triggersOn.other": "starts {n} on their own",
   "face.pages": "Pages",
   "face.page": "Page {n}",
   // Moving a pane to another page (`app/src/shell/PaneOrder.tsx`). The button carries only an icon,
@@ -1932,6 +1954,9 @@ const ui = {
   "auto.run.roles.idle": "Roles with no task {n}",
   "auto.run.roles.staff": "{n} / {m} working",
   "auto.run.roles.headcount": "Headcount {n}",
+  "auto.run.roles.idleSep": " · ",
+  "auto.run.roles.idlePending": "Pending starts {n}",
+  "auto.run.roles.idleNext": "Trigger next {at}",
   "auto.run.roles.menu": "Actions for {name}",
   "auto.run.roles.held": "Stop after the task",
   "auto.run.roles.menuHeadcount": "Headcount for this run",

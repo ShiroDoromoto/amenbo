@@ -10,7 +10,7 @@ const snap = { language: null as string | null, dateLocale: null as string | nul
 vi.mock("../snapshot", () => ({ getSnapshot: () => snap }));
 
 import {
-  dueLabel, exactLabel, formatDay, formatDayTime, formatNumber, formatTimeOfDay, listLabel, monthLabel,
+  dueLabel, exactLabel, formatDay, formatDayTime, formatNumber, formatTimeOfDay, listLabel, monthLabel, nextAtLabel, nextAtShort,
   weekdayLabels, whenLabel,
 } from "./format";
 import { tf, tn } from "./index";
@@ -155,6 +155,42 @@ describe("a date", () => {
   it("carries the time of day alone, hours and minutes", () => {
     expect(formatTimeOfDay(at, "ja-JP")).toBe("15:30");
     expect(formatTimeOfDay(new Date("nope"), "ja-JP")).toBe("");
+  });
+});
+
+describe("when something next happens", () => {
+  const now = new Date(2026, 11, 9, 10, 0);
+
+  it("carries the time alone where it falls today", () => {
+    expect(nextAtLabel(new Date(2026, 11, 9, 13, 32).toISOString(), "ja-JP", now)).toBe("13:32");
+  });
+
+  it("carries the day as well where it does not", () => {
+    const later = new Date(2026, 11, 10, 9, 0);
+    expect(nextAtLabel(later.toISOString(), "ja-JP", now)).toBe(formatDayTime(later, "ja-JP"));
+    expect(nextAtLabel(later.toISOString(), "ja-JP", now)).toContain("09:00");
+    expect(nextAtLabel(later.toISOString(), "ja-JP", now)).not.toBe("09:00");
+  });
+
+  it("renders nothing for what is not a timestamp", () => {
+    expect(nextAtLabel("nope", "ja-JP", now)).toBe("");
+  });
+});
+
+// What fits beside a row's name: the time where it is today, the day alone where it is not.
+describe("when something next happens, cut to fit beside a name", () => {
+  const now = new Date(2026, 11, 9, 10, 0);
+
+  it("carries the time alone where it falls today", () => {
+    expect(nextAtShort(new Date(2026, 11, 9, 13, 32).toISOString(), "ja-JP", now)).toBe("13:32");
+  });
+
+  it("carries the day alone where it does not", () => {
+    expect(nextAtShort(new Date(2026, 11, 10, 9, 0).toISOString(), "ja-JP", now)).toBe("12/10");
+  });
+
+  it("renders nothing for what is not a timestamp", () => {
+    expect(nextAtShort("nope", "ja-JP", now)).toBe("");
   });
 });
 

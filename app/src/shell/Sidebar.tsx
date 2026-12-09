@@ -4,7 +4,9 @@ import { useInboxCount } from "../core/mailbox";
 import { dueBadges, type DueCounts, type DueStep } from "../core/due";
 import { useArchivedProjects, useDueCounts } from "../core/reads";
 import { useStore } from "../store/store";
-import { t } from "../core/i18n";
+import { t, tf } from "../core/i18n";
+import { nextAtLabel, nextAtShort } from "../core/i18n/format";
+import { useNextTriggerStart } from "../core/automations";
 import { useSingleFlight } from "../core/singleFlight";
 import { flowEdges } from "../core/edgeScroll";
 import { draggedFar } from "../core/pointerDrag";
@@ -60,6 +62,7 @@ export function Sidebar({
   // The inbox badge counts the real mailbox set. Subscribing here also drives arrival detection (sound / OS notification).
   const inboxCount = useInboxCount();
   const due = useDueCounts();
+  const nextStart = useNextTriggerStart();
   const archived = useArchivedProjects();
   const [archivedOpen, setArchivedOpen] = useState(false);
   const isActive = (n: Nav) => nav.type === n.type && nav.id === n.id;
@@ -194,17 +197,30 @@ export function Sidebar({
           {views.map((v) => {
             const n: Nav = { type: "view", id: v.id };
             const label = t(`smartview.${v.id}`);
+            // When a trigger next starts on its own, beside the automations row's name (`AMB-D-1275`).
+            // Beside the name there is room for the time or the day, not both: a start on another day
+            // shows its day there, and the row's words carry the day and the time together.
+            const next = v.id === "automations" && nextStart
+              ? tf("smartview.automationsNext", { at: nextAtLabel(nextStart) })
+              : null;
+            const nextShort = v.id === "automations" && nextStart
+              ? tf("smartview.automationsNext", { at: nextAtShort(nextStart) })
+              : null;
+            // Folded, there is no room beside the mark for it, so the row's words carry it instead.
+            const words = next ? `${label} — ${next}` : label;
             return (
               <button
                 key={v.id}
                 className={`navitem ${isActive(n) ? "navitem--active" : ""}`}
-                aria-label={label}
-                title={label}
+                aria-label={words}
+                title={words}
                 onClick={() => onNav(n)}
               >
                 {VIEW_ICON[v.id] ? <Icon name={VIEW_ICON[v.id]} /> : null}
-                {!compact && <span className="navitem__name">{label}</span>}
-                <ViewBadges view={v} inboxCount={inboxCount} due={due} compact={compact} />
+                {!compact && <span className={`navitem__name${nextShort ? " navitem__name--first" : ""}`}>{label}</span>}
+                {next && !compact
+                  ? <span className="navitem__next">{nextShort}</span>
+                  : <ViewBadges view={v} inboxCount={inboxCount} due={due} compact={compact} />}
               </button>
             );
           })}

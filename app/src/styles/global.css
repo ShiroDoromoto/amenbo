@@ -300,6 +300,30 @@ input[type="color"] {
 }
 .workspace__track::-webkit-scrollbar { display: none; }
 
+/* **What holds the panes** — the row of pages, and floated over its lower right corner the notice a
+   minute before a trigger starts (`app/src/shell/TriggerSoonNotice.tsx`). The notice is positioned
+   against this box rather than the row, so it stays put while the pages scroll under it. */
+.workspace__main { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; }
+
+/* **The notice a minute before a trigger starts**: a card a start, stacked up from the corner. Over
+   the panes rather than beside them, so nothing moves when it comes and goes. */
+.triggersoon {
+  position: absolute; right: 24px; bottom: 24px; z-index: 5;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.triggersoon__card {
+  width: 400px; max-width: calc(100vw - 48px); box-sizing: border-box;
+  background: var(--c-pane-frame); border: 1px solid var(--c-edge); border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+  padding: 14px 16px;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.triggersoon__head { display: flex; justify-content: space-between; align-items: center; }
+.btn.triggersoon__close { border: 0; background: transparent; font-size: 14px; }
+.triggersoon__what { overflow-wrap: anywhere; }
+.triggersoon__actions { display: flex; gap: 8px; justify-content: flex-end; }
+.btn.triggersoon__action { padding: 8px 12px; }
+
 /* The page: twelve cells across and two down, with every pane placed on it by the rectangle its size
    comes to (`app/src/talk/layout.ts`). Twelve is the smallest number every size divides — an eighth
    is three cells, a sixth four, a quarter six — so one grid draws all six of them and the shape a
@@ -1265,6 +1289,26 @@ body.dragging-row .slot__bar--grab { cursor: grabbing; }
   font-size: var(--fs-xs); line-height: 16px; border-radius: 8px;
   box-shadow: 0 0 0 2px var(--c-surface);
 }
+/* How many triggers the project has switched on (`AMB-D-1275`): what may open a pane in it next, with
+   nobody pressing anything. It is a mark apart from the pane count, so a reader cannot take one number
+   for the other: a round badge in the accent, where the pane count is a neutral pill. The accent is
+   right for it where it was wrong for the panes — a run starting in a project a reader is not in is
+   the thing they are asked to notice. Named, it sits after the pane count; it is the one that pushes
+   to the end of the row when there is no pane count before it. */
+.ptabs__triggers {
+  flex: 0 0 auto; margin-left: auto;
+  min-width: 16px; height: 16px; padding: 0 3px; border-radius: 8px;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--c-accent); color: var(--c-on-accent);
+  font-size: var(--fs-xs); font-weight: 700; line-height: 16px;
+}
+.ptabs__count + .ptabs__triggers { margin-left: 0; }
+/* Compact: the other corner from the pane count — the bottom right, over the mark — ringed in the
+   column's ground the way the pane count is, so the two read as two badges and not one smudge. */
+.ptabs--compact .ptabs__triggers {
+  position: absolute; right: 0; bottom: 0; margin-left: 0;
+  box-shadow: 0 0 0 2px var(--c-surface);
+}
 /* Compact: the mark, centred, with the count off the row and onto the corner over it. There is no
    beside left to put anything in, and the tab keeps the width it had, so folding the names away
    moves no edge. The mark takes the width the column has (`AMB-D-942`, `../shell/projectMark`), and
@@ -1326,6 +1370,47 @@ body.dragging-row .slot__bar--grab { cursor: grabbing; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: var(--c-text); font-size: var(--fs-md); font-weight: 600;
 }
+/* What starts on its own in the project (`app/src/shell/RailTriggers.tsx`, `AMB-D-1275`): a framed
+   card under the name, one trigger a row with a rule over it, the name at the face's size and the two
+   lines under it smaller. The third line is read in the colour of what it says — the accent for a
+   start on time, the heed colour for starts waiting, muted for a condition or a hold. */
+.railtrig {
+  display: flex; flex-direction: column; gap: var(--s-2);
+  padding: var(--s-2) var(--s-2);
+  background: var(--c-sunken-pic) var(--c-sunken);
+  border: var(--border-w) var(--border-style) var(--c-rule); border-radius: var(--r-md);
+  font-size: var(--fs-md);
+}
+/* The heading and its button each stay on one line: where the rail is too narrow for both side by
+   side, the button drops under the heading rather than either breaking mid-word. */
+.railtrig__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-2); }
+.railtrig__title { margin: 0; font-size: var(--fs-xs); font-weight: 600; color: var(--c-text); white-space: nowrap; }
+/* "Hold this project" is the outlined button a rail holds, not the heed-coloured "hold all" the
+   triggers tab stands over its table. */
+.railtrig__head .btn { white-space: nowrap; padding: 3px 8px; font-size: var(--fs-xs); color: var(--c-text); border-color: var(--c-edge); }
+.railtrig__held, .railtrig__refused { font-size: var(--fs-xs); color: var(--c-text-muted); }
+.railtrig__refused { color: var(--c-stop); }
+.railtrig__row {
+  display: flex; flex-direction: column; gap: 2px; min-width: 0;
+  padding-top: var(--s-2);
+  border-top: var(--border-w) var(--border-style) var(--c-rule);
+}
+.railtrig__name { color: var(--c-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.railtrig__where, .railtrig__next { font-size: var(--fs-xs); }
+.railtrig__where { color: var(--c-text-muted); }
+.railtrig__next--accent { color: var(--c-accent-text); }
+.railtrig__next--heed { color: var(--c-heed); }
+.railtrig__next--muted { color: var(--c-text-muted); }
+.railtrig__foot {
+  padding-top: var(--s-2);
+  border-top: var(--border-w) var(--border-style) var(--c-rule);
+  font-size: var(--fs-xs); color: var(--c-text-muted);
+}
+.railtrig__all {
+  padding: 0; background: none; border: 0; font: inherit; cursor: pointer;
+  color: var(--c-accent-text);
+}
+.railtrig__all:hover { color: var(--c-text); }
 /* Which folder the window is on (`app/src/files/RootPick.tsx`, `AMB-D-905`). It is a field and not a
    heading: what it says is a choice somebody made, so it is drawn on the ground a control stands on
    and carries the mark that says there is a list behind it. */
@@ -2204,6 +2289,31 @@ body.dragging-row .slot__bar--grab { cursor: grabbing; }
    because the bin is where it sends the row and undo brings it back. */
 .trashask__action--go { border-color: var(--c-accent); background: var(--c-accent-weak); color: var(--c-accent-text); font-weight: var(--fw-bold); }
 
+/* The question a launch's pane asks before it goes (`../shell/LaunchDropAsk`, `AMB-D-1275`). Its own
+   block for the reason the bin's is. The box that stops the triggers too is drawn in the accent, set
+   off from the sentence above it: it is the one part of the question that is not the same every time. */
+.modal__overlay--deep { background: rgba(0,0,0,0.55); }
+.launchdrop {
+  width: min(600px, 100%); box-sizing: border-box;
+  display: flex; flex-direction: column; gap: var(--s-4);
+  padding: var(--s-5);
+  background: var(--c-surface-pic) var(--c-surface); border: var(--border-w) var(--border-style) var(--c-edge);
+  border-radius: var(--r-lg); box-shadow: 0 12px 40px rgba(0,0,0,0.6);
+}
+.launchdrop__title { margin: 0; font-size: var(--fs-body); font-weight: var(--fw-bold); }
+.launchdrop__body { margin: 0; line-height: 1.6; }
+.launchdrop__triggers {
+  display: flex; gap: 10px; align-items: flex-start; padding: var(--s-3);
+  border: var(--border-w) var(--border-style) var(--c-accent); border-radius: var(--r-md);
+  background: var(--c-accent-faint); cursor: pointer;
+}
+.launchdrop__triggers input { margin-top: 3px; }
+.launchdrop__triggers-text { display: flex; flex-direction: column; gap: 2px; }
+.launchdrop__triggers-note { color: var(--c-text-muted); }
+.launchdrop__actions { display: flex; justify-content: flex-end; gap: var(--s-2); }
+.btn.launchdrop__action { padding: 9px 16px; }
+.btn.launchdrop__action--stop { color: var(--c-stop); border-color: var(--c-stop); font-weight: var(--fw-bold); }
+
 /* The question git is waiting on (`../files/GitAsk`). Its own block for the reason the one above is,
    and wider than that one: what it holds is a sentence git wrote, which nobody here can shorten. */
 .gitask {
@@ -2760,6 +2870,16 @@ body.dragging-row { user-select: none; }
 /* The inbox's needs-attention badge: the accent colour carries "unread / needs a look". */
 .navitem__count--alert { background: var(--c-accent); color: var(--c-on-accent); font-weight: var(--fw-medium); }
 .navitem--active .navitem__count--alert { background: var(--c-accent); color: var(--c-on-accent); }
+/* When a trigger next starts, on the automations row: words rather than a count, so no round badge —
+   the accent's text colour alone, a size under the badges', which is what says it is something coming
+   rather than something waiting. The name comes first: beside it the name takes its full width and
+   the time gives way, cut short, where a column dragged narrow leaves room for only one of them.
+   Both start at their own width, and the time shrinks a thousand times as fast as the name. */
+.navitem__name--first { flex: 1 1 auto; }
+.navitem__next {
+  margin-left: auto; font-size: 11px; color: var(--c-accent-text);
+  flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 /* The due row warns on two steps at once, so its badges travel as a group. Only the group takes the
    auto margin: two of them side by side would each claim a share of the free space and drift apart. */
 .navitem__counts { margin-left: auto; display: flex; align-items: center; gap: var(--s-1); }

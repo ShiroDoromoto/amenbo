@@ -39,11 +39,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Say } from "../talk/nameplate";
 import type {
   AutomationAwaitsPersonDto, AutomationLaunchAttentionDto, AutomationLaunchRoleStateDto, AutomationLaunchStateDto, AutomationRunCardDto,
-  TaskRoleDto,
+  AutomationTriggerListDto, AutomationTriggerRowDto, TaskRoleDto,
 } from "../bindings/bindings";
 import type { BuiltinRun } from "../talk/automationStep";
 import { TerminalPane } from "./TerminalPane";
 import { t, tf } from "../core/i18n";
+import { nextAtLabel, nextAtShort } from "../core/i18n/format";
 import { RefNavProvider, type RefNav } from "../core/refNav";
 import {
   attnOf, columnsOf, deskOrder, desksOf, minutesOf, noticeOf, runDesks, seatOf, seatStateOf, silenceOf, unseenOf,
@@ -85,6 +86,8 @@ vi.mock("../core/projectRoles", () => ({ useProjectRoles: () => roles }));
 
 /** The launch the pane draws, as its roles and the bar over its terminal read it (`../core/automations`). */
 let launched: AutomationLaunchStateDto | null = null;
+/** The project's triggers, as the bar reads when each role next starts (`../core/automations`). */
+let triggers: AutomationTriggerListDto | null = null;
 /** The moves a role's menu makes on its launch, caught rather than sent. */
 const moves = vi.hoisted(() => ({
   set: vi.fn(async (_launch: number, _role: number, _n: number) => {}),
@@ -95,6 +98,7 @@ const moves = vi.hoisted(() => ({
 vi.mock("../core/automations", async (actual) => ({
   ...(await actual<typeof import("../core/automations")>()),
   useLaunchState: (launch: number | null) => (launch === null ? null : launched),
+  useTriggerList: () => triggers,
   setLaunchHeadcount: moves.set,
   resetLaunchHeadcount: moves.reset,
   holdLaunchRole: moves.hold,
@@ -146,6 +150,7 @@ let root: Root;
 beforeEach(() => {
   roles = [];
   launched = null;
+  triggers = null;
   forgetDeskOrdersBut([]);
   outputs = new Map();
   hearing = false;
@@ -783,6 +788,53 @@ describe("the desks of a launch", () => {
     expect(went, "pressing the count goes nowhere").toEqual([]);
   });
 
+  it("says beside a role on the bar how many pending starts wait for it and when a trigger next starts it, in their colours", async () => {
+    const day = new Date();
+    const soon = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 23, 58).toISOString();
+    const later = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 3, 9, 0).toISOString();
+    const trigger = (roleId: number, nextAt: string, over: Partial<AutomationTriggerRowDto> = {}): AutomationTriggerRowDto => ({
+      projectId: 1, projectName: "P", automationId: 3, automationName: "Nightly", roleId,
+      trigger: { id: roleId, enabled: true, name: "Every hour", when: { kind: "every", minutes: 60 }, task: { kind: "asked" }, values: [], nextAt },
+      startsOnTime: true, pending: 0, atRunLimit: false, metWhileHeld: false, ...over,
+    });
+    launched = launchOf([
+      launchRole(14, "山田", [], 1),
+      { ...launchRole(15, "佐藤", [], 1), waiting: 1, firstWaiting: [{ pendingStart: 5, trigger: "Every hour", title: "" }] },
+      { ...launchRole(16, "さくら", [], 2), waiting: 1, firstWaiting: [{ pendingStart: 6, trigger: "Every hour", title: "" }] },
+      launchRole(17, "Bob", [], 1),
+      launchRole(18, "Carol", [], 1),
+    ]);
+    triggers = {
+      rows: [
+        trigger(14, soon),
+        trigger(16, later),
+        trigger(17, soon, { startsOnTime: false }),
+        trigger(18, soon, { held: { kind: "paused" } }),
+        trigger(14, soon, { automationId: 4 }),
+      ],
+      projects: [],
+      tally: { on: 4, paused: 1, off: 0, pending: 2, metWhileHeld: 0 },
+    };
+    await pane(null, { launch: 5 });
+    const sep = t("auto.run.roles.idleSep");
+    const next = (at: string) => tf("auto.run.roles.idleNext", { at: nextAtShort(at) });
+    const pending = (n: number) => tf("auto.run.roles.idlePending", { n });
+    const headcount = (n: number) => tf("auto.run.roles.headcount", { n });
+    expect(idle().map((one) => [one.dataset.role, one.textContent])).toEqual([
+      ["14", `山田${headcount(1)}${sep}${next(soon)}`],
+      ["15", `佐藤${headcount(1)}${sep}${pending(1)}`],
+      ["16", `さくら${headcount(2)}${sep}${pending(1)}${sep}${next(later)}`],
+      ["17", `Bob${headcount(1)}`],
+      ["18", `Carol${headcount(1)}`],
+    ]);
+    expect(desks(), "a role waiting on pending starts alone is no desk").toHaveLength(0);
+    const sakura = idle()[2]!;
+    expect(sakura.querySelector(".runroles__idlepending")?.textContent).toBe(pending(1));
+    expect(sakura.querySelector(".runroles__idlenext")?.getAttribute("title"), "the day and the time in full on hover")
+      .toBe(tf("auto.run.roles.idleNext", { at: nextAtLabel(later) }));
+    expect(container.querySelector(".runroles__idle button")).toBeNull();
+  });
+
   it("keeps the bar under the desks, in the room they scroll in, however many roles it holds", async () => {
     launched = launchOf([
       launchRole(12, "Bob", [liveRun(31, { role: 12 })], 2),
@@ -1116,13 +1168,13 @@ describe("desksOf", () => {
       [5, null, [], 0, [{ ref: "AMB-T-11", title: "S" }]],
     ]);
     expect(got.desks[1]!.first).toEqual([{ key: "task-9", ref: "AMB-T-9", title: "T", from: "A" }]);
-    expect(got.idle).toEqual([{ role: 2, name: "B", icon: null, headcount: 3, awaits: null }]);
+    expect(got.idle).toEqual([{ role: 2, name: "B", icon: null, headcount: 3, awaits: null, pending: 0 }]);
   });
 
   it("names the first pending start waiting by the trigger that wrote it and the title it hands on", () => {
     const got = desksOf(launchOf([
       {
-        ...launchRole(1, "A", [], 1),
+        ...launchRole(1, "A", [liveRun(4)], 1),
         waiting: 2,
         firstWaiting: [{ pendingStart: 5, trigger: "Nightly check", title: "Issue 12" }, { pendingStart: 6, trigger: "Nightly check", title: "" }],
       },
@@ -1130,6 +1182,19 @@ describe("desksOf", () => {
     expect(got.desks[0]!.first).toEqual([
       { key: "start-5", ref: "Nightly check", title: "Issue 12", from: null },
     ]);
+  });
+
+  it("puts a role whose only work is pending starts on the bar, counting them, and keeps one with a task among them or stopped a desk", () => {
+    const starts = [{ pendingStart: 5, trigger: "Nightly check", title: "Issue 12" }];
+    const got = desksOf(launchOf([
+      { ...launchRole(1, "A", [], 1), waiting: 2, firstWaiting: [...starts, { pendingStart: 6, trigger: "Nightly check", title: "" }] },
+      { ...launchRole(2, "B", [], 1), waiting: 2, firstWaiting: [...starts, { task: 9, taskRef: "AMB-T-9", title: "T" }] },
+      { ...launchRole(3, "C", [], 1), waiting: 1, firstWaiting: starts },
+      { ...launchRole(4, "D", [], 1), waiting: 1, firstWaiting: starts, held: true },
+    ], [stoppedTask(11, "S", 3)]), FRONT);
+    expect(got.idle.map((one) => [one.role, one.pending])).toEqual([[1, 2]]);
+    expect(got.desks.map((one) => [one.role, one.waiting]), "a role stopped once its task is done keeps its desk and its menu")
+      .toEqual([[2, 2], [3, 1], [4, 1]]);
   });
 
   it("numbers each desk by where its role is defined, counting the roles on the bar", () => {

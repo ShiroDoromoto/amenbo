@@ -479,6 +479,7 @@ amenbo automation trigger --trigger 12 --every 30 --title "Look over the inbox" 
 amenbo automation trigger --trigger 12 --off                                  # ...have it asked no more, kept as it is; --on has it asked again
 amenbo automation trigger --trigger 12 --skip-next                            # ...skip its next time, moved on by one --every while it stays on (only an --every trigger with no --if-script)
 amenbo automation trigger --trigger 12 --rm -y                                # ...take it away, the automation's other triggers left as they are
+amenbo automation trigger-list --project 3            # the triggers of one project (every project's without --project; an AI reads its own): on or off, what holds each, and whether the triggers are held
 # A round started by a trigger that stops where no way out of its step answers is filed to --failures-to like any
 # failed round; its pending start goes back to waiting, and is taken again once the task filed for it is closed
 amenbo automation stop 4                               # stop it starting new rounds: start is refused and its triggers file nothing, and each run pauses once its round is over (one waiting to take its next task — for a task to turn up, or for room — at once); --off lets it start them again

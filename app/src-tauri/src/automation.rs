@@ -76,7 +76,8 @@ use crate::dto::{
     AutomationRunHistoryDto, AutomationRunIncidentDto, AutomationRunPassDto, AutomationRunStartedDto,
     AutomationRunTaskDto,
     AutomationSavedDto, AutomationStepDto, AutomationStepFileDto, AutomationStepMcpDto,
-    AutomationTriggerConditionDto, AutomationTriggerHoldForDto, AutomationTriggerInputDto,
+    AutomationTriggerConditionDto, AutomationTriggerDto, AutomationTriggerHoldForDto,
+    AutomationTriggerInputDto,
     AutomationTriggerListDto, AutomationTriggerProjectDto, AutomationTriggerRowDto,
     AutomationTriggerTriedDto,
     AutomationStepOpenDto, AutomationStepRunDto, AutomationTestRunDto, AutomationTestStepDto,
@@ -308,6 +309,19 @@ pub fn automation_trigger_set_enabled(trigger_id: i64, enabled: bool) -> Result<
     Ok(WriteAck::new(&["automations"]))
 }
 
+/// **Skip a trigger's next start, once** ([`amenbo_core::ops::automation::trigger_skip_next`]) — what
+/// the notice a minute before it starts offers. Its `nextAt` moves on by one interval, so the start it
+/// was about to make is not made and the one after it is. Core refuses one that does not start on time
+/// or is switched off, and the refusal reaches the caller as it is (`AMB-D-1276`).
+#[tauri::command]
+pub fn automation_trigger_skip_next(trigger_id: i64) -> Result<WriteAck, CmdError> {
+    with_store_mut(|store| {
+        store.automation_trigger_skip_next(trigger_id)?;
+        Ok(())
+    })?;
+    Ok(WriteAck::new(&["automations"]))
+}
+
 /// **Every trigger, listed** — those of every project where `project_id` is absent, of that project
 /// alone otherwise — as the "triggers" tab draws them (`AMB-D-1275`): on or off, what holds each back,
 /// and the count of them ([`amenbo_core::ops::automation_run::trigger_list`]). It is the same answer
@@ -331,6 +345,7 @@ pub fn automation_trigger_list(project_id: Option<i64>) -> Result<AutomationTrig
             project_name: row.project_name,
             automation_id: row.automation_id,
             automation_name: row.automation_name,
+            role_id: row.role_id,
             role_name: row.role_name,
             condition_role_name,
             trigger: row.trigger.into(),
@@ -4283,6 +4298,36 @@ pub fn automation_launch_stop(launch_id: i64) -> Result<WriteAck, CmdError> {
     Ok(WriteAck::new(RUNS_AND_TASKS_MOVED))
 }
 
+/// **Stop a launch now, and switch off the triggers that lead to it**
+/// ([`amenbo_core::ops::automation_stop::stop_launch_and_its_triggers`], `AMB-D-1275`) — "Stop" on the
+/// question a launch's pane asks before it goes, with "Stop the triggers too" ticked. The launch stops
+/// as [`automation_launch_stop`] stops it, and in the same write its automation's enabled triggers are
+/// switched off, so the next one does not open a new launch and a new pane. The look the press wakes
+/// reads the triggers afresh. Acks [`RUNS_AND_TASKS_MOVED`] and the automations, which the triggers
+/// are a part of.
+#[tauri::command]
+pub fn automation_launch_stop_with_triggers(launch_id: i64) -> Result<WriteAck, CmdError> {
+    let mut store = crate::commands::open_store()?;
+    store.automation_launch_stop_with_triggers(launch_id)?;
+    crate::delivery::drive(&store);
+    crate::automation_watch::wake();
+    Ok(WriteAck::new(RUNS_TASKS_AND_TRIGGERS_MOVED))
+}
+
+/// What stopping a launch with its triggers leaves stale: [`RUNS_AND_TASKS_MOVED`], and the
+/// automation whose triggers were switched off.
+const RUNS_TASKS_AND_TRIGGERS_MOVED: &[&str] = &["automationRuns", "tasks", "automations"];
+
+/// **The enabled triggers that lead to a launch** — those of the launch's automation
+/// ([`amenbo_core::ops::automation_run::launch_triggers`]). What "Stop the triggers too (n)" counts on
+/// the question a launch's pane asks before it goes, and what
+/// [`automation_launch_stop_with_triggers`] switches off.
+#[tauri::command]
+pub fn automation_launch_triggers(launch_id: i64) -> Result<Vec<AutomationTriggerDto>, CmdError> {
+    let store = open_store_read()?;
+    Ok(store.automation_launch_triggers(launch_id)?.into_iter().map(AutomationTriggerDto::from).collect())
+}
+
 /// **Change how many are in one role for this launch alone**
 /// ([`amenbo_core::ops::automation_run::launch_headcount_set`], `AMB-D-1123`). The definition is left
 /// as it is. Core refuses a headcount outside 1 to the cap (`AMB-D-1124`) and a role the launch's
@@ -5909,6 +5954,7 @@ mod tests {
         let input = |v: serde_json::Value| serde_json::from_value::<AutomationTriggerInputDto>(v).expect("reads");
         let listed = |project: Option<i64>| serde_json::to_value(automation_trigger_list(project).unwrap()).expect("json");
         assert_eq!(listed(None)["rows"], serde_json::json!([]), "none written yet");
+        assert_eq!(listed(None)["projects"], serde_json::json!([]), "no project carries one");
 
         for (name, when) in [("受信箱", serde_json::json!({ "kind": "every", "minutes": 30 })), ("点検", serde_json::json!({ "kind": "idle" }))] {
             automation_trigger_add(
@@ -5926,6 +5972,8 @@ mod tests {
         assert_eq!(list["rows"][1]["startsOnTime"], false);
         assert_eq!(list["rows"][0]["held"], serde_json::json!({ "kind": "never_saved" }), "nobody has saved it");
         assert_eq!(list["projects"][0]["projectName"], "Listed");
+        assert_eq!(list["projects"][0]["projectId"], project_id);
+        assert_eq!(list["projects"][0]["tally"]["on"], 2, "the one on a condition is counted too");
         assert_eq!(list["tally"]["on"], 2);
         assert!(list.get("allProjectsHold").is_none(), "nothing held");
 
@@ -5934,6 +5982,10 @@ mod tests {
         let list = listed(Some(project_id));
         assert_eq!(list["rows"][1]["held"], serde_json::json!({ "kind": "disabled" }), "switched off is still listed");
         assert_eq!((list["tally"]["on"].clone(), list["tally"]["off"].clone()), (serde_json::json!(1), serde_json::json!(1)));
+        assert_eq!(
+            (list["projects"][0]["tally"]["on"].clone(), list["projects"][0]["tally"]["off"].clone()),
+            (serde_json::json!(1), serde_json::json!(1)),
+        );
 
         automation_triggers_hold(None, AutomationTriggerHoldForDto::UntilResumed).unwrap();
         let list = listed(None);
@@ -5949,6 +6001,61 @@ mod tests {
         assert!(list["projects"][0]["hold"]["until"].is_string(), "an hour from now");
         automation_triggers_resume(Some(project_id)).unwrap();
         assert!(listed(Some(project_id))["projects"][0].get("hold").is_none(), "resumed");
+    }
+
+    /// **Skipping a trigger's next start moves its `nextAt` on by one interval** and switches nothing
+    /// (`AMB-D-1276`). One that starts on a condition has no next time to skip, and neither has one
+    /// switched off: both are core's refusals, passed on, and leave the trigger as it was.
+    #[test]
+    fn the_next_start_of_a_trigger_is_skipped_once() {
+        let _env = env_guard();
+        let tmp = amenbo_scratch::scratch("automation-trigger-skip-next");
+        std::env::set_var("AMENBO_HOME", &tmp);
+        let automation_id = {
+            let mut store = amenbo_core::Store::open().unwrap();
+            let project = store
+                .project_add(amenbo_core::ops::project::NewProject {
+                    name: "Skipped".into(),
+                    view: amenbo_core::model::View::List,
+                    notes: String::new(),
+                    color: None,
+                })
+                .unwrap();
+            store.automation_add(project.id, NewAutomation { name: "Dev".into(), ..Default::default() }).unwrap().id
+        };
+        let input = |v: serde_json::Value| serde_json::from_value::<AutomationTriggerInputDto>(v).expect("reads");
+        for (name, when) in [("受信箱", serde_json::json!({ "kind": "every", "minutes": 30 })), ("点検", serde_json::json!({ "kind": "idle" }))] {
+            automation_trigger_add(
+                automation_id,
+                input(serde_json::json!({ "name": name, "when": when, "task": { "kind": "fixed", "title": "見る", "notes": "" } })),
+            )
+            .unwrap();
+        }
+        let triggers = || {
+            let triggers = automation_detail(automation_id).unwrap().expect("the automation").triggers;
+            serde_json::to_value(triggers).expect("json").as_array().cloned().expect("triggers")
+        };
+        let at = |t: &serde_json::Value| {
+            amenbo_core::time::Timestamp::parse_rfc3339(t["nextAt"].as_str().expect("nextAt")).expect("an instant")
+        };
+        let before = triggers();
+        let (every, idle) = (before[0]["id"].as_i64().unwrap(), before[1]["id"].as_i64().unwrap());
+
+        automation_trigger_skip_next(every).unwrap();
+        let after = triggers();
+        assert_eq!(
+            (at(&after[0]).0 - at(&before[0]).0).num_minutes(),
+            30,
+            "the start it was about to make is skipped, and the one after it kept",
+        );
+        assert_eq!(after[0]["enabled"], true, "skipping switches nothing off");
+
+        assert!(automation_trigger_skip_next(idle).is_err(), "one on a condition has no next time to skip");
+        assert_eq!(triggers()[1], after[1], "and is left as it was");
+
+        automation_trigger_set_enabled(every, false).unwrap();
+        assert!(automation_trigger_skip_next(every).is_err(), "one switched off has none either");
+        assert_eq!(at(&triggers()[0]), at(&after[0]), "and keeps its time");
     }
 
     /// **The trigger commands write through core and read back on the detail.** Two are added and read

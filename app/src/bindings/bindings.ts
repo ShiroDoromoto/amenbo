@@ -2067,6 +2067,11 @@ fields: { [key in string]: string }, };
  */
 export type AutomationTriggerRowDto = { projectId: number, projectName: string, automationId: number, automationName: string, 
 /**
+ * The role it is aimed at — its own, or the automation's first where it names none. Absent where
+ * the automation has no role.
+ */
+roleId?: number, 
+/**
  * The name of the role it is aimed at — its own, or the automation's first where it names none.
  * Absent where the automation has no role.
  */
@@ -3482,7 +3487,8 @@ cmd: string, };
  */
 export type LedgerPlaceDto = { project: number, 
 /**
- * The automation whose build screen to open. Absent is the tab named by `runs`.
+ * The automation whose build screen to open. Absent is the tab named by `runs`, or the
+ * "triggers" tab where `triggers` is set.
  */
 automation?: number, 
 /**
@@ -3496,9 +3502,14 @@ placement?: number,
  */
 runs?: "running" | "history", 
 /**
- * The axis to open the project's classification panel on. Named, it wins over the other two.
+ * The axis to open the project's classification panel on. Named, it wins over the others.
  */
-dimension?: number, };
+dimension?: number, 
+/**
+ * With no automation named, open the "triggers" tab rather than one listing runs — the
+ * workspace sidebar's "see all" under what starts on its own (`AMB-D-1275`). Absent is false.
+ */
+triggers?: boolean, };
 
 /**
  * The two license files the app ships beside itself, for the credits screen: Amenbo's own and the

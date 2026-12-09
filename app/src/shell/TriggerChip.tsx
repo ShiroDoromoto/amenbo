@@ -7,12 +7,15 @@
 // counts) and so is the next start (`tally.nextStartAt`, `AMB-D-1276`): nothing here counts them again.
 //
 // **The hold is the store's** (`automation trigger-pause --all-projects` writes the same one), so a hold
-// made at the terminal is the one this reads back. While one holds, the chip resumes them instead.
+// made at the terminal is the one this reads back. While one holds, the chip says so in the heed colour,
+// with until when; it is not pressed. The press that resumes is the banner's under the bar
+// (`./TriggerHoldBanner`), which says what resuming does before it is pressed.
 import { useEffect, useRef, useState } from "react";
-import { holdTriggers, resumeTriggers, useTriggerTurn } from "../core/automations";
+import { holdTriggers, useTriggerTurn } from "../core/automations";
 import { errText, t, tf } from "../core/i18n";
 import { formatTimeOfDay, nextAtShort } from "../core/i18n/format";
 import { useRefNav } from "../core/refNav";
+import { untilWords } from "./triggerWords";
 import type { AutomationTriggerHoldForDto, AutomationTriggerListDto } from "../bindings/bindings";
 
 /** An hour, which is what core holds "hour" for from the press on. */
@@ -88,11 +91,9 @@ export function TriggerChip({ list }: { list: AutomationTriggerListDto | null })
 
   if (hold !== undefined) {
     return (
-      <span className="trigchip__at">
-        <button type="button" className="workspace__action trigchip" disabled={busy} onClick={() => void press(() => resumeTriggers(null))}>
-          {t("auto.trig.resume")}
-        </button>
-        {said}
+      <span className="trigchip trigchip--held">
+        <span className="trigchip__pause" aria-hidden="true">❚❚</span>
+        {tf("auto.trig.chipHeld", { until: untilWords(hold.until, new Date()) })}
       </span>
     );
   }

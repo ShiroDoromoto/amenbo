@@ -764,6 +764,7 @@ const ui = {
   // drawn inside it is never reached and the number has to be said here. The two are joined by
   // this language's own punctuation rather than by a space, which is not a pause everywhere.
   "face.tabPanes": "{name}, {panes}",
+  "face.tabHeld": "auto-start held",
   // What the grip on a pane's corner does (`app/src/shell/TerminalPane.tsx`). The grip is drawn and
   // says nothing by itself, so a screen reader has only what is written here.
   "face.paneSize": "How much of the page this pane takes",
@@ -1258,6 +1259,11 @@ const ui = {
   "auto.trig.holdEveryLead": "While they are held, triggers make no waiting starts and no tasks. Panes of runs already under way carry on.",
   "auto.trig.openList": "Open the list of triggers",
   "auto.trig.resume": "Resume",
+  "auto.trig.chipHeld": "Auto-start held · {until}",
+  "auto.trig.heldHead": "Auto-start is held ({until})",
+  "auto.trig.heldMet": "Triggers whose condition was met while held: {n}",
+  "auto.trig.heldLead": "On resume, each trigger whose time has passed starts once, right away.",
+  "auto.trig.resumeNow": "Resume now",
   "auto.trig.foot": "Press a row to open the trigger on that automation's build screen.",
   "auto.trig.empty": "No triggers yet.",
   "auto.new": "New automation",

@@ -41,12 +41,14 @@ async function draw(
   compact = false,
   projects: Project[] = PROJECTS,
   triggers: ReadonlyMap<number, number> = new Map(),
+  held = false,
 ) {
   await act(async () => {
     root.render(createElement(ProjectTabs, {
       layout: twoProjects(),
       projects,
       triggers,
+      held,
       compact,
       onCompact: folded,
       onProject: project,
@@ -196,5 +198,24 @@ describe("the project tabs", () => {
     await draw(true, PROJECTS, new Map([[2, 3]]));
     expect(triggerCounts()).toEqual([null, "3"]);
     expect(counts()).toEqual(["1", "1"]);
+  });
+
+  // While every project's triggers are held (`AMB-D-1275`), every mark carries the pause, the trigger
+  // count stays, and the label says the hold as well.
+  it("marks every project while every project's triggers are held", async () => {
+    await draw(false, PROJECTS, new Map([[1, 2]]), true);
+    expect(tabs().map((one) => one.querySelector(".ptabs__markat .ptabs__held")?.textContent ?? null)).toEqual(["❚❚", "❚❚"]);
+    expect(tabs().every((one) => one.classList.contains("ptabs__tab--held"))).toBe(true);
+    expect(triggerCounts()).toEqual(["2", null]);
+    const counted = tf("face.tabPanes", { name: spoken("amenbo", 1), panes: tn("face.triggersOn", 2) });
+    expect(tabs()[0].getAttribute("aria-label")).toBe(tf("face.tabPanes", { name: counted, panes: t("face.tabHeld") }));
+    await draw(true, PROJECTS, new Map(), true);
+    expect(container.querySelectorAll(".ptabs__held")).toHaveLength(2);
+  });
+
+  it("draws no pause while nothing is held", async () => {
+    await draw(false, PROJECTS, new Map([[1, 2]]));
+    expect(container.querySelector(".ptabs__held")).toBeNull();
+    expect(tabs()[0].classList.contains("ptabs__tab--held")).toBe(false);
   });
 });

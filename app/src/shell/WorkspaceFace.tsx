@@ -11,6 +11,7 @@ import type { Plate as Row, Say } from "../talk/nameplate";
 import { hueOf } from "../talk/moving";
 import { ProjectTabs } from "./ProjectTabs";
 import { TriggerChip } from "./TriggerChip";
+import { TriggerHoldBanner } from "./TriggerHoldBanner";
 import {
   frameNames, keepLayout, nameFrame, savedLayout, type FrameNames, type NamedBy,
 } from "../talk/frames";
@@ -423,7 +424,8 @@ export function WorkspaceFace({
   const bound = useBoundFolders(layout.project);
   // How many triggers each project has switched on, for its tab (`./ProjectTabs`, `AMB-D-1275`), and
   // their sum for the bar's chip (`./TriggerChip`). It is every project's, because a project nobody has
-  // open is the one whose run would come as a surprise.
+  // open is the one whose run would come as a surprise. Its hold on every project is what the chip, the
+  // tabs' marks and the banner under the bar (`./TriggerHoldBanner`) say while it lasts.
   const triggerList = useTriggerList(null);
   const triggersOn = useMemo(
     () => new Map((triggerList?.projects ?? []).map((p) => [p.projectId, p.tally.on])),
@@ -2277,6 +2279,10 @@ export function WorkspaceFace({
           </button>
         </div>
       </div>
+      {/* While every project's triggers are held, the band that says so and resumes them
+          (`./TriggerHoldBanner`). It is under the bar, over everything else, because the hold is
+          about every project and not the one on the screen. */}
+      <TriggerHoldBanner list={triggerList} />
       <div className="workspace__body">
         {/* The projects, at the edge of everything else because that is what they hold (`AMB-D-838`).
             It is drawn whatever the columns beside the panes are doing: it is the one column here
@@ -2288,6 +2294,7 @@ export function WorkspaceFace({
             layout={layout}
             projects={projects}
             triggers={triggersOn}
+            held={triggerList?.allProjectsHold !== undefined}
             compact={tabsCompact}
             onCompact={wantCompact}
             onProject={takeProject}

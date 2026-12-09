@@ -49,13 +49,19 @@ import { t, tf, tn } from "../core/i18n";
  * other corner, and the accent rather than the neutral colour — because it is not saying what is open
  * but what may open next, which is the thing a reader is asked to notice.
  *
+ * **While every project's triggers are held, every mark says so** (`AMB-D-1275`). A hold is easy to
+ * forget, and a reader who has forgotten it is left wondering why nothing starts. Each mark carries the
+ * pause in its lower corner, in the heed colour the bar's chip and the banner under it wear, and the
+ * trigger count stays: it is what will start again once the hold ends. Folded, the count moves to the
+ * other lower corner so the two do not lie on each other.
+ *
  * **The tabs scroll and the control does not.** A machine with a project for every folder it has ever
  * opened must not push the way back to the names off the bottom of the screen. What scrolls past the
  * top is a dot a reader cannot see, which is what the list of projects in the rail did before this
  * and is the price of the column being one press wide.
  */
 export function ProjectTabs({
-  layout, projects, triggers, compact, onCompact, onProject,
+  layout, projects, triggers, held, compact, onCompact, onProject,
 }: {
   /** Which project is being shown, and which panes are in each. */
   layout: Layout;
@@ -63,6 +69,8 @@ export function ProjectTabs({
   projects: readonly Project[];
   /** How many triggers each project has switched on, by its id. A project not in it has none. */
   triggers: ReadonlyMap<number, number>;
+  /** Whether every project's triggers are held (`automation trigger-pause --all-projects`). */
+  held: boolean;
   compact: boolean;
   onCompact: (compact: boolean) => void;
   onProject: (project: number) => void;
@@ -95,10 +103,11 @@ export function ProjectTabs({
           let label = project.name;
           if (panes > 0) label = tf("face.tabPanes", { name: label, panes: tn("face.panes", panes) });
           if (on > 0) label = tf("face.tabPanes", { name: label, panes: startsOnItsOwn });
+          if (held) label = tf("face.tabPanes", { name: label, panes: t("face.tabHeld") });
           return (
             <button
               key={project.id}
-              className={`ptabs__tab${shown ? " ptabs__tab--on" : ""}`}
+              className={`ptabs__tab${shown ? " ptabs__tab--on" : ""}${held ? " ptabs__tab--held" : ""}`}
               // Going to a project, the way the row of pages goes to a page: the one on the screen is
               // where the reader already is.
               aria-current={shown ? "page" : undefined}
@@ -106,7 +115,10 @@ export function ProjectTabs({
               title={project.name}
               onClick={() => onProject(project.id)}
             >
-              <TabMark name={project.name} color={project.color} ink={ink} icon={icon} compact={compact} />
+              <span className="ptabs__markat">
+                <TabMark name={project.name} color={project.color} ink={ink} icon={icon} compact={compact} />
+                {held && <span className="ptabs__held" aria-hidden="true">❚❚</span>}
+              </span>
               {!compact && <span className="ptabs__name">{project.name}</span>}
               {panes > 0 && <span className="ptabs__count">{panes}</span>}
               {on > 0 && <span className="ptabs__triggers" title={startsOnItsOwn}>{on}</span>}

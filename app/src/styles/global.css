@@ -229,6 +229,30 @@ input[type="color"] {
 .trigchip__rule { border-top: var(--border-w) var(--border-style) var(--c-rule); margin: 6px 0; }
 .trigchip__list { color: var(--c-accent-text); text-decoration: underline; text-underline-offset: 2px; }
 .trigchip__list:hover { color: var(--c-text); }
+/* While every project's triggers are held (`AMB-D-1275`): the chip in the heed colour, ground and
+   edge both, with the pause before the words. It is said, not pressed; the banner under the bar holds
+   the press that resumes. */
+.trigchip--held {
+  display: inline-flex; align-items: center; gap: 6px;
+  color: var(--c-heed); background: var(--c-heed-weak);
+  border: var(--border-w) var(--border-style) var(--c-heed); border-radius: 6px;
+  font-size: var(--fs-xs); padding: 5px 10px; white-space: nowrap;
+}
+.trigchip__pause { flex: none; }
+/* The band under the bar while every project's triggers are held (`app/src/shell/TriggerHoldBanner.tsx`):
+   the heed colour's ground and edge, the three lines on the left and the press that resumes on the
+   right. The hold is a thing to know while it lasts, not an error, so it wears heed rather than stop. */
+.trighold {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  margin: var(--s-3) var(--s-5) 0;
+  padding: 14px 16px;
+  background: var(--c-heed-weak); border: var(--border-w) var(--border-style) var(--c-heed); border-radius: var(--r-md);
+  color: var(--c-text); font-size: var(--fs-md);
+}
+.trighold__words { display: flex; flex-direction: column; gap: 4px; line-height: 1.5; min-width: 0; }
+.trighold__lead { color: var(--c-text-muted); }
+.trighold__refused { color: var(--c-stop); }
+.btn.trighold__resume { padding: 8px 14px; white-space: nowrap; flex: none; }
 /* What the face holds: the frame the agent question is put in, and the pane once one is running
    (`app/src/talk/agent.ts`). It takes the room the bar above it leaves. */
 .workspace__face { display: flex; flex: 1; flex-direction: column; min-height: 0; }
@@ -1336,6 +1360,19 @@ body.dragging-row .slot__bar--grab { cursor: grabbing; }
   position: absolute; right: 0; bottom: 0; margin-left: 0;
   box-shadow: 0 0 0 2px var(--c-surface);
 }
+/* While every project's triggers are held (`AMB-D-1275`): a round pause on the mark's lower corner,
+   in the heed colour the bar's chip wears. It hangs off the mark rather than off the tab, so it sits
+   on the mark whether the names are drawn or folded. Folded, the trigger count gives that corner up
+   and takes the other lower one. */
+.ptabs__markat { position: relative; flex: 0 0 auto; display: flex; }
+.ptabs__held {
+  position: absolute; right: -7px; bottom: -7px;
+  width: 16px; height: 16px; box-sizing: border-box; border-radius: 8px;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--c-heed-weak); border: 1px solid var(--c-heed); color: var(--c-heed);
+  font-size: 8px; line-height: 1;
+}
+.ptabs--compact .ptabs__tab--held .ptabs__triggers { right: auto; left: 0; }
 /* Compact: the mark, centred, with the count off the row and onto the corner over it. There is no
    beside left to put anything in, and the tab keeps the width it had, so folding the names away
    moves no edge. The mark takes the width the column has (`AMB-D-942`, `../shell/projectMark`), and

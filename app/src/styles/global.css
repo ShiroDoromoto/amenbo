@@ -202,6 +202,33 @@ input[type="color"] {
 /* The program in the terminal having exited. What is on the screen stays as it was — that is what a
    terminal ends with — and this is the part of it the screen cannot show for itself. */
 .workspace__note { color: var(--c-text-muted); font-size: var(--fs-md); }
+/* What starts on its own in every project, and the menu that holds it all (`app/src/shell/TriggerChip.tsx`).
+   The chip is a bar control in the accent's edge, with the accent's dot before the words: it says
+   something runs without anyone pressing, which none of the other controls on the row does. */
+.trigchip__at { position: relative; display: inline-flex; align-items: center; gap: var(--s-2); }
+.trigchip { gap: var(--s-2); color: var(--c-text); border-color: var(--c-accent); }
+.trigchip__dot { inline-size: 8px; block-size: 8px; border-radius: 50%; background: var(--c-accent); flex: none; }
+.trigchip__refused { color: var(--c-stop); font-size: var(--fs-md); }
+.trigchip__menu {
+  position: absolute; inset-block-start: calc(100% + 4px); inset-inline-end: 0; z-index: 20;
+  display: flex; flex-direction: column; inline-size: 340px; box-sizing: border-box;
+  padding: var(--s-2);
+  background: var(--c-hover); border: var(--border-w) var(--border-style) var(--c-edge);
+  border-radius: 10px; box-shadow: var(--shadow-md);
+  color: var(--c-text); font-size: var(--fs-md);
+}
+.trigchip__head { padding: var(--s-2) 10px; }
+.trigchip__lead { padding: 0 10px var(--s-2); color: var(--c-text-muted); line-height: 1.5; }
+.trigchip__one {
+  background: none; border: 0; border-radius: 6px; text-align: start; cursor: pointer;
+  padding: 10px; color: var(--c-text); font: inherit;
+}
+/* The item the menu has chosen carries the same ground as the one under the pointer: the first is chosen
+   as the menu opens, whether a press or a key opened it. */
+.trigchip__one:hover, .trigchip__one:focus { outline: none; background: color-mix(in srgb, var(--c-text) 7%, var(--c-hover)); }
+.trigchip__rule { border-top: var(--border-w) var(--border-style) var(--c-rule); margin: 6px 0; }
+.trigchip__list { color: var(--c-accent-text); text-decoration: underline; text-underline-offset: 2px; }
+.trigchip__list:hover { color: var(--c-text); }
 /* What the face holds: the frame the agent question is put in, and the pane once one is running
    (`app/src/talk/agent.ts`). It takes the room the bar above it leaves. */
 .workspace__face { display: flex; flex: 1; flex-direction: column; min-height: 0; }

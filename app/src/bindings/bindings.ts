@@ -3485,7 +3485,12 @@ cmd: string, };
  * when the two are separate windows it crosses between them (`crate::windows::show_ledger`), the
  * way a ref does ([`RefTargetDto`]).
  */
-export type LedgerPlaceDto = { project: number, 
+export type LedgerPlaceDto = { 
+/**
+ * The project the place is in. Absent only with `triggers` set and no automation or axis named:
+ * the "triggers" tab with every project picked — the workspace bar's chip (`AMB-D-1275`).
+ */
+project?: number, 
 /**
  * The automation whose build screen to open. Absent is the tab named by `runs`, or the
  * "triggers" tab where `triggers` is set.

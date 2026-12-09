@@ -18,7 +18,14 @@ import {
 } from "../talk/terminal";
 import { mountPlate, type Plate } from "../talk/plate";
 import type { Plate as Row, Say } from "../talk/nameplate";
-import { acknowledgeRun, stopLaunch, useLaunchGone, useLaunchState } from "../core/automations";
+import {
+  acknowledgeRun,
+  fetchLaunchTriggers,
+  stopLaunch,
+  stopLaunchAndTriggers,
+  useLaunchGone,
+  useLaunchState,
+} from "../core/automations";
 import { FacetAvatar, facetActor } from "../components/atoms";
 import { confirmDialog, pickFiles, pickFolders } from "../core/dialog";
 import { watchHostDrop } from "../core/hostDrop";
@@ -27,6 +34,10 @@ import { pushNotice } from "../core/notice";
 import { setComposeStartsOpen } from "../core/composeStartsOpen";
 import { Menu, MenuItem } from "../components/Menu";
 import { PaneMade, type Made } from "./PaneMade";
+import {
+  closeLaunchDrop, LaunchDropAsk, launchDropIsOpen, openLaunchDrop, tickLaunchDrop, useLaunchDrop,
+  type LaunchDropAnswer,
+} from "./LaunchDropAsk";
 import type { FrameNames, NamedBy } from "../talk/frames";
 import type { PaneStart } from "../talk/terminal";
 import type { SessionMadeDto, SessionSaidDto } from "../bindings/bindings";
@@ -127,6 +138,10 @@ function Pane({
   const paneRef = useRef<HTMLDivElement>(null);
   /** Whether a press of the close button is still being answered. */
   const dropping = useRef(false);
+  /** The question a launch's pane asks before it goes, while it is open ({@link LaunchDropAsk}). It is
+   *  kept by place, not in this pane: the pane is built again when a step of its launch arrives, and
+   *  the one built in its place goes on asking ({@link answerDrop}). */
+  const asking = useLaunchDrop(frame);
   const labelRef = useRef<HTMLDivElement>(null);
   const plateRef = useRef<Plate | null>(null);
   // Once a terminal has been asked for here it stays asked for: a slot whose program exited keeps the
@@ -323,36 +338,62 @@ function Pane({
    *  **A launch's pane is always asked about, and taking it away stops the launch** (`AMB-D-1154`),
    *  whether a seat is in front, going or held, or none yet. A launch left going with its pane gone
    *  waited on unseen and took the next task. The question says the launch stops with the pane; a
-   *  "no" leaves the pane, the terminal and the launch as they were. A launch already ended, or gone
+   *  "no" leaves the pane, the terminal and the launch as they were. The question is drawn in the app
+   *  ({@link LaunchDropAsk}) because it carries "Stop the triggers too (n)", ticked to begin with
+   *  (`AMB-D-1275`): ticked, the launch's automation's enabled triggers are switched off in the same
+   *  write, so the next one does not open a new launch and a new pane. A launch already ended, or gone
    *  altogether, is not stopped again — core refuses it — and its pane is asked about as any other
    *  place. One that goes while the question is open is refused as `not_found` (`AMB-D-986`): there
    *  is nothing left to stop, so the pane goes without a toast. Where the stop is refused otherwise
    *  the pane stays, and the refusal is said on the toast.
    *
-   *  **One press at a time** ({@link dropping}): presses that pile up while the app is busy would
-   *  otherwise each ask again, or take the frame away twice. */
+   *  **One press at a time** ({@link dropping}, and an open question on the place): presses that
+   *  pile up while the app is busy would otherwise each ask again, or take the frame away twice. */
   const drop = async () => {
-    if (stuck || dropping.current) return;
+    if (stuck || dropping.current || launchDropIsOpen(frame)) return;
     dropping.current = true;
     try {
       if (launch !== null && stopsLaunch) {
-        const labels = { ok: t("auto.launch.stop"), cancel: t("auto.run.keepRunning") };
-        if (!await confirmDialog(t("face.dropLaunchConfirm"), labels)) return;
-        try {
-          await stopLaunch(launch);
-        } catch (e) {
-          if (!isErr(e, "not_found")) {
-            pushNotice(errText(e));
-            return;
-          }
-        }
-      } else if (launch !== null || run === null) {
+        // Counted as the question opens. A launch that went meanwhile has none left to stop. The
+        // answer is taken by whichever pane stands here then ({@link answerDrop}).
+        const triggers = await fetchLaunchTriggers(launch).then((all) => all.length, () => 0);
+        openLaunchDrop(frame, { launch, triggers, ticked: true });
+        return;
+      }
+      if (launch !== null || run === null) {
         // A run's own pane is not asked about: there is no way back into a step's conversation to
         // lose — every step opens one of its own — and the run it drew is over.
         if (!await confirmDialog(t("face.dropConfirm"))) return;
       }
-      if (live !== null) await endTerminal(live).catch(() => {});
-      on.current.onDrop(frame);
+      await gone();
+    } finally {
+      dropping.current = false;
+    }
+  };
+
+  /** End this place's terminal and take the place away. */
+  const gone = async () => {
+    if (live !== null) await endTerminal(live).catch(() => {});
+    on.current.onDrop(frame);
+  };
+
+  /** **The answer to a launch's question**, taken by the pane standing here when it comes — which
+   *  may be one built after the question opened — so the terminal ended is the one drawn now. */
+  const answerDrop = async (answer: LaunchDropAnswer) => {
+    const open = asking;
+    closeLaunchDrop(frame);
+    if (open === undefined || !answer.stop || dropping.current) return;
+    dropping.current = true;
+    try {
+      try {
+        await (answer.triggers ? stopLaunchAndTriggers(open.launch) : stopLaunch(open.launch));
+      } catch (e) {
+        if (!isErr(e, "not_found")) {
+          pushNotice(errText(e));
+          return;
+        }
+      }
+      await gone();
     } finally {
       dropping.current = false;
     }
@@ -1307,6 +1348,14 @@ function Pane({
         )}
         </div>
       </div>
+      {asking !== undefined && (
+        <LaunchDropAsk
+          triggers={asking.triggers}
+          ticked={asking.ticked}
+          onTick={(ticked) => tickLaunchDrop(frame, ticked)}
+          onAnswer={(answer) => void answerDrop(answer)}
+        />
+      )}
     </div>
   );
 }

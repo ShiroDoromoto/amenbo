@@ -2265,6 +2265,31 @@ body.dragging-row .slot__bar--grab { cursor: grabbing; }
    because the bin is where it sends the row and undo brings it back. */
 .trashask__action--go { border-color: var(--c-accent); background: var(--c-accent-weak); color: var(--c-accent-text); font-weight: var(--fw-bold); }
 
+/* The question a launch's pane asks before it goes (`../shell/LaunchDropAsk`, `AMB-D-1275`). Its own
+   block for the reason the bin's is. The box that stops the triggers too is drawn in the accent, set
+   off from the sentence above it: it is the one part of the question that is not the same every time. */
+.modal__overlay--deep { background: rgba(0,0,0,0.55); }
+.launchdrop {
+  width: min(600px, 100%); box-sizing: border-box;
+  display: flex; flex-direction: column; gap: var(--s-4);
+  padding: var(--s-5);
+  background: var(--c-surface-pic) var(--c-surface); border: var(--border-w) var(--border-style) var(--c-edge);
+  border-radius: var(--r-lg); box-shadow: 0 12px 40px rgba(0,0,0,0.6);
+}
+.launchdrop__title { margin: 0; font-size: var(--fs-body); font-weight: var(--fw-bold); }
+.launchdrop__body { margin: 0; line-height: 1.6; }
+.launchdrop__triggers {
+  display: flex; gap: 10px; align-items: flex-start; padding: var(--s-3);
+  border: var(--border-w) var(--border-style) var(--c-accent); border-radius: var(--r-md);
+  background: var(--c-accent-faint); cursor: pointer;
+}
+.launchdrop__triggers input { margin-top: 3px; }
+.launchdrop__triggers-text { display: flex; flex-direction: column; gap: 2px; }
+.launchdrop__triggers-note { color: var(--c-text-muted); }
+.launchdrop__actions { display: flex; justify-content: flex-end; gap: var(--s-2); }
+.btn.launchdrop__action { padding: 9px 16px; }
+.btn.launchdrop__action--stop { color: var(--c-stop); border-color: var(--c-stop); font-weight: var(--fw-bold); }
+
 /* The question git is waiting on (`../files/GitAsk`). Its own block for the reason the one above is,
    and wider than that one: what it holds is a sentence git wrote, which nobody here can shorten. */
 .gitask {
@@ -2821,6 +2846,16 @@ body.dragging-row { user-select: none; }
 /* The inbox's needs-attention badge: the accent colour carries "unread / needs a look". */
 .navitem__count--alert { background: var(--c-accent); color: var(--c-on-accent); font-weight: var(--fw-medium); }
 .navitem--active .navitem__count--alert { background: var(--c-accent); color: var(--c-on-accent); }
+/* When a trigger next starts, on the automations row: words rather than a count, so no round badge —
+   the accent's text colour alone, a size under the badges', which is what says it is something coming
+   rather than something waiting. The name comes first: beside it the name takes its full width and
+   the time gives way, cut short, where a column dragged narrow leaves room for only one of them.
+   Both start at their own width, and the time shrinks a thousand times as fast as the name. */
+.navitem__name--first { flex: 1 1 auto; }
+.navitem__next {
+  margin-left: auto; font-size: 11px; color: var(--c-accent-text);
+  flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 /* The due row warns on two steps at once, so its badges travel as a group. Only the group takes the
    auto margin: two of them side by side would each claim a share of the free space and drift apart. */
 .navitem__counts { margin-left: auto; display: flex; align-items: center; gap: var(--s-1); }

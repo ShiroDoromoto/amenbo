@@ -54,6 +54,7 @@ import type {
   AutomationRunStartedDto,
   AutomationTestRunDto,
   AutomationTriggerDto,
+  AutomationTriggerHoldForDto,
   AutomationTriggerInputDto,
   AutomationTriggerListDto,
   AutomationTriggerTriedDto,
@@ -240,8 +241,8 @@ export async function setAutomationTriggerEnabled(triggerId: number, enabled: bo
 
 /**
  * **Every trigger, listed** — every project's where `projectId` is `null`, that project's otherwise —
- * with what holds each back and the count of them, project by project (`AMB-D-1275`). It is core's own
- * list, the one the CLI reads, so the app and the terminal say the same.
+ * with what holds each back and the count of them, as the "triggers" tab draws them (`AMB-D-1275`).
+ * It is core's own list, the one the CLI reads, so the tab and the terminal say the same.
  */
 export async function fetchTriggerList(projectId: number | null): Promise<AutomationTriggerListDto | null> {
   if (!inTauri()) return null;
@@ -250,8 +251,8 @@ export async function fetchTriggerList(projectId: number | null): Promise<Automa
 
 /**
  * Subscribing read of the triggers listed. Null until the first answer lands. A trigger written or
- * switched, a launch paused and a start waiting each move it, and so does a task, which a condition
- * counts (`./query`).
+ * switched, a hold of the triggers, a launch paused and a start waiting each move it, and so does a
+ * task, which a condition counts (`./query`).
  */
 export function useTriggerList(projectId: number | null): AutomationTriggerListDto | null {
   const { data } = useQuery<AutomationTriggerListDto | null>(
@@ -305,6 +306,21 @@ export function useNextTriggerStart(): string | null {
     return () => clearTimeout(timer);
   }, [list]);
   return list?.tally.nextStartAt ?? null;
+}
+
+/**
+ * **Hold the triggers** of one project, or of every project where `projectId` is `null`, for `span`
+ * (`AMB-D-1275`). The hold is kept in the store, so a trigger held here is held for the CLI too.
+ */
+export async function holdTriggers(projectId: number | null, span: AutomationTriggerHoldForDto): Promise<void> {
+  if (!inTauri()) return;
+  await invokeAck("automation_triggers_hold", { projectId, span });
+}
+
+/** **Resume the triggers** of one project, or of every project where `projectId` is `null`. */
+export async function resumeTriggers(projectId: number | null): Promise<void> {
+  if (!inTauri()) return;
+  await invokeAck("automation_triggers_resume", { projectId });
 }
 
 /**

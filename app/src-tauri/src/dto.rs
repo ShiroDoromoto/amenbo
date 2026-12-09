@@ -1236,7 +1236,8 @@ pub struct RefTargetDto {
 pub struct LedgerPlaceDto {
     #[ts(type = "number")]
     pub(crate) project: i64,
-    /// The automation whose build screen to open. Absent is the tab named by `runs`.
+    /// The automation whose build screen to open. Absent is the tab named by `runs`, or the
+    /// "triggers" tab where `triggers` is set.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub(crate) automation: Option<i64>,
@@ -1250,10 +1251,15 @@ pub struct LedgerPlaceDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "\"running\" | \"history\"")]
     pub(crate) runs: Option<String>,
-    /// The axis to open the project's classification panel on. Named, it wins over the other two.
+    /// The axis to open the project's classification panel on. Named, it wins over the others.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub(crate) dimension: Option<i64>,
+    /// With no automation named, open the "triggers" tab rather than one listing runs — the
+    /// workspace sidebar's "see all" under what starts on its own (`AMB-D-1275`). Absent is false.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub(crate) triggers: Option<bool>,
 }
 
 /// A folder to work in and the project it belongs to — the first loop's one press, on its way from
@@ -4621,6 +4627,28 @@ impl From<amenbo_core::ops::automation_run::TriggerHeld> for AutomationTriggerHe
             TriggerHeld::Condition => AutomationTriggerHeldDto::Condition,
             TriggerHeld::NotYet { next_at } => AutomationTriggerHeldDto::NotYet { next_at: next_at.to_rfc3339_z() },
             TriggerHeld::NoRoom { under_way, max } => AutomationTriggerHeldDto::NoRoom { under_way, max },
+        }
+    }
+}
+
+/// **How long the triggers are held** ([`amenbo_core::ops::automation::TriggerHoldFor`]): an hour,
+/// the rest of today, or until somebody resumes them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, TS)]
+#[ts(export, export_to = "../../src/bindings/bindings.ts")]
+#[serde(rename_all = "camelCase")]
+pub enum AutomationTriggerHoldForDto {
+    Hour,
+    Today,
+    UntilResumed,
+}
+
+impl From<AutomationTriggerHoldForDto> for amenbo_core::ops::automation::TriggerHoldFor {
+    fn from(f: AutomationTriggerHoldForDto) -> Self {
+        use amenbo_core::ops::automation::TriggerHoldFor;
+        match f {
+            AutomationTriggerHoldForDto::Hour => TriggerHoldFor::Hour,
+            AutomationTriggerHoldForDto::Today => TriggerHoldFor::Today,
+            AutomationTriggerHoldForDto::UntilResumed => TriggerHoldFor::UntilResumed,
         }
     }
 }

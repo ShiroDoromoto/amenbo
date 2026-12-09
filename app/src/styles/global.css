@@ -1346,6 +1346,47 @@ body.dragging-row .slot__bar--grab { cursor: grabbing; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: var(--c-text); font-size: var(--fs-md); font-weight: 600;
 }
+/* What starts on its own in the project (`app/src/shell/RailTriggers.tsx`, `AMB-D-1275`): a framed
+   card under the name, one trigger a row with a rule over it, the name at the face's size and the two
+   lines under it smaller. The third line is read in the colour of what it says — the accent for a
+   start on time, the heed colour for starts waiting, muted for a condition or a hold. */
+.railtrig {
+  display: flex; flex-direction: column; gap: var(--s-2);
+  padding: var(--s-2) var(--s-2);
+  background: var(--c-sunken-pic) var(--c-sunken);
+  border: var(--border-w) var(--border-style) var(--c-rule); border-radius: var(--r-md);
+  font-size: var(--fs-md);
+}
+/* The heading and its button each stay on one line: where the rail is too narrow for both side by
+   side, the button drops under the heading rather than either breaking mid-word. */
+.railtrig__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-2); }
+.railtrig__title { margin: 0; font-size: var(--fs-xs); font-weight: 600; color: var(--c-text); white-space: nowrap; }
+/* "Hold this project" is the outlined button a rail holds, not the heed-coloured "hold all" the
+   triggers tab stands over its table. */
+.railtrig__head .btn { white-space: nowrap; padding: 3px 8px; font-size: var(--fs-xs); color: var(--c-text); border-color: var(--c-edge); }
+.railtrig__held, .railtrig__refused { font-size: var(--fs-xs); color: var(--c-text-muted); }
+.railtrig__refused { color: var(--c-stop); }
+.railtrig__row {
+  display: flex; flex-direction: column; gap: 2px; min-width: 0;
+  padding-top: var(--s-2);
+  border-top: var(--border-w) var(--border-style) var(--c-rule);
+}
+.railtrig__name { color: var(--c-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.railtrig__where, .railtrig__next { font-size: var(--fs-xs); }
+.railtrig__where { color: var(--c-text-muted); }
+.railtrig__next--accent { color: var(--c-accent-text); }
+.railtrig__next--heed { color: var(--c-heed); }
+.railtrig__next--muted { color: var(--c-text-muted); }
+.railtrig__foot {
+  padding-top: var(--s-2);
+  border-top: var(--border-w) var(--border-style) var(--c-rule);
+  font-size: var(--fs-xs); color: var(--c-text-muted);
+}
+.railtrig__all {
+  padding: 0; background: none; border: 0; font: inherit; cursor: pointer;
+  color: var(--c-accent-text);
+}
+.railtrig__all:hover { color: var(--c-text); }
 /* Which folder the window is on (`app/src/files/RootPick.tsx`, `AMB-D-905`). It is a field and not a
    heading: what it says is a choice somebody made, so it is drawn on the ground a control stands on
    and carries the mark that says there is a list behind it. */

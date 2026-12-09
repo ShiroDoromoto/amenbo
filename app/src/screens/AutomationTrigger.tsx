@@ -467,7 +467,7 @@ function Part({ no, title, children }: { no: number; title: string; children: Re
 }
 
 /** How often an "every" trigger is asked, in the largest unit the minutes divide into. */
-function everyLine(minutes: number): string {
+export function everyLine(minutes: number): string {
   if (minutes % 1440 === 0) return tf("auto.side.everyDays", { days: minutes / 1440 });
   if (minutes % 60 === 0) return tf("auto.side.everyHours", { hours: minutes / 60 });
   return tf("auto.side.every", { minutes });
@@ -478,7 +478,10 @@ function everyLine(minutes: number): string {
  * (`filterValueLabel`): the values one key takes are joined by "/", the keys and the role the tasks
  * are worked under stand side by side. Empty where every task is counted.
  */
-function countedWords(condition: AutomationTriggerConditionDto, roles: readonly AutomationRoleDto[]): string {
+export function countedWords(
+  condition: AutomationTriggerConditionDto,
+  roles: readonly Pick<AutomationRoleDto, "id" | "name">[],
+): string {
   const groups: string[] = [];
   for (const part of condition.filter.split(/\s+/)) {
     const at = part.indexOf(":");
@@ -493,15 +496,19 @@ function countedWords(condition: AutomationTriggerConditionDto, roles: readonly 
 }
 
 /** How few of what the condition counts it waits for, naming what it counts where it says. */
-function belowLine(condition: AutomationTriggerConditionDto, roles: readonly AutomationRoleDto[]): string {
+function belowLine(condition: AutomationTriggerConditionDto, roles: readonly Pick<AutomationRoleDto, "id" | "name">[]): string {
   const counted = countedWords(condition, roles);
   return counted === ""
     ? tf("auto.side.below", { below: condition.below })
     : tf("auto.side.belowOf", { what: counted, below: condition.below });
 }
 
-/** When the trigger files a task, in the words of the card's part 1, with what its condition counts. */
-export function whenLine(trigger: AutomationTriggerDto, roles: readonly AutomationRoleDto[]): string {
+/**
+ * When the trigger files a task, in the words of the card's part 1, with what its condition counts.
+ * Only each role's id and name are read, so a list that carries the counted role's name alone — the
+ * workspace sidebar's (`../shell/RailTriggers`) — words it the same way.
+ */
+export function whenLine(trigger: AutomationTriggerDto, roles: readonly Pick<AutomationRoleDto, "id" | "name">[]): string {
   const when =
     trigger.when.kind === "every"
       ? everyLine(trigger.when.minutes)

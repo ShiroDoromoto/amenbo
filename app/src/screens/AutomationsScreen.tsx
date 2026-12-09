@@ -1,4 +1,4 @@
-// The automations — one screen with four tabs in it, standing at one entrance: the sidebar's
+// The automations — one screen with five tabs in it, standing at one entrance: the sidebar's
 // (`AMB-D-992`). A project has no screen of its own; this one is narrowed to it by the pulldown over
 // the tabs, which picks "every project" or one of them. A project's header opens it with that project
 // already picked.
@@ -9,7 +9,13 @@
 // out of one subject, and each of them would have to carry the way back to the others.
 //
 // The tabs run from making to running, left to right: "automations" — this one — "actions", the
-// library (`./AutomationActionsTab`), "running" (`./RunningTab`) and "history" (`./HistoryTab`).
+// library (`./AutomationActionsTab`), "triggers", what starts on its own (`./TriggersTab`), "running"
+// (`./RunningTab`) and "history" (`./HistoryTab`).
+//
+// **The "triggers" tab carries how many triggers are on**, beside its name: what starts by itself
+// does so out of sight, and the count is what says there is something to look at (`AMB-D-1275`).
+// A row there opens its automation's build screen with that trigger's card open, as a move of its own
+// on the shell's history, so ＜ lands back on the list.
 //
 // **Every tab is the pulldown's**: with a project picked, the runs on "running" and "history" are
 // that project's and the library is what it reaches; with every project, they are every project's,
@@ -73,6 +79,7 @@ import { AutomationBuildScreen } from "./AutomationBuildScreen";
 import { HistoryTab } from "./HistoryTab";
 import { SavedMark } from "./AutomationSaved";
 import { RunningTab } from "./RunningTab";
+import { TriggersTab } from "./TriggersTab";
 import { useAutomationStart } from "../components/StartAutomation";
 import {
   addAutomation,
@@ -80,6 +87,7 @@ import {
   useAutomations,
   useEveryAutomation,
   useLaunchCheck,
+  useTriggerList,
 } from "../core/automations";
 import { Icon } from "../components/Icon";
 import { useBoundFolders } from "../core/boundFolders";
@@ -87,19 +95,20 @@ import { dataAdapter } from "../mock/adapter";
 import { asTyped, isEnterSubmit } from "../core/keys";
 import { pickFiles } from "../core/dialog";
 import { errSentence, errText, t, tf } from "../core/i18n";
-import type { AutomationCardDto } from "../bindings/bindings";
+import type { AutomationCardDto, AutomationTriggerRowDto } from "../bindings/bindings";
 
-/** Which of the four tabs the screen is on. */
-export type AutoTab = "automations" | "actions" | "running" | "history";
+/** Which of the five tabs the screen is on. */
+export type AutoTab = "automations" | "actions" | "triggers" | "running" | "history";
 
 /**
  * **Where the screen is** — the project picked, the tab and what is open on it — held on the shell's
  * place rather than in the screen (`AMB-D-993`), so ＜/＞ walk through it. `nth` and `placement` are an
- * arrival's from a run's pane; a move inside the screen leaves both off.
+ * arrival's from a run's pane; a move inside the screen leaves both off. `trigger` is the card an
+ * automation opens on, pressed on the "triggers" tab.
  */
 export type AutoPlace = Pick<
   Nav,
-  "pick" | "tab" | "automation" | "automationIn" | "action" | "builtin" | "placement" | "nth"
+  "pick" | "tab" | "automation" | "automationIn" | "action" | "builtin" | "placement" | "trigger" | "nth"
 >;
 
 // Spelled out rather than built from the id, so the key gate can see every label a reader can be
@@ -107,6 +116,7 @@ export type AutoPlace = Pick<
 const TABS: readonly { id: AutoTab; label: () => string }[] = [
   { id: "automations", label: () => t("auto.tab.automations") },
   { id: "actions", label: () => t("auto.tab.actions") },
+  { id: "triggers", label: () => t("auto.tab.triggers") },
   { id: "running", label: () => t("auto.tab.running") },
   { id: "history", label: () => t("auto.tab.history") },
 ];
@@ -170,6 +180,20 @@ export function AutomationsScreen({
 
   const openBuiltinOf = (key: string) => onGo({ pick: place.pick, tab: "actions", builtin: key });
 
+  // A trigger pressed on the "triggers" tab opens its automation's build screen with its card open.
+  const openTriggerOf = (row: AutomationTriggerRowDto) =>
+    onGo({
+      pick: place.pick,
+      tab: "triggers",
+      automation: row.automationId,
+      automationIn: row.projectId,
+      trigger: row.trigger.id,
+    });
+
+  // Read on every tab, not only the "triggers" tab: its name carries how many are on.
+  const triggers = useTriggerList(projectId);
+  const triggersOn = triggers?.tally.on ?? 0;
+
   const head = (
     <>
       <ProjectPick value={projectId} onPick={narrow} />
@@ -184,6 +208,7 @@ export function AutomationsScreen({
             onClick={() => choose(one.id)}
           >
             {one.label()}
+            {one.id === "triggers" && triggersOn > 0 && <span className="autotabs__count">{triggersOn}</span>}
           </button>
         ))}
       </div>
@@ -220,11 +245,12 @@ export function AutomationsScreen({
         {head}
         <AutomationBuildScreen
           // Built again for each arrival, which is what presses the box it names.
-          key={`${open.id}:${place.nth ?? 0}`}
+          key={`${open.id}:${place.nth ?? 0}:${place.trigger ?? ""}`}
           id={open.id}
           projectId={open.projectId}
           workspaceOpen={workspaceOpen}
           openingBox={place.placement}
+          openingTrigger={place.trigger}
           onBack={onBack}
           onOpenAction={openActionOf}
           onGoToRun={onGoToRun}
@@ -236,6 +262,8 @@ export function AutomationsScreen({
   return (
     <div className="autoscreen">
       {head}
+
+      {tab === "triggers" && <TriggersTab projectId={projectId} list={triggers} onOpen={openTriggerOf} />}
 
       {tab === "running" && <RunningTab projectId={projectId} onGoToRun={onGoToRun} />}
 

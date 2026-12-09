@@ -1234,8 +1234,11 @@ pub struct RefTargetDto {
 #[ts(export, export_to = "../../src/bindings/bindings.ts")]
 #[serde(rename_all = "camelCase")]
 pub struct LedgerPlaceDto {
-    #[ts(type = "number")]
-    pub(crate) project: i64,
+    /// The project the place is in. Absent only with `triggers` set and no automation or axis named:
+    /// the "triggers" tab with every project picked — the workspace bar's chip (`AMB-D-1275`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub(crate) project: Option<i64>,
     /// The automation whose build screen to open. Absent is the tab named by `runs`, or the
     /// "triggers" tab where `triggers` is set.
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -20,9 +20,10 @@ export interface RefNav {
    *  over. That is "history", except for a failure nobody has acknowledged yet: it stays on "running"
    *  until somebody does (`AMB-D-955`). */
   openRuns?: (project: number, tab: RunsTab) => void;
-  /** Open a project's automations on the "triggers" tab — from the workspace sidebar's list of what
-   *  starts on its own, to see every trigger, the ones switched off too (`AMB-D-1275`). */
-  openTriggers?: (project: number) => void;
+  /** Open the automations on the "triggers" tab, with one project picked or every project where
+   *  `project` is `null` — from the workspace sidebar's list of what starts on its own, and from the
+   *  bar's chip of every project's, to see every trigger, the ones switched off too (`AMB-D-1275`). */
+  openTriggers?: (project: number | null) => void;
   /** Bring the workspace forward — from a launch refused because it is closed (`AMB-T-5590`). The
    *  press lands wherever the workspace is: this window's face, or the window it was split out into. */
   openWorkspace?: () => void;

@@ -150,9 +150,10 @@ function TalkWindow() {
       const place: LedgerPlaceDto = { project, runs };
       void invoke("show_ledger", { place }).catch(() => {});
     },
-    // The sidebar's "see all" under what starts on its own (`AMB-D-1275`).
+    // The sidebar's "see all" under what starts on its own, and the bar's chip of every project's
+    // triggers, which names none (`AMB-D-1275`).
     openTriggers: (project) => {
-      const place: LedgerPlaceDto = { project, triggers: true };
+      const place: LedgerPlaceDto = { ...(project === null ? {} : { project }), triggers: true };
       void invoke("show_ledger", { place }).catch(() => {});
     },
     // A value holding a waiting run's tasks back is closed on the ledger's board (`AMB-D-999`).

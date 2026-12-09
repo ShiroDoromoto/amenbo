@@ -678,9 +678,9 @@ export function AppShell() {
     navTo({ type: "view", id: "automations", pick: project, tab, nth: arrivals.current });
     setFace("tasks");
   }, [navTo]);
-  const openTriggers = useCallback((project: number) => {
+  const openTriggers = useCallback((project: number | null) => {
     arrivals.current += 1;
-    navTo({ type: "view", id: "automations", pick: project, tab: "triggers", nth: arrivals.current });
+    navTo({ type: "view", id: "automations", pick: project ?? undefined, tab: "triggers", nth: arrivals.current });
     setFace("tasks");
   }, [navTo]);
   const openWorkspace = useCallback(() => selectFace("workspace"), [selectFace]);
@@ -721,14 +721,17 @@ export function AppShell() {
     let disposed = false;
     void import("@tauri-apps/api/event")
       .then(({ listen }) => listen<LedgerPlaceDto>("ledger-activated", ({ payload }) => {
-        if (payload.dimension !== undefined) {
-          openDimension(payload.project, payload.dimension);
+        const project = payload.project ?? null;
+        if (payload.triggers === true && payload.automation === undefined && payload.dimension === undefined) {
+          openTriggers(project);
+        } else if (project === null) {
+          // Every other place is one project's, and one with none named is not a place.
+        } else if (payload.dimension !== undefined) {
+          openDimension(project, payload.dimension);
         } else if (payload.automation !== undefined) {
-          openAutomation(payload.project, payload.automation, payload.placement ?? null);
-        } else if (payload.triggers === true) {
-          openTriggers(payload.project);
+          openAutomation(project, payload.automation, payload.placement ?? null);
         } else {
-          openRuns(payload.project, payload.runs ?? "history");
+          openRuns(project, payload.runs ?? "history");
         }
       }))
       .then((un) => {

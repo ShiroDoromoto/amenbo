@@ -39,7 +39,7 @@ import { RailTriggersOf } from "./RailTriggers";
 
 let container: HTMLDivElement;
 let root: Root;
-let opened: number[];
+let opened: (number | null)[];
 
 /** The clock the section reads: 13:31 on the reader's own day. */
 const NOW = new Date(2026, 11, 9, 13, 31);
@@ -82,7 +82,7 @@ function draw(answer: AutomationTriggerListDto) {
     root.render(
       createElement(RefNavProvider, {
         value: {
-          openTriggers: (project: number) => {
+          openTriggers: (project: number | null) => {
             opened.push(project);
           },
         },

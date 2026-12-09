@@ -10,6 +10,7 @@ import { PaneOrder } from "./PaneOrder";
 import type { Plate as Row, Say } from "../talk/nameplate";
 import { hueOf } from "../talk/moving";
 import { ProjectTabs } from "./ProjectTabs";
+import { TriggerChip } from "./TriggerChip";
 import {
   frameNames, keepLayout, nameFrame, savedLayout, type FrameNames, type NamedBy,
 } from "../talk/frames";
@@ -420,8 +421,9 @@ export function WorkspaceFace({
 
   const projects = dataAdapter.listProjects();
   const bound = useBoundFolders(layout.project);
-  // How many triggers each project has switched on, for its tab (`./ProjectTabs`, `AMB-D-1275`). It is
-  // every project's, because a project nobody has open is the one whose run would come as a surprise.
+  // How many triggers each project has switched on, for its tab (`./ProjectTabs`, `AMB-D-1275`), and
+  // their sum for the bar's chip (`./TriggerChip`). It is every project's, because a project nobody has
+  // open is the one whose run would come as a surprise.
   const triggerList = useTriggerList(null);
   const triggersOn = useMemo(
     () => new Map((triggerList?.projects ?? []).map((p) => [p.projectId, p.tally.on])),
@@ -2262,6 +2264,9 @@ export function WorkspaceFace({
             "folder" in one language after the folder had moved to the rail, which is what a control
             drifts into when the thing it opens has changed under it. */}
         <div className="workspace__sides">
+          {/* What starts on its own in every project, and the press that holds it all (`./TriggerChip`).
+              It is on this side because it is about none of the panes in the middle. */}
+          <TriggerChip list={triggerList} />
           <button
             className={`workspace__action${sideShown ? " workspace__action--on" : ""}`}
             onClick={() => wantSide(!sideShown)}

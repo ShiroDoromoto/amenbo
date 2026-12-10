@@ -1868,6 +1868,59 @@ fn a_trigger_that_could_not_start_keeps_when_and_why() {
     fs::remove_dir_all(&dir).ok();
 }
 
+/// **A script saying no writes to the store only where there is something to write**: the last time its
+/// trigger could not start is cleared, and once it is, a trigger that is not an `every` writes nothing
+/// more, however often its script says no.
+#[test]
+fn a_script_saying_no_writes_only_where_there_is_a_failure_to_clear() {
+    use crate::model::TriggerWhen;
+    use crate::ops::automation::{NewAutomation, NewScript, NewTrigger, NewTriggerTask};
+
+    let (mut s, dir) = fresh_store("trigger-said-no");
+    let p = s.project_add(project("PJ")).unwrap();
+    let automation = s
+        .automation_add(p.id, NewAutomation { name: "回す".into(), failures_to: Some(crate::model::FailuresTo::Human), ..Default::default() })
+        .unwrap();
+    let trigger = s
+        .automation_trigger_add(
+            automation.id,
+            NewTrigger {
+                name: "判定".into(),
+                role_id: None,
+                when: TriggerWhen::Script,
+                condition: None,
+                // Named by its full path, as a program is written; it is never run here.
+                script: Some(NewScript {
+                    program: dir.join("judge").to_string_lossy().into_owned(),
+                    args: Vec::new(),
+                    timeout_minutes: Some(5),
+                }),
+                task: NewTriggerTask::Fixed { title: "読む".into(), notes: String::new(), data: String::new(), files: Vec::new(), key: String::new() },
+                values: Vec::new(),
+                priority: None,
+            },
+        )
+        .unwrap();
+    let scripts = crate::ops::automation_run::TriggerScripts::of(&trigger).expect("it asks a script");
+    let kept = |s: &Store| crate::store_engine::read::automation_trigger(s.engine.conn(), trigger.id).unwrap().expect("there");
+    let written = |s: &Store| -> i64 { s.engine.conn().query_row("SELECT total_changes()", [], |r| r.get(0)).unwrap() };
+
+    let before = written(&s);
+    s.automation_trigger_said_no(trigger.id, &scripts).unwrap();
+    assert_eq!(written(&s), before, "nothing to clear, nothing written");
+
+    let unanswered = crate::ops::automation_run::Unanswered { why: "it fell over".into(), output_tail: None };
+    s.automation_trigger_refused(trigger.id, &crate::ops::automation_run::unanswered(&unanswered)).unwrap();
+    assert!(kept(&s).last_refused.is_some());
+    s.automation_trigger_said_no(trigger.id, &scripts).unwrap();
+    assert_eq!(kept(&s).last_refused, None, "its script answered since");
+
+    let before = written(&s);
+    s.automation_trigger_said_no(trigger.id, &scripts).unwrap();
+    assert_eq!(written(&s), before, "cleared already");
+    fs::remove_dir_all(&dir).ok();
+}
+
 /// **The list of the triggers is the bound project's alone under a narrowed reach** (`AMB-D-1277`):
 /// left out, the project is the bound one, listed with its hold even where it carries no trigger, and
 /// naming another is `out_of_reach`. A human with no project named reads every project's.

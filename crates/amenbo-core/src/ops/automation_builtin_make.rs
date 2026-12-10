@@ -2462,7 +2462,7 @@ mod tests {
     }
 
     /// **An `every` whose script said no is next asked its interval on from then** (`AMB-D-1278`), and
-    /// keeps no other trace of it. Its script falling over, its script or its interval rewritten while the
+    /// keeps no trace of it. Its script falling over, its script or its interval rewritten while the
     /// script ran, and the trigger switched off meanwhile each leave `next_at` where it was — as a no
     /// leaves that of a trigger asked by its script alone.
     #[test]
@@ -2532,6 +2532,77 @@ mod tests {
             automation::trigger_set_enabled(tx, id, false).expect("off");
             said_no(tx, id, &scripts(id), at).expect("nothing to do");
             assert_eq!(kept(id).next_at, due, "switched off while it was asked");
+        });
+    }
+
+    /// **A script saying no clears the last time its trigger could not start**, whatever the trigger
+    /// starts by, moving the `next_at` of an `every` alone. It is cleared too where only the interval was
+    /// rewritten or the trigger was switched off while the script ran, but not by the no of a script the
+    /// trigger no longer asks. Where there is nothing to clear and nothing to move, nothing is written.
+    #[test]
+    fn a_script_saying_no_clears_the_last_failure() {
+        use crate::model::TriggerWhen;
+        use crate::ops::automation_run::{ask_trigger, refused, said_no, unanswered, TriggerScripts};
+        with_tx(|tx| {
+            let (automation, _, _) = entry(tx);
+            // Named by its full path, as a program is written; none of them is there to be run.
+            let program = |name: &str| std::env::temp_dir().join(name).to_string_lossy().into_owned();
+            let typed = |when: TriggerWhen, judge: &str| automation::NewTrigger {
+                name: String::new(),
+                role_id: None,
+                when,
+                condition: None,
+                script: Some(automation::NewScript { program: program(judge), args: Vec::new(), timeout_minutes: Some(5) }),
+                task: automation::NewTriggerTask::Fixed { title: "判定で起こす".into(), notes: String::new(), data: String::new(), files: Vec::new(), key: String::new() },
+                values: Vec::new(),
+                priority: None,
+            };
+            let hourly = TriggerWhen::Every { minutes: 60 };
+            let kept = |id: i64| read::automation_trigger(tx.conn(), id).expect("read").expect("there");
+            let scripts = |id: i64| TriggerScripts::of(&kept(id)).expect("it asks a script");
+            let at = |id: i64| Timestamp(kept(id).next_at.0 + chrono::Duration::seconds(10));
+            let failed = |when: TriggerWhen| {
+                let id = automation::trigger_add(tx, automation.id, typed(when, "amenbo-no-such-judge")).expect("trigger").id;
+                let fell = ask_trigger(&scripts(id), || false).expect_err("a program that is not there");
+                refused(tx, id, &unanswered(&fell), kept(id).next_at).expect("kept");
+                assert!(kept(id).last_refused.is_some(), "it could not start");
+                id
+            };
+
+            let id = failed(TriggerWhen::Script);
+            let (at_no, due) = (at(id), kept(id).next_at);
+            said_no(tx, id, &scripts(id), at_no).expect("cleared");
+            let cleared = kept(id);
+            assert_eq!((cleared.last_refused.as_ref(), cleared.next_at), (None, due), "cleared, and asked again as before");
+            let later = Timestamp(at_no.0 + chrono::Duration::minutes(1));
+            said_no(tx, id, &scripts(id), later).expect("nothing to do");
+            assert_eq!(kept(id), cleared, "nothing to clear, nothing written");
+
+            let id = failed(hourly);
+            let at_no = at(id);
+            said_no(tx, id, &scripts(id), at_no).expect("cleared");
+            assert_eq!((kept(id).last_refused, kept(id).next_at), (None, hourly.after(at_no)), "cleared and moved on");
+
+            let id = failed(hourly);
+            let (at_no, ran) = (at(id), scripts(id));
+            automation::trigger_update(tx, id, typed(TriggerWhen::Every { minutes: 120 }, "amenbo-no-such-judge")).expect("rewritten");
+            let due = kept(id).next_at;
+            said_no(tx, id, &ran, at_no).expect("cleared");
+            assert_eq!((kept(id).last_refused, kept(id).next_at), (None, due), "only its interval rewritten");
+
+            let id = failed(hourly);
+            let (at_no, due) = (at(id), kept(id).next_at);
+            automation::trigger_set_enabled(tx, id, false).expect("off");
+            said_no(tx, id, &scripts(id), at_no).expect("cleared");
+            assert_eq!((kept(id).last_refused, kept(id).next_at), (None, due), "switched off while it was asked");
+
+            let id = failed(TriggerWhen::Script);
+            let (at_no, ran) = (at(id), scripts(id));
+            automation::trigger_update(tx, id, typed(TriggerWhen::Script, "amenbo-another-judge")).expect("rewritten");
+            let before = kept(id);
+            assert!(before.last_refused.is_some(), "a rewrite keeps it");
+            said_no(tx, id, &ran, at_no).expect("nothing to do");
+            assert_eq!(kept(id), before, "another script's no");
         });
     }
 

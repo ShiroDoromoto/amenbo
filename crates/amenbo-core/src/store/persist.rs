@@ -2015,9 +2015,9 @@ impl Store {
         )
     }
 
-    /// **Move a trigger on, its script having said no now** (`AMB-D-1278`) —
+    /// **Write what a trigger comes to, its script having said no now** (`AMB-D-1278`) —
     /// [`crate::ops::automation_run::said_no`], `scripts` being the programs that were run. Opens no
-    /// write where nothing moves, since a script may say no every minute.
+    /// write where nothing changes, since a script may say no every minute.
     pub fn automation_trigger_said_no(
         &mut self,
         trigger_id: i64,

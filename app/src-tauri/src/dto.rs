@@ -4123,7 +4123,7 @@ pub struct AutomationTriggerDto {
     #[ts(optional)]
     pub(crate) last_filed_at: Option<String>,
     /// The last time it was to start a run and could not, and why (`AMB-D-1136`). Absent where it has
-    /// not failed since it last started one.
+    /// not failed since it last started one or its script last said no.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub(crate) last_refused: Option<AutomationTriggerRefusedDto>,

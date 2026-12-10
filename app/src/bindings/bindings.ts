@@ -1925,7 +1925,7 @@ nextAt: string,
 lastFiledAt?: string, 
 /**
  * The last time it was to start a run and could not, and why (`AMB-D-1136`). Absent where it has
- * not failed since it last started one.
+ * not failed since it last started one or its script last said no.
  */
 lastRefused?: AutomationTriggerRefusedDto, };
 

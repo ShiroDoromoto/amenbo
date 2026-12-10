@@ -1336,8 +1336,8 @@ datasets! {
         task_script_program: col(OPT),
         task_script_args: col(REQ),
         task_script_timeout_minutes: col(INT_OPT),
-        // When it is next asked whether to file one. Moved on only when it does, so a time it says no
-        // leaves nothing behind — or, for an `every` with no script, when someone skips its next time.
+        // When it is next asked whether to file one. Moved on only when it does — or, for an
+        // `every`, when its script says no or, where it has none, when someone skips its next time.
         next_at: ts,
         // When it last filed one, NULL until it has.
         last_filed_at: ts_opt,
@@ -1360,7 +1360,7 @@ datasets! {
         task_priority: enum_opt("high", "medium", "low"),
         // The last time it was to start a run and could not (`AMB-D-1136`), and why, as JSON — the code
         // naming the sentence, the English, the values and the parts (`model::Refused`). Both NULL where
-        // it has not failed since it last started; a start clears both.
+        // it has not failed since it last started or its script last said no; either clears both.
         refused_at: ts_opt,
         refused_why: col(OPT),
         // When a look last found it would have started but for the triggers held (`AMB-D-1275`,

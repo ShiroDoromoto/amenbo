@@ -198,6 +198,37 @@ describe("the triggers tab", () => {
     expect(cells(5)[4].textContent).toBe(t("auto.trig.waitTime"));
   });
 
+  it("draws the end of what a script printed under the failure, and none where it printed nothing", async () => {
+    const refused = { at: at(16, 15, 6), code: "error", message_en: "no answer", fields: { output_tail: "one\nnot logged in" }, parts: [] };
+    const said = `${t("auto.trig.refused")}${formatDayTime(new Date(refused.at))} ${errText(refused)}`;
+    const met = `${t("auto.trig.sep")}${t("auto.trig.metWhileHeld")}`;
+    await render(
+      list([
+        row({ metWhileHeld: true }, { lastRefused: refused }),
+        row({}, { id: 12, lastRefused: { ...refused, fields: {} } }),
+      ]),
+    );
+    const tail = cells(0)[4].querySelector("pre")!;
+    expect(tail.textContent).toBe("one\nnot logged in");
+    expect(cells(0)[4].textContent).toBe(`${said}${met}one\nnot logged in`);
+    expect(cells(1)[4].querySelector("pre")).toBeNull();
+    expect(cells(1)[4].textContent).toBe(said);
+    // A press on the output is for reading it, and opens nothing.
+    await act(async () => tail.click());
+    expect(opened).toEqual([]);
+  });
+
+  it("opens the output scrolled to its end", async () => {
+    const height = vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(500);
+    try {
+      const refused = { at: at(16, 15, 6), code: "error", message_en: "no answer", fields: { output_tail: "one\ntwo" }, parts: [] };
+      await render(list([row({}, { lastRefused: refused })]));
+      expect(cells(0)[4].querySelector("pre")!.scrollTop).toBe(500);
+    } finally {
+      height.mockRestore();
+    }
+  });
+
   it("counts them on the line over the table, leaving out what is zero", async () => {
     await render(
       list([row()], { tally: { on: 4, paused: 1, off: 1, nextStartAt: at(13, 32), pending: 1, metWhileHeld: 0 } }),

@@ -1674,6 +1674,18 @@ button.feed__target:hover { color: var(--c-accent); }
 .autopic__open:enabled:hover { background: var(--c-accent-faint); }
 .autopic__open:disabled { cursor: default; opacity: 0.5; }
 
+/* ---------- the end of a script's output (`app/src/components/OutputTail.tsx`) ---------- */
+/* `contain` keeps its longest line out of the width of the column it stands in. Its border tells it
+   from a row under the pointer, whose ground is all but its own. */
+.outputtail {
+  max-height: 8em; overflow-y: auto; contain: inline-size;
+  margin: var(--s-1) 0 0; padding: var(--s-1) var(--s-2);
+  background: var(--c-sunken-pic) var(--c-sunken);
+  border: var(--border-w) var(--border-style) var(--c-rule); border-radius: var(--r-md);
+  font-family: var(--font-mono); font-size: var(--fs-xs); line-height: 1.5; color: var(--c-text-muted);
+  white-space: pre-wrap; overflow-wrap: anywhere; cursor: auto;
+}
+
 /* ---------- the "triggers" tab (`app/src/screens/TriggersTab.tsx`) ---------- */
 /* The count of them on one line, and the press that holds them all at its end. */
 .trigtab__head { display: flex; align-items: center; gap: var(--s-3); }

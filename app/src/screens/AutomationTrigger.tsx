@@ -86,6 +86,7 @@ import { dueLabel, errText, priorityLabel, t, tf } from "../core/i18n";
 import { asTyped } from "../core/keys";
 import { STATUS_ALL } from "../core/status";
 import { ErrorNote } from "../components/ErrorNote";
+import { OutputTail } from "../components/OutputTail";
 import { ClassRows, filterValueLabel } from "./automationParts";
 import { RoleIcon } from "./AutomationRoles";
 import type {
@@ -571,7 +572,8 @@ function refusedLine(automation: AutomationDetailDto, trigger: AutomationTrigger
 
 /**
  * The automation's triggers, a framed line each: its name, then when it files, what, and under which role
- * — and, under a trigger that last could not start a run, when and why, its frame turned red.
+ * — and, under a trigger that last could not start a run, when and why and the end of what its script
+ * printed, its frame turned red.
  */
 function TriggerList({ automation }: { automation: AutomationDetailDto }) {
   if (automation.triggers.length === 0) return null;
@@ -593,6 +595,7 @@ function TriggerList({ automation }: { automation: AutomationDetailDto }) {
               <b>{one.name.trim() || whenLine(one, automation.roles)}</b>
               {detail !== "" && <span>{detail}</span>}
               {refused !== null && <span className="trigstage__refused">{refused}</span>}
+              <OutputTail text={one.lastRefused?.fields.output_tail} />
             </li>
           );
         })}

@@ -1809,6 +1809,7 @@ fn an_import_leaves_nothing_when_refused_and_the_device_library_is_a_humans() {
 /// **A trigger that could not start a run keeps when and why** (`AMB-D-1136`): a file it reads its task
 /// from that is not there is refused (`AMB-D-1135`), starts nothing, and the trigger keeps the time and
 /// the refusal's code and path, its `next_at` where it was. A store merely held is not kept as a reason.
+/// What a program that gave no answer printed is kept too.
 #[test]
 fn a_trigger_that_could_not_start_keeps_when_and_why() {
     use crate::model::TriggerWhen;
@@ -1855,6 +1856,15 @@ fn a_trigger_that_could_not_start_keeps_when_and_why() {
     s.automation_trigger_refused(trigger.id, &crate::error::Error::store_busy("held")).unwrap();
     let still = crate::store_engine::read::automation_trigger(s.engine.conn(), trigger.id).unwrap().expect("there");
     assert_eq!(still.last_refused, Some(why), "a store held is not the trigger's failure");
+
+    let unanswered = crate::ops::automation_run::Unanswered {
+        why: "it fell over".into(),
+        output_tail: Some("not logged in".into()),
+    };
+    s.automation_trigger_refused(trigger.id, &crate::ops::automation_run::unanswered(&unanswered)).unwrap();
+    let printed = crate::store_engine::read::automation_trigger(s.engine.conn(), trigger.id).unwrap().expect("there");
+    let why = printed.last_refused.expect("kept on the trigger").why;
+    assert_eq!(why.fields.get("output_tail").map(String::as_str), Some("not logged in"), "what its program printed is kept");
     fs::remove_dir_all(&dir).ok();
 }
 

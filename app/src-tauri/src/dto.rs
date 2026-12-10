@@ -4144,7 +4144,9 @@ pub struct AutomationTriggerRefusedDto {
     pub(crate) code: String,
     /// The English sentence, for a code the front end holds no template for.
     pub(crate) message_en: String,
-    /// The values the sentence is built from, under the names its template interpolates them by.
+    /// The values the sentence is built from, under the names its template interpolates them by — and, for
+    /// a trigger's script that gave no answer, the end of what it printed as `output_tail`, which no
+    /// template reads.
     pub(crate) fields: std::collections::BTreeMap<String, String>,
     /// The sentences it is composed of, in reading order. Empty for nearly every refusal.
     pub(crate) parts: Vec<AutomationTriggerRefusedPartDto>,

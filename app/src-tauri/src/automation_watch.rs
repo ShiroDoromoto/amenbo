@@ -575,13 +575,13 @@ fn keep_unanswered(trigger: i64, unanswered: &Unanswered) {
     }
 }
 
-/// **Move a trigger on, the `scripts` run for it having said no** (`AMB-D-1278`,
+/// **Keep what a trigger comes to, the `scripts` run for it having said no** (`AMB-D-1278`,
 /// [`amenbo_core::ops::automation_run::said_no`]). A store that cannot take it is warned about, and the
 /// trigger is asked again after `SCRIPT_ASKED_AGAIN`.
 fn keep_said_no(trigger: i64, scripts: &TriggerScripts) {
     let kept = crate::commands::with_store_mut(|store| Ok(store.automation_trigger_said_no(trigger, scripts)?));
     if let Err(e) = kept {
-        log::warn!("trigger {trigger} could not be moved on after its script said no: {}", e.message_en);
+        log::warn!("trigger {trigger} could not keep that its script said no: {}", e.message_en);
     }
 }
 

@@ -2999,7 +2999,7 @@ pub enum Fired {
 /// the next look asks again — so a trigger whose time came while the triggers were held starts once, on the
 /// first look after the hold runs out or somebody resumes them. A launch refused by its checks is an
 /// error, and the transaction it is written in takes nothing with it either. A trigger whose script said
-/// no does not come here: what that moves is [`said_no`]'s. A time it starts moves this trigger's
+/// no does not come here: what that writes is [`said_no`]'s. A time it starts moves this trigger's
 /// `next_at` on, counted from `now` rather than from when it was due, so an app that was
 /// closed for a day starts once when it comes back rather than a day's worth, sets its `last_filed_at` to
 /// `now`, and clears the last time it could not start ([`refused`]) and when it was met while the triggers
@@ -3128,30 +3128,34 @@ pub fn refused(tx: &WriteTx<'_>, trigger_id: i64, why: &Error, now: Timestamp) -
 }
 
 /// **What trigger `trigger` comes to once its script said no at `now`** (`AMB-D-1278`) — an `every` is
-/// next asked its interval on from `now`, rather than again a minute later — or `None` where nothing
-/// moves. `scripts` is the programs that were run: a trigger rewritten while they ran is left as it
-/// stands, told by its programs being others or, where only its interval was rewritten, by its
-/// `next_at` having been counted afresh. One switched off since keeps its `next_at`, and one that is not
-/// an `every` is asked again as it always was. A script that fell over said nothing, so it does not come
-/// here ([`ask_trigger`]).
+/// next asked its interval on from `now`, rather than again a minute later, and any trigger loses the
+/// last time it could not start ([`refused`]), its script having answered — or `None` where nothing
+/// changes. `scripts` is the programs that were run: a trigger whose programs were rewritten while they
+/// ran is left as it stands. `next_at` also stays where only the interval was rewritten, told by its
+/// having been counted afresh, where the trigger was switched off since, and where it is not an `every`,
+/// which is asked again as it always was. A script that fell over said nothing, so it does not come here
+/// ([`ask_trigger`]).
 pub(crate) fn after_said_no(
     trigger: &crate::model::AutomationTrigger,
     scripts: &TriggerScripts,
     now: Timestamp,
 ) -> Option<crate::model::AutomationTrigger> {
+    if TriggerScripts::of(trigger).as_ref() != Some(scripts) {
+        return None;
+    }
     let moves = trigger.enabled
         && matches!(trigger.when, crate::model::TriggerWhen::Every { .. })
-        && trigger.next_at <= now
-        && TriggerScripts::of(trigger).as_ref() == Some(scripts);
-    moves.then(|| crate::model::AutomationTrigger {
-        next_at: trigger.when.after(now),
+        && trigger.next_at <= now;
+    (moves || trigger.last_refused.is_some()).then(|| crate::model::AutomationTrigger {
+        next_at: if moves { trigger.when.after(now) } else { trigger.next_at },
+        last_refused: None,
         updated_at: now,
         ..trigger.clone()
     })
 }
 
-/// **Move trigger `trigger_id` on, its script having said no at `now`** ([`after_said_no`]). Where
-/// nothing moves, or the trigger was taken away since, it writes nothing.
+/// **Write what trigger `trigger_id` comes to, its script having said no at `now`** ([`after_said_no`]).
+/// Where nothing changes, or the trigger was taken away since, it writes nothing.
 pub fn said_no(tx: &WriteTx<'_>, trigger_id: i64, scripts: &TriggerScripts, now: Timestamp) -> Result<()> {
     let Some(trigger) = read::automation_trigger(tx.conn(), trigger_id)? else { return Ok(()) };
     let Some(after) = after_said_no(&trigger, scripts, now) else { return Ok(()) };

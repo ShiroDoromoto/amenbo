@@ -2080,8 +2080,8 @@ pub const MIN_TRIGGER_EVERY_MINUTES: u32 = 1;
 /// A time it answers no leaves nothing behind — no task, no pending start, no record — so the only
 /// things it keeps are `next_at` and `last_filed_at`, which move on when it starts, and
 /// `last_refused`, written only when it was to start and could not, and `met_while_held_at`, written
-/// only when its time came while the triggers were held. The `next_at` of an `every` also moves on when
-/// its script says no (`AMB-D-1278`). One that starts on time
+/// only when its time came while the triggers were held. Its script saying no clears `last_refused`,
+/// and moves the `next_at` of an `every` on (`AMB-D-1278`). One that starts on time
 /// ([`Self::starts_on_time`]) may also have its next time skipped, which moves its `next_at` alone
 /// ([`crate::ops::automation::trigger_skip_next`]). A time it files a task leaves a
 /// line in that task's timeline naming it by `name` ([`crate::activity_log::event::task_filed_by_trigger`]).
@@ -2137,8 +2137,8 @@ pub struct AutomationTrigger {
     pub last_filed_at: Option<Timestamp>,
     /// **The last time it was to start a run and could not, and why** (`AMB-D-1136`) — a file it reads
     /// or hands on not there (`AMB-D-1135`), a task it could not file, its programs giving no answer.
-    /// `None` where it has not failed since it last started: a start clears it. A time it decides no
-    /// writes nothing here.
+    /// `None` where it has not failed since it last started or its script last said no: either clears
+    /// it. A time held back before its script is asked leaves it as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_refused: Option<TriggerRefusal>,
     /// **When a look last found it would have started but for the triggers held** (`AMB-D-1275`,

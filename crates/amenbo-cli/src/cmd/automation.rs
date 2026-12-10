@@ -2161,8 +2161,8 @@ fn render_automation(
 /// whether it hands on data and files, and its key — the role it files it under, the classification
 /// and priority it files it with (the store names the axes), when it is next asked (for an `idle`, a
 /// `tasks` or a `script`, the soonest it may be — and nothing, for one that is off, as it is asked no
-/// more), when it last filed a task, and when it last could not start one and why, where it has not
-/// started one since.
+/// more), when it last filed a task, and when it last could not start one and why, where it has
+/// neither started one since nor had its script say no.
 fn trigger_line(store: &Store, trigger: &amenbo_core::model::AutomationTrigger) -> Result<String, CliError> {
     let values: Vec<(i64, i64)> = trigger.values.iter().map(|v| (v.dimension_id, v.value_id)).collect();
     Ok(trigger_text(trigger, value_pairs(store, &values)?))
@@ -3297,7 +3297,7 @@ mod tests {
     }
 
     /// A trigger that could not start a run says when and why at the end of its line, in English; one
-    /// that has not failed since it last started one says nothing of it. The end of what its program
+    /// that keeps no such time says nothing of it. The end of what its program
     /// printed is written under it where the refusal kept one, and nothing is where it kept none.
     #[test]
     fn a_trigger_that_could_not_start_says_when_and_why() {

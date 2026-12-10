@@ -556,8 +556,9 @@ function roleLine(automation: AutomationDetailDto, roleId: number | undefined): 
 
 /**
  * When and why a trigger last could not start a run, as one line (`AMB-D-1136`), or `null` where it has
- * not failed since it last started one. A trigger toward a role started by a task, or toward none, files a
- * task, so it says it could not file one; one toward a role started by a trigger says it could not start.
+ * not failed since it last started one or its script last said no. A trigger toward a role started by a
+ * task, or toward none, files a task, so it says it could not file one; one toward a role started by a
+ * trigger says it could not start.
  */
 function refusedLine(automation: AutomationDetailDto, trigger: AutomationTriggerDto): string | null {
   const refused = trigger.lastRefused;

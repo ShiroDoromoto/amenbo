@@ -2189,6 +2189,9 @@ pub struct Refused {
     pub code: String,
     /// The sentence, in English.
     pub message: String,
+    /// The values the sentence is built from — and, for a trigger's program that gave no answer, the end
+    /// of what it printed as `output_tail` ([`crate::ops::automation_run::unanswered`]), which is no part of
+    /// the sentence.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub fields: std::collections::BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

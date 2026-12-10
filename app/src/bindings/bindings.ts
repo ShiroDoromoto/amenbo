@@ -2036,7 +2036,9 @@ code: string,
  */
 message_en: string, 
 /**
- * The values the sentence is built from, under the names its template interpolates them by.
+ * The values the sentence is built from, under the names its template interpolates them by — and, for
+ * a trigger's script that gave no answer, the end of what it printed as `output_tail`, which no
+ * template reads.
  */
 fields: { [key in string]: string }, 
 /**

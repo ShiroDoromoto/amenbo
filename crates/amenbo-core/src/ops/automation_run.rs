@@ -4717,7 +4717,7 @@ fn tried(
         Some(scripts) => match ask_trigger(&scripts, stop) {
             Ok(Some(said)) => Some(said),
             Ok(None) => return TriggerTried::ProgramSaidNo,
-            Err(why) => return TriggerTried::SaidNothing { why },
+            Err(unanswered) => return TriggerTried::SaidNothing { why: unanswered.why },
         },
     };
     // What a program hands on is its own: the files it left are named, not read from paths.
@@ -4830,17 +4830,42 @@ impl ScriptsSaid {
     }
 }
 
+/// **Why a trigger's program gave no answer** ([`ask_trigger`]), and the end of what it printed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unanswered {
+    /// Why, in a sentence.
+    pub why: String,
+    /// The end of what it printed to stdout and stderr, at most [`UNANSWERED_TAIL_BYTES`] of it — `None`
+    /// where it printed nothing but blanks, or was never heard from.
+    pub output_tail: Option<String>,
+}
+
+/// How much of the end of what a trigger's program printed is kept where it gave no answer, in bytes.
+/// Less than a step's ([`automation_script::TAIL_BYTES`]): it stands on the trigger's own row, which is
+/// written again each time the program fails.
+pub const UNANSWERED_TAIL_BYTES: usize = 4 * 1024;
+
+impl Unanswered {
+    /// `why`, with the end of what its program `printed`.
+    fn printing(why: String, printed: &str) -> Self {
+        let printed = printed.trim_end();
+        let over = printed.len().saturating_sub(UNANSWERED_TAIL_BYTES);
+        let tail = automation_script::whole_from_the_front(&printed.as_bytes()[over..]);
+        Unanswered { why, output_tail: (!tail.trim().is_empty()).then_some(tail) }
+    }
+}
+
 /// **Run a trigger's programs** — first the one that asks whether to file a task ([`ask_script`]),
 /// then the one that writes what it says ([`write_script`]), each stopped at its timeout or once
 /// `stop` answers `true`. `Ok(None)` is the first saying no, which leaves the second unrun, and is
 /// handed to [`said_no`]. Like
 /// [`ask_script`], it writes nothing to the store and may run for hours, so it is run outside any
-/// write, and what it said is handed to [`fire`]. `Err` is why one of them said nothing, in a
-/// sentence; the trigger files nothing then.
+/// write, and what it said is handed to [`fire`]. `Err` is why one of them said nothing, with
+/// the end of what that one printed; the trigger files nothing then.
 pub fn ask_trigger(
     scripts: &TriggerScripts,
     mut stop: impl FnMut() -> bool,
-) -> std::result::Result<Option<ScriptsSaid>, String> {
+) -> std::result::Result<Option<ScriptsSaid>, Unanswered> {
     let asked = match &scripts.ask {
         None => None,
         Some(script) => match ask_script(script, &mut stop)? {
@@ -4864,14 +4889,15 @@ pub fn ask_trigger(
 /// always was: `{"version":1,"file":true}` starts one handing on nothing, `"file":false` does not. `Some`
 /// is to start one, with what it wrote; `None` not to. Never in its exit code, which says only whether it
 /// ran to the end (`AMB-D-1016`): a script that fell over is not taken for one that said no. `Err` is why
-/// it said neither, in a sentence: it could not be started, ran out of time, was stopped, ended other
-/// than with 0, or left no `output.json` or one not in either shape. The trigger starts nothing then
-/// either.
+/// it said neither, with the end of what it printed: it could not be started, ran out of time, was
+/// stopped, ended other than with 0, or left no `output.json` or one not in either shape. The trigger
+/// starts nothing then either.
 pub fn ask_script(
     script: &StepScript,
     stop: impl FnMut() -> bool,
-) -> std::result::Result<Option<ScriptWrote>, String> {
-    script_said(script, &automation_script::run(script, &[], stop).ended)
+) -> std::result::Result<Option<ScriptWrote>, Unanswered> {
+    let ran = automation_script::run(script, &[], stop);
+    script_said(script, &ran.ended).map_err(|why| Unanswered::printing(why, &ran.output_tail))
 }
 
 /// **Have the program of a [`crate::model::TriggerTask::Script`] write what the trigger hands on** — run
@@ -4880,12 +4906,14 @@ pub fn ask_script(
 /// optional, with the files it leaves in `out/` (`AMB-D-1133`). Whether a blank title will do is the
 /// trigger's to say ([`fire`]): a run started by a trigger needs none, a task filed does. Version 1 is
 /// read as it always was, `{"version":1,"title":"…","notes":"…"}` with the notes left out where there are
-/// none and the title never blank. `Err` is why it wrote nothing that can be handed on.
+/// none and the title never blank. `Err` is why it wrote nothing that can be handed on, with the
+/// end of what it printed.
 pub fn write_script(
     script: &StepScript,
     stop: impl FnMut() -> bool,
-) -> std::result::Result<ScriptWrote, String> {
-    script_wrote(script, &automation_script::run(script, &[], stop).ended)
+) -> std::result::Result<ScriptWrote, Unanswered> {
+    let ran = automation_script::run(script, &[], stop);
+    script_wrote(script, &ran.ended).map_err(|why| Unanswered::printing(why, &ran.output_tail))
 }
 
 /// What a trigger's script said, from how its run `ended` ([`ask_script`]).
@@ -5245,14 +5273,19 @@ fn untitled(task: &crate::model::TriggerTask) -> Error {
     })
 }
 
-/// **Why a trigger whose programs gave no answer starts nothing** — `why` is what [`ask_trigger`] said,
-/// or that the answer was lost before it came. Kept on the trigger ([`refused`]) by whoever ran them.
-pub fn unanswered(why: &str) -> Error {
-    Error::Invalid(
-        Msg::new(format!("the trigger's script gave no answer: {why}"))
-            .coded(ErrorCode::InvalidTriggerScriptUnanswered)
-            .with("why", why),
-    )
+/// **Why a trigger whose programs gave no answer starts nothing** — `unanswered` is what [`ask_trigger`]
+/// said, or that the answer was lost before it came. The end of what the program printed rides beside the
+/// sentence's own values as `output_tail`, and is left out where there is none. Kept on the trigger
+/// ([`refused`]) by whoever ran them.
+pub fn unanswered(unanswered: &Unanswered) -> Error {
+    let Unanswered { why, output_tail } = unanswered;
+    let msg = Msg::new(format!("the trigger's script gave no answer: {why}"))
+        .coded(ErrorCode::InvalidTriggerScriptUnanswered)
+        .with("why", why);
+    Error::Invalid(match output_tail {
+        Some(tail) => msg.with("output_tail", tail),
+        None => msg,
+    })
 }
 
 /// **Whether `trigger` files a task when it fires** — aimed at no role, or at one not started by
@@ -10282,7 +10315,63 @@ mod tests {
         let no = sh(r#"echo '{"version":1,"file":false}' > "$AMENBO_OUTPUT""#);
         assert_eq!(ask_script(&no, || false), Ok(None));
         let fell = sh(r#"echo '{"version":1,"file":true}' > "$AMENBO_OUTPUT"; exit 3"#);
-        assert_eq!(ask_script(&fell, || false), Err("the program ended with exit code 3".to_string()));
+        assert_eq!(
+            ask_script(&fell, || false),
+            Err(Unanswered { why: "the program ended with exit code 3".into(), output_tail: None })
+        );
+    }
+
+    /// **A trigger's program that gives no answer keeps the end of what it printed** — the one that asks
+    /// and the one that writes the task alike, whether it ended other than with 0 or its `output.json` is
+    /// not in the shape — as the refusal's `output_tail`, apart from its sentence. One that printed
+    /// nothing keeps none.
+    #[cfg(unix)]
+    #[test]
+    fn a_trigger_script_that_fails_keeps_the_end_of_what_it_printed() {
+        let sh = |body: &str| StepScript {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), body.into()],
+            timeout_minutes: crate::model::DEFAULT_SCRIPT_TIMEOUT_MINUTES,
+        };
+        let asking = |body: &str| TriggerScripts { ask: Some(sh(body)), write: None };
+        let writing = |body: &str| TriggerScripts { ask: None, write: Some(sh(body)) };
+        let kept = |scripts: &TriggerScripts| {
+            let why = ask_trigger(scripts, || false).expect_err("no answer");
+            crate::model::Refused::of(&unanswered(&why))
+        };
+
+        for scripts in [asking("echo 'not logged in' >&2; exit 1"), writing("echo 'not logged in' >&2; exit 1")] {
+            let why = kept(&scripts);
+            assert_eq!(why.code, "invalid_trigger_script_unanswered");
+            assert_eq!(why.message, "the trigger's script gave no answer: the program ended with exit code 1");
+            assert_eq!(why.fields.get("output_tail").map(String::as_str), Some("not logged in"), "{scripts:?}");
+        }
+        let unshaped = kept(&asking(r#"echo looked; echo '{}' > "$AMENBO_OUTPUT""#));
+        assert_eq!(unshaped.fields.get("output_tail").map(String::as_str), Some("looked"));
+        for silent in [asking("exit 1"), writing("exit 1"), asking("echo; echo '  '; exit 1")] {
+            let why = kept(&silent);
+            assert_eq!(why.fields.keys().collect::<Vec<_>>(), ["why"], "{silent:?}");
+        }
+    }
+
+    /// **What is kept of what a trigger's program printed is its end**, within
+    /// [`UNANSWERED_TAIL_BYTES`], with no character cut in two.
+    #[test]
+    fn what_a_failed_trigger_script_printed_is_kept_to_a_limit() {
+        let printed = format!("{}の終わり\n", "あ".repeat(UNANSWERED_TAIL_BYTES));
+        let tail = Unanswered::printing("why".into(), &printed).output_tail.expect("it printed");
+        assert!(tail.len() <= UNANSWERED_TAIL_BYTES && tail.len() > UNANSWERED_TAIL_BYTES - "あ".len());
+        assert!(tail.starts_with('あ') && tail.ends_with("あの終わり"), "{tail}");
+    }
+
+    /// A refusal kept before the end of what was printed was kept with it still reads.
+    #[test]
+    fn a_refusal_kept_with_no_output_still_reads() {
+        let kept = r#"{"code":"invalid_trigger_script_unanswered","message":"m","fields":{"why":"w"}}"#;
+        let read: crate::model::Refused = serde_json::from_str(kept).expect("reads");
+        assert_eq!(read.fields.get("why").map(String::as_str), Some("w"));
+        assert_eq!(read.fields.get("output_tail"), None);
+        assert_eq!(serde_json::to_string(&read).expect("writes"), kept, "and is written as it was");
     }
 
     /// **What the program of a trigger's task wrote is read from its `output.json` alone** — a title
@@ -10367,7 +10456,7 @@ mod tests {
         assert_eq!(ask_trigger(&TriggerScripts { ask: Some(no), write: Some(fell.clone()) }, || false), Ok(None));
         assert_eq!(
             ask_trigger(&TriggerScripts { ask: Some(fell.clone()), write: Some(write) }, || false),
-            Err("the program ended with exit code 3".to_string())
+            Err(Unanswered { why: "the program ended with exit code 3".into(), output_tail: None })
         );
         assert!(ask_trigger(&TriggerScripts { ask: None, write: Some(fell) }, || false).is_err());
     }

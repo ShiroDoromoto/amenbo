@@ -577,7 +577,7 @@ pub fn tail_of(printed: &[u8]) -> String {
 }
 
 /// `kept` as text, a character cut in two at its front dropped.
-fn whole_from_the_front(kept: &[u8]) -> String {
+pub(crate) fn whole_from_the_front(kept: &[u8]) -> String {
     let start = kept.iter().position(|b| (*b as i8) >= -0x40).unwrap_or(kept.len());
     String::from_utf8_lossy(&kept[start..]).into_owned()
 }

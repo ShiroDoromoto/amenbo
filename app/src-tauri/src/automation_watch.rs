@@ -60,7 +60,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Condvar, Mutex, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 
-use amenbo_core::ops::automation_run::{Fired, ScriptsSaid, TopUpDue, TriggerScripts, Waiting};
+use amenbo_core::ops::automation_run::{Fired, ScriptsSaid, TopUpDue, TriggerScripts, Unanswered, Waiting};
 
 /// How long between looks while something is running. A step takes minutes, so a second is under
 /// what anybody notices — and it is a second rather than half of one because there is no reason to
@@ -92,7 +92,7 @@ const TOP_UPS_KEPT: Duration = Duration::from_secs(30);
 /// left until they may be asked again.
 enum Asking {
     /// Its programs are running; what they said comes down here when they end — `None` for no.
-    Running(Receiver<Result<Option<ScriptsSaid>, String>>),
+    Running(Receiver<Result<Option<ScriptsSaid>, Unanswered>>),
     /// It answered, and is not asked again until then.
     Answered(Instant),
 }
@@ -453,13 +453,14 @@ fn triggers_to_fire(
         match said {
             Some(Ok(Some(said))) => due.push((*trigger, Some(Box::new(said)))),
             Some(Ok(None)) => {}
-            Some(Err(why)) => {
-                log::warn!("trigger {trigger} had no answer from its script: {why}");
-                keep_unanswered(*trigger, &why);
+            Some(Err(unanswered)) => {
+                log::warn!("trigger {trigger} had no answer from its script: {}", unanswered.why);
+                keep_unanswered(*trigger, &unanswered);
             }
             None => {
                 log::warn!("trigger {trigger} lost its script before it answered");
-                keep_unanswered(*trigger, "it was lost before it answered");
+                let lost = Unanswered { why: "it was lost before it answered".to_string(), output_tail: None };
+                keep_unanswered(*trigger, &lost);
             }
         }
     }
@@ -562,10 +563,10 @@ fn keep_met_while_held(triggers: &[i64]) {
     }
 }
 
-/// **Keep on a trigger that its programs gave no answer, and why** (`AMB-D-1136`,
-/// [`amenbo_core::ops::automation_run::unanswered`]). A store that cannot take it is warned about.
-fn keep_unanswered(trigger: i64, why: &str) {
-    let why = amenbo_core::ops::automation_run::unanswered(why);
+/// **Keep on a trigger that its programs gave no answer, why, and the end of what they printed**
+/// (`AMB-D-1136`, [`amenbo_core::ops::automation_run::unanswered`]). A store that cannot take it is warned about.
+fn keep_unanswered(trigger: i64, unanswered: &Unanswered) {
+    let why = amenbo_core::ops::automation_run::unanswered(unanswered);
     let kept = crate::commands::with_store_mut(|store| Ok(store.automation_trigger_refused(trigger, &why)?));
     if let Err(e) = kept {
         log::warn!("trigger {trigger} could not keep why it started nothing: {}", e.message_en);

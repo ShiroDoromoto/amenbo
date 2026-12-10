@@ -534,9 +534,10 @@ export function FolderTree({
    * neither key is taken unless the keyboard is standing on the tree, and the press falls through
    * untouched when it is not.
    *
-   * **Undo is the same, and it was not.** A row being named is a box of words, and the box answers
-   * to `⌘Z` itself — a press taken here would put the letters back untouched and lift a file out of
-   * the bin nobody asked about (`AMB-T-4523`).
+   * **Undo and paste are left to a box of words.** A row being named is one, and the box answers to
+   * both keys itself: a `⌘Z` taken here would leave the letters as they are and lift a file out of
+   * the bin nobody asked about (`AMB-T-4523`), and a `⌘V` would drop the clipboard's files into the
+   * folder instead of the words into the name.
    */
   const onKey = (e: ReactKeyboardEvent) => {
     if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return;
@@ -582,6 +583,7 @@ export function FolderTree({
     // And the folder it would land in, worked out the way a drop's landing is: a file's row belongs
     // to the folder holding it, so pasting on a name means the same as pasting beside it.
     if (pressed === "v") {
+      if (writing) return;
       const at = landingOf(on.closest("[data-into]"));
       if (at === null) return;
       e.preventDefault();

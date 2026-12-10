@@ -401,6 +401,33 @@ describe("a project bound to several folders", () => {
     expect(hoisted.asked.some((one) => one.startsWith("clip-"))).toBe(false);
   });
 
+  /** A name is words, and the box it is typed into pastes words itself — so the press is left
+   *  alone entirely, default and all, rather than carrying the clipboard's files into the folder. */
+  it.each([
+    ["a new file", t("files.tree"), t("files.newFile")],
+    ["a new folder", t("files.tree"), t("files.newFolder")],
+    ["a rename", "notes.md", t("files.rename")],
+  ])("leaves paste to the box a name is being typed into: %s", async (_what, on, item) => {
+    hoisted.entries = { "": [{ name: "notes.md", isDir: false, ignored: false }] };
+    await drawOpen();
+    await menuOn(button(on));
+    await click(button(item));
+    await settle();
+
+    // `⌘V`, and the `Ctrl+V` of the machines that have no `⌘`.
+    for (const held of [{ metaKey: true }, { ctrlKey: true }]) {
+      const paste = new KeyboardEvent("keydown", {
+        key: "v", bubbles: true, cancelable: true, ...held,
+      });
+      await act(async () => {
+        namebox()!.dispatchEvent(paste);
+        await new Promise((r) => setTimeout(r, 0));
+      });
+      expect(paste.defaultPrevented).toBe(false);
+    }
+    expect(hoisted.asked.some((one) => one.startsWith("clip-paste:"))).toBe(false);
+  });
+
   it("says so when a folder goes while it is being looked at", async () => {
     both();
     await draw();

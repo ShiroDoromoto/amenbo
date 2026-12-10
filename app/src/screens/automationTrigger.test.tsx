@@ -599,6 +599,21 @@ describe("the card", () => {
     expect(errText(lastRefused)).toContain("/Users/alice/next.md");
   });
 
+  it("draws the end of what the script printed under when and why", async () => {
+    const lastRefused = {
+      at: "2026-11-10T08:30:00Z",
+      code: "invalid_trigger_script_unanswered",
+      message_en: "The script gave no answer",
+      fields: { why: "it exited with code 1", output_tail: "one\nnot logged in" },
+      parts: [],
+    };
+    await draw(detail({ ...written, lastRefused }));
+    const line = page().querySelector("[data-list=triggers] li")!;
+    expect([...line.children].map((one) => one.tagName)).toEqual(["B", "SPAN", "SPAN", "PRE"]);
+    expect(line.querySelector("pre")?.textContent).toBe("one\nnot logged in");
+    expect(line.querySelector(".trigstage__refused")?.textContent).not.toContain("not logged in");
+  });
+
   it("says a trigger toward a role started by a trigger could not start, not file", async () => {
     const lastRefused = {
       at: "2026-11-10T09:00:00Z",

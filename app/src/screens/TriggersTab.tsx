@@ -26,6 +26,7 @@ import { setAutomationTriggerEnabled } from "../core/automations";
 import { errText, formatDayTime, t, tf } from "../core/i18n";
 import { formatTimeOfDay } from "../core/i18n/format";
 import { ErrorNote } from "../components/ErrorNote";
+import { OutputTail } from "../components/OutputTail";
 import { TriggerHold } from "../components/TriggerHold";
 import { countedWords, everyLine } from "./AutomationTrigger";
 import type {
@@ -85,8 +86,11 @@ export function conditionLine(row: AutomationTriggerRowDto): string {
   return parts.join(t("auto.trig.sep"));
 }
 
-/** A cell's two lines — what it says, and the quieter line under it — in the tone it is read in. */
-type Said = { main: ReactNode; sub?: string; tone?: "accent" | "heed" | "stop" | "muted" };
+/**
+ * A cell's two lines — what it says, and the quieter line under it — in the tone it is read in, and
+ * under them the end of what a script printed, where a start failed on one.
+ */
+type Said = { main: ReactNode; sub?: string; tail?: string; tone?: "accent" | "heed" | "stop" | "muted" };
 
 /** **When it next starts** — a time and how long until it, a time it is checked at, or a dash. */
 function nextSaid(row: AutomationTriggerRowDto, now: Date): Said {
@@ -130,6 +134,7 @@ function heldSaid(row: AutomationTriggerRowDto, now: Date): Said {
     return {
       main: t("auto.trig.refused"),
       sub: `${atLabel(refused.at, now)} ${errText(refused)}`,
+      tail: refused.fields.output_tail,
       tone: "stop",
     };
   }
@@ -167,7 +172,7 @@ function heldSaid(row: AutomationTriggerRowDto, now: Date): Said {
   }
 }
 
-/** One cell's two lines. */
+/** One cell's two lines, and the output under them. */
 function Cell({ said }: { said: Said }) {
   return (
     <td className={said.tone === undefined ? undefined : `trigtab__${said.tone}`}>
@@ -178,6 +183,7 @@ function Cell({ said }: { said: Said }) {
           <span className="trigtab__sub">{said.sub}</span>
         </>
       )}
+      <OutputTail text={said.tail} />
     </td>
   );
 }

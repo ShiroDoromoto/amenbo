@@ -2078,9 +2078,10 @@ pub const MIN_TRIGGER_EVERY_MINUTES: u32 = 1;
 /// the first two; the third is a run like any other.
 ///
 /// A time it answers no leaves nothing behind — no task, no pending start, no record — so the only
-/// things it keeps are `next_at` and `last_filed_at`, which move on only when it starts, and
+/// things it keeps are `next_at` and `last_filed_at`, which move on when it starts, and
 /// `last_refused`, written only when it was to start and could not, and `met_while_held_at`, written
-/// only when its time came while the triggers were held. One that starts on time
+/// only when its time came while the triggers were held. The `next_at` of an `every` also moves on when
+/// its script says no (`AMB-D-1278`). One that starts on time
 /// ([`Self::starts_on_time`]) may also have its next time skipped, which moves its `next_at` alone
 /// ([`crate::ops::automation::trigger_skip_next`]). A time it files a task leaves a
 /// line in that task's timeline naming it by `name` ([`crate::activity_log::event::task_filed_by_trigger`]).
@@ -2125,9 +2126,10 @@ pub struct AutomationTrigger {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<Priority>,
     /// When it is next asked whether to file a task (for an `idle`, a `tasks` or a `script`, the soonest
-    /// it may start): set when the trigger is written, and moved on each time it starts. Only for one
-    /// that starts on time ([`Self::starts_on_time`]) is it when it starts, and only that one may also
-    /// have it moved on by one time without starting ([`crate::ops::automation::trigger_skip_next`]).
+    /// it may start): set when the trigger is written, and moved on each time it starts — and, for an
+    /// `every`, each time its script says no (`AMB-D-1278`). Only for one that starts on time
+    /// ([`Self::starts_on_time`]) is it when it starts, and only that one may also have it moved on by
+    /// one time without starting ([`crate::ops::automation::trigger_skip_next`]).
     pub next_at: Timestamp,
     /// When it last started — filed a task or wrote a pending start — or `None` where it has not since
     /// it was written.

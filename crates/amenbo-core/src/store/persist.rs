@@ -2015,6 +2015,27 @@ impl Store {
         )
     }
 
+    /// **Move a trigger on, its script having said no now** (`AMB-D-1278`) —
+    /// [`crate::ops::automation_run::said_no`], `scripts` being the programs that were run. Opens no
+    /// write where nothing moves, since a script may say no every minute.
+    pub fn automation_trigger_said_no(
+        &mut self,
+        trigger_id: i64,
+        scripts: &crate::ops::automation_run::TriggerScripts,
+    ) -> Result<()> {
+        let now = crate::time::Timestamp::now();
+        let Some(trigger) = crate::store_engine::read::automation_trigger(self.engine.conn(), trigger_id)? else {
+            return Ok(());
+        };
+        if crate::ops::automation_run::after_said_no(&trigger, scripts, now).is_none() {
+            return Ok(());
+        }
+        self.write_one(
+            &[WriteTarget::AutomationPart(AutomationPart::Automation, trigger.automation_id)],
+            |tx| crate::ops::automation_run::said_no(tx, trigger_id, scripts, now),
+        )
+    }
+
     /// **Keep on these triggers that their time came while the triggers are held** (`AMB-D-1275`) —
     /// [`crate::ops::automation_run::note_met_while_held`], in one write, for the ones a look found
     /// ([`crate::ops::automation_run::TriggersDue::met_while_held`]). A trigger taken away since is passed

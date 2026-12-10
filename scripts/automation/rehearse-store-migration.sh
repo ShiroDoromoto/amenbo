@@ -12,7 +12,8 @@
 #
 #   done   the clone opened and read back; the report names its format version. When this machine
 #          has no store, there is nothing to open, and the report says so
-#   red    it did not. Hands on, as a file beside output.json, the end of the log
+#   red    it did not, or the store could not be cloned; the report says which. Hands on, as a file
+#          beside output.json, the end of the log
 #
 # Input, from AMENBO_INPUT's `ins`: the place the artifacts were downloaded to (required).
 #
@@ -61,8 +62,16 @@ if [ "$code" = 0 ]; then
     leave 完了 '{}' "$(basename "$pkg") に入っている CLI で、ストアの複製を開いて読み戻せました。ストアのフォーマットは v$format です$leftover"
 fi
 
+# 75 is open-existing-store.sh's exit code for a clone that failed, before the CLI was tried on it.
+if [ "$code" = 75 ]; then
+    heading="The store could not be cloned"
+    reason="ストアの複製に失敗しました（CLI で開く確認はしていません）"
+else
+    heading="The shipped CLI could not open the store"
+    reason="$(basename "$pkg") に入っている CLI で、ストアの複製を開けませんでした"
+fi
 {
-    echo "# The shipped CLI could not open the store"
+    echo "# $heading"
     echo
     echo "- pkg: $pkg"
     echo "- open-existing-store.sh ended with exit code $code"
@@ -72,4 +81,4 @@ fi
     tail -n 40 "$log"
     echo '```'
 } > "$out_dir/$RED_FILE"
-leave_red "$RED_FILE" "$(basename "$pkg") に入っている CLI で、ストアの複製を開けませんでした：$(grep '✗' "$log" | tail -n 1)$leftover"
+leave_red "$RED_FILE" "${reason}：$(grep '✗' "$log" | tail -n 1)$leftover"

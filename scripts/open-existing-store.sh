@@ -20,6 +20,9 @@
 #
 # Usage: scripts/open-existing-store.sh <pkg> [app-data-dir]
 #   KEEP=1  keep the clone (and the extracted binary) for inspection
+#
+# Exit code 75 means the store could not be cloned, so the build was never tried on it. Every other
+# failure ends with another non-zero code.
 set -euo pipefail
 
 PKG="${1:?usage: open-existing-store.sh <pkg> [app-data-dir]}"
@@ -55,10 +58,17 @@ CLI="$WORK/amenbo"
 # Clone the real app-data. logs/ and the archives are not store state — they are large and nothing
 # here reads them — but everything the store *is* comes across as-is: the point is to hand this build
 # the exact shape that is out there.
+#
+# runs/ (the automations' run logs, the one directly under the app-data) is left out for the same
+# reason and one more: it is gigabytes, so copying it takes minutes, and the running Amenbo deletes old
+# runs meanwhile. rsync exits 23 on a file that vanishes under it, which stopped a healthy release.
 CLONE="$WORK/home"
 echo "→ clone the prod store: $PROD_HOME → $CLONE"
 mkdir -p "$CLONE"
-rsync -a --exclude 'logs/' --exclude 'backups/' --exclude '*.amenbo-backup' "$PROD_HOME/" "$CLONE/"
+rsync -a --exclude 'logs/' --exclude 'backups/' --exclude '*.amenbo-backup' --exclude '/runs/' "$PROD_HOME/" "$CLONE/" || {
+    echo "✗ could not clone the prod store (rsync exit code $?). The shipped build was not tried on it"
+    exit 75
+}
 
 # AMENBO_UPDATE_CHECK=0: this must not reach the network, and its cache is not AMENBO_HOME-scoped, so
 # a check here would write into the real one.

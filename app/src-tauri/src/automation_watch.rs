@@ -78,8 +78,9 @@ const WHILE_IDLE: Duration = Duration::from_secs(5);
 const WHILE_WAITING: Duration = Duration::from_secs(30);
 
 /// How long a trigger whose scripts have answered is left before they are asked again — the least a
-/// trigger waits between two tasks it files. One that said no keeps its `next_at` (`AMB-D-1119`), so
-/// without this its programs would be started again on every look.
+/// trigger waits between two tasks it files. Only an `every` has its `next_at` moved on by a no
+/// (`AMB-D-1278`): any other, and one whose program fell over, keeps it, so without this its programs
+/// would be started again on every look.
 const SCRIPT_ASKED_AGAIN: Duration = Duration::from_secs(60 * amenbo_core::model::MIN_TRIGGER_EVERY_MINUTES as u64);
 
 /// How long the launches to top up are answered from what was found last rather than asked again,
@@ -91,8 +92,8 @@ const TOP_UPS_KEPT: Duration = Duration::from_secs(30);
 /// **Where a trigger's scripts stand**, by trigger: running on a thread of their own, or answered and
 /// left until they may be asked again.
 enum Asking {
-    /// Its programs are running; what they said comes down here when they end — `None` for no.
-    Running(Receiver<Result<Option<ScriptsSaid>, Unanswered>>),
+    /// These programs of it are running; what they said comes down here when they end — `None` for no.
+    Running(TriggerScripts, Receiver<Result<Option<ScriptsSaid>, Unanswered>>),
     /// It answered, and is not asked again until then.
     Answered(Instant),
 }
@@ -417,7 +418,8 @@ type Fire = (i64, Option<Box<ScriptsSaid>>);
 /// A trigger due but for its scripts (`ask`) has its programs started on a thread of their own
 /// ([`amenbo_core::ops::automation_run::ask_trigger`]), which wakes the look when they end; the look that
 /// finds the answer fires it, handing it what they said. Whatever they said, they are not asked again
-/// for `SCRIPT_ASKED_AGAIN`. One that said nothing — a program that fell over — is warned about, files
+/// for `SCRIPT_ASKED_AGAIN`, and an `every` that said no not until its interval is up
+/// ([`keep_said_no`]). One that said nothing — a program that fell over — is warned about, files
 /// nothing, and keeps why on the trigger ([`keep_unanswered`]).
 ///
 /// The triggers whose time came while the triggers are held are kept as such before anything is fired
@@ -432,7 +434,7 @@ fn triggers_to_fire(
     let to_ask = |trigger: &i64| found.ask.iter().any(|(asked, _)| asked == trigger);
     held.retain(|trigger, due| (found.due.contains(trigger) || to_ask(trigger)) && Instant::now() < *due);
     asking.retain(|trigger, standing| match standing {
-        Asking::Running(_) => true,
+        Asking::Running(..) => true,
         Asking::Answered(until) => to_ask(trigger) && Instant::now() < *until,
     });
     let mut due: Vec<Fire> =
@@ -443,16 +445,15 @@ fn triggers_to_fire(
         }
     }
     for (trigger, standing) in asking.iter_mut() {
-        let Asking::Running(answer) = standing else { continue };
+        let Asking::Running(scripts, answer) = standing else { continue };
         let said = match answer.try_recv() {
             Ok(said) => Some(said),
             Err(TryRecvError::Empty) => continue,
             Err(TryRecvError::Disconnected) => None,
         };
-        *standing = Asking::Answered(Instant::now() + SCRIPT_ASKED_AGAIN);
         match said {
             Some(Ok(Some(said))) => due.push((*trigger, Some(Box::new(said)))),
-            Some(Ok(None)) => {}
+            Some(Ok(None)) => keep_said_no(*trigger, scripts),
             Some(Err(unanswered)) => {
                 log::warn!("trigger {trigger} had no answer from its script: {}", unanswered.why);
                 keep_unanswered(*trigger, &unanswered);
@@ -463,11 +464,12 @@ fn triggers_to_fire(
                 keep_unanswered(*trigger, &lost);
             }
         }
+        *standing = Asking::Answered(Instant::now() + SCRIPT_ASKED_AGAIN);
     }
     let next_at = found.next_at.map(|at| Instant::now() + (at.0 - now.0).to_std().unwrap_or(Duration::ZERO));
     let answered = asking.values().filter_map(|standing| match standing {
         Asking::Answered(until) => Some(*until),
-        Asking::Running(_) => None,
+        Asking::Running(..) => None,
     });
     Ok((due, next_at.into_iter().chain(answered).min()))
 }
@@ -573,19 +575,30 @@ fn keep_unanswered(trigger: i64, unanswered: &Unanswered) {
     }
 }
 
+/// **Move a trigger on, the `scripts` run for it having said no** (`AMB-D-1278`,
+/// [`amenbo_core::ops::automation_run::said_no`]). A store that cannot take it is warned about, and the
+/// trigger is asked again after `SCRIPT_ASKED_AGAIN`.
+fn keep_said_no(trigger: i64, scripts: &TriggerScripts) {
+    let kept = crate::commands::with_store_mut(|store| Ok(store.automation_trigger_said_no(trigger, scripts)?));
+    if let Err(e) = kept {
+        log::warn!("trigger {trigger} could not be moved on after its script said no: {}", e.message_en);
+    }
+}
+
 /// **Start a trigger's scripts** on a thread of their own, and wake the look once they have answered.
 /// Each is stopped only at its timeout: nothing in the app waits on them.
 fn ask(trigger: i64, scripts: TriggerScripts) -> Asking {
     let (tell, answer) = std::sync::mpsc::channel();
+    let run = scripts.clone();
     let started = std::thread::Builder::new().name(format!("trigger-script-{trigger}")).spawn(move || {
-        let said = amenbo_core::ops::automation_run::ask_trigger(&scripts, || false);
+        let said = amenbo_core::ops::automation_run::ask_trigger(&run, || false);
         let _ = tell.send(said);
         wake();
     });
     if let Err(e) = started {
         log::warn!("trigger {trigger} could not start a thread for its script: {e}");
     }
-    Asking::Running(answer)
+    Asking::Running(scripts, answer)
 }
 
 /// **The running launches to give one more run on this look, where a role has a free seat and work to

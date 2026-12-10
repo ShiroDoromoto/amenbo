@@ -2995,11 +2995,12 @@ pub enum Fired {
 ///    same write, the launch standing is joined, or opened by `by` where none is ([`join_launch`]), so the
 ///    look tops it up once there is room.
 ///
-/// **A time it decides no leaves nothing**: no task, no pending start, and `next_at` where it was, so the
-/// next look asks again — so a trigger whose time came while the triggers were held starts once, on the
+/// **A time it decides no here leaves nothing**: no task, no pending start, and `next_at` where it was, so
+/// the next look asks again — so a trigger whose time came while the triggers were held starts once, on the
 /// first look after the hold runs out or somebody resumes them. A launch refused by its checks is an
-/// error, and the transaction it is written in takes nothing with it either. Only a time it starts moves
-/// this trigger's `next_at` on, counted from `now` rather than from when it was due, so an app that was
+/// error, and the transaction it is written in takes nothing with it either. A trigger whose script said
+/// no does not come here: what that moves is [`said_no`]'s. A time it starts moves this trigger's
+/// `next_at` on, counted from `now` rather than from when it was due, so an app that was
 /// closed for a day starts once when it comes back rather than a day's worth, sets its `last_filed_at` to
 /// `now`, and clears the last time it could not start ([`refused`]) and when it was met while the triggers
 /// were held ([`note_met_while_held`]): it has started the once they held it back from. The automation's
@@ -3123,6 +3124,37 @@ pub fn refused(tx: &WriteTx<'_>, trigger_id: i64, why: &Error, now: Timestamp) -
         updated_at: now,
         ..trigger.clone()
     };
+    crate::ops::emit_update(tx, record::automation_trigger(&trigger), record::automation_trigger(&after))
+}
+
+/// **What trigger `trigger` comes to once its script said no at `now`** (`AMB-D-1278`) — an `every` is
+/// next asked its interval on from `now`, rather than again a minute later — or `None` where nothing
+/// moves. `scripts` is the programs that were run: a trigger rewritten while they ran is left as it
+/// stands, told by its programs being others or, where only its interval was rewritten, by its
+/// `next_at` having been counted afresh. One switched off since keeps its `next_at`, and one that is not
+/// an `every` is asked again as it always was. A script that fell over said nothing, so it does not come
+/// here ([`ask_trigger`]).
+pub(crate) fn after_said_no(
+    trigger: &crate::model::AutomationTrigger,
+    scripts: &TriggerScripts,
+    now: Timestamp,
+) -> Option<crate::model::AutomationTrigger> {
+    let moves = trigger.enabled
+        && matches!(trigger.when, crate::model::TriggerWhen::Every { .. })
+        && trigger.next_at <= now
+        && TriggerScripts::of(trigger).as_ref() == Some(scripts);
+    moves.then(|| crate::model::AutomationTrigger {
+        next_at: trigger.when.after(now),
+        updated_at: now,
+        ..trigger.clone()
+    })
+}
+
+/// **Move trigger `trigger_id` on, its script having said no at `now`** ([`after_said_no`]). Where
+/// nothing moves, or the trigger was taken away since, it writes nothing.
+pub fn said_no(tx: &WriteTx<'_>, trigger_id: i64, scripts: &TriggerScripts, now: Timestamp) -> Result<()> {
+    let Some(trigger) = read::automation_trigger(tx.conn(), trigger_id)? else { return Ok(()) };
+    let Some(after) = after_said_no(&trigger, scripts, now) else { return Ok(()) };
     crate::ops::emit_update(tx, record::automation_trigger(&trigger), record::automation_trigger(&after))
 }
 
@@ -4192,7 +4224,7 @@ pub enum TriggerHeld {
     /// Its condition does not hold: as many tasks as it says, or more, match.
     Condition,
     /// It is not asked again before `next_at` — a minute after it was written or last started, or for
-    /// an `every`, its minutes.
+    /// an `every`, its minutes after that or after its script last said no.
     NotYet { next_at: Timestamp },
     /// An `idle` waits until no seat of its role is taken ([`has_room`]): `under_way` is the runs in
     /// them, and `max` how many seats there are.
@@ -4825,7 +4857,8 @@ impl Unanswered {
 
 /// **Run a trigger's programs** — first the one that asks whether to file a task ([`ask_script`]),
 /// then the one that writes what it says ([`write_script`]), each stopped at its timeout or once
-/// `stop` answers `true`. `Ok(None)` is the first saying no, which leaves the second unrun. Like
+/// `stop` answers `true`. `Ok(None)` is the first saying no, which leaves the second unrun, and is
+/// handed to [`said_no`]. Like
 /// [`ask_script`], it writes nothing to the store and may run for hours, so it is run outside any
 /// write, and what it said is handed to [`fire`]. `Err` is why one of them said nothing, with
 /// the end of what that one printed; the trigger files nothing then.

@@ -2967,8 +2967,9 @@ pub struct TriggerArgs {
     /// --on, --off or --skip-next
     #[arg(long, value_name = "TRIGGER_ID")]
     pub trigger: Option<i64>,
-    /// fire every this many minutes, counted from now and then from each time it fired — file a task,
-    /// or start a run straight where it is aimed at a role started by a trigger
+    /// fire every this many minutes, counted from now and then from each time it fired or its
+    /// --if-script program said no — file a task, or start a run straight where it is aimed at a role
+    /// started by a trigger
     #[arg(long, value_name = "MINUTES", required_unless_present_any = ["rm", "on", "off", "skip_next", "when_idle", "if_tasks", "if_script"], conflicts_with = "when_idle", value_parser = clap::value_parser!(u32).range(i64::from(amenbo_core::model::MIN_TRIGGER_EVERY_MINUTES)..))]
     pub every: Option<u32>,
     /// fire whenever no seat of its role is taken by a run running or paused, a minute after it last
@@ -2993,7 +2994,8 @@ pub struct TriggerArgs {
     /// {"version":2,"start":true,…} (or false) with a title, notes, data and key beside it, and files
     /// in out/ next to that file — and its exit code says only whether it ran to the end. On its own,
     /// with no --every, --when-idle or --if-tasks, it is asked whenever there is room for a run, a
-    /// minute after it last fired at the soonest
+    /// minute after it last fired at the soonest; with --every, one that says no is asked again that
+    /// many minutes later
     #[arg(long, value_name = "PATH")]
     pub if_script: Option<String>,
     /// one argument handed to the --if-script program as it is, with no shell in between — repeat it

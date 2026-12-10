@@ -495,12 +495,11 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
                 )
                 .map_err(CliError::from)?;
                 let failure_values = failure_values_line(store, &view.automation.failure_values)?;
-                let triggers = view
-                    .automation
-                    .triggers
-                    .iter()
-                    .map(|t| trigger_line(store, t))
-                    .collect::<Result<Vec<_>, _>>()?;
+                let mut triggers = Vec::new();
+                for trigger in &view.automation.triggers {
+                    triggers.push(trigger_line(store, trigger)?);
+                    triggers.extend(refused_tail(trigger));
+                }
                 render_automation(flags, &view, &carriers, &failure_values, &triggers);
             }
         }
@@ -1466,6 +1465,9 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
                             human(flags, format!("  automation {}  {}", row.automation_id, row.automation_name));
                         }
                         human(flags, format!("    {}", trigger_row_text(row)));
+                        for line in row_refusal_lines(&row.trigger) {
+                            human(flags, line);
+                        }
                     }
                 }
             }
@@ -2111,8 +2113,8 @@ fn next_line(next: &Next) -> String {
 // ───────────────────────── what was built ─────────────────────────
 
 /// One automation in full: the placements on it, and what each runs under. `failure_values` is the line
-/// [`failure_values_line`] wrote, and `triggers` the lines [`trigger_line`] wrote, which need the store
-/// to name the axes.
+/// [`failure_values_line`] wrote, and `triggers` the lines [`trigger_line`] wrote — each
+/// followed by its [`refused_tail`] — which need the store to name the axes.
 fn render_automation(
     flags: &Flags,
     view: &AutomationView,
@@ -2214,13 +2216,38 @@ fn trigger_text(trigger: &amenbo_core::model::AutomationTrigger, mut filed_as: V
         None => "has filed none yet".to_string(),
     };
     let refused = match &trigger.last_refused {
-        Some(r) => format!("; could not start one at {}: {}", r.at.to_rfc3339_z(), r.why.message),
+        Some(r) => format!("; {}", refused_text(r)),
         None => String::new(),
     };
     format!(
         "trigger {} {state}: starts a run on its own{called} {when}, filing {task}{under}{filed_as} — {next}; {last}{refused}",
         trigger.id
     )
+}
+
+/// When a trigger last could not start a run, and why.
+fn refused_text(refused: &amenbo_core::model::TriggerRefusal) -> String {
+    format!("could not start one at {}: {}", refused.at.to_rfc3339_z(), refused.why.message)
+}
+
+/// The end of what a trigger's program printed when it last could not start a run, as [`tail_lines`]
+/// writes it. Nothing where that refusal kept none, or there is no refusal.
+fn refused_tail(trigger: &amenbo_core::model::AutomationTrigger) -> Vec<String> {
+    let tail = trigger.last_refused.as_ref().and_then(|r| r.why.fields.get("output_tail"));
+    tail.map(|tail| tail_lines(tail)).unwrap_or_default()
+}
+
+/// What `automation trigger-list` writes under the row of a trigger whose last refusal kept what its
+/// program printed: when and why it could not start a run, which the row does not say, then the end of
+/// that output. Nothing for any other.
+fn row_refusal_lines(trigger: &amenbo_core::model::AutomationTrigger) -> Vec<String> {
+    let tail = refused_tail(trigger);
+    match &trigger.last_refused {
+        Some(refused) if !tail.is_empty() => {
+            std::iter::once(format!("      {}", refused_text(refused))).chain(tail).collect()
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// When a trigger fires, in words — its `when` with the condition and the program laid on it — and how
@@ -3074,9 +3101,9 @@ fn render_move(flags: &Flags, defs: &[AutomationRunDef], switched: &[(i64, Optio
     }
 }
 
-/// The end of what a script step printed to stdout and stderr (`AMB-D-1016`), or the screen an agent's
-/// step had as it failed its run, under a heading, so a failed run can be read from the terminal.
-/// Nothing where nothing was kept, which is every other step.
+/// The end of what a script step printed to stdout and stderr (`AMB-D-1016`), the screen an agent's
+/// step had as it failed its run, or what a trigger's program printed when it gave no answer, under a
+/// heading, so a failure can be read from the terminal. Nothing where nothing was kept.
 fn tail_lines(tail: &str) -> Vec<String> {
     if tail.trim().is_empty() {
         return Vec::new();
@@ -3270,7 +3297,8 @@ mod tests {
     }
 
     /// A trigger that could not start a run says when and why at the end of its line, in English; one
-    /// that has not failed since it last started one says nothing of it.
+    /// that has not failed since it last started one says nothing of it. The end of what its program
+    /// printed is written under it where the refusal kept one, and nothing is where it kept none.
     #[test]
     fn a_trigger_that_could_not_start_says_when_and_why() {
         use amenbo_core::model::{AutomationTrigger, Refused, TriggerRefusal, TriggerTask, TriggerWhen};
@@ -3312,5 +3340,20 @@ mod tests {
             "{}",
             super::trigger_text(&refused, Vec::new())
         );
+        assert!(super::refused_tail(&refused).is_empty());
+        assert!(super::row_refusal_lines(&refused).is_empty(), "the list says no more than it did");
+
+        let mut printed = refused.clone();
+        let why = &mut printed.last_refused.as_mut().unwrap().why;
+        why.fields.insert("output_tail".into(), "looked\nnot logged in\n".into());
+        let tail = ["      output (the end of it):", "      > looked", "      > not logged in"];
+        assert_eq!(super::refused_tail(&printed), tail);
+        assert_eq!(super::trigger_text(&printed, Vec::new()), super::trigger_text(&refused, Vec::new()), "still one line");
+        let rows = super::row_refusal_lines(&printed);
+        assert_eq!(
+            rows[0],
+            format!("      could not start one at {}: the file '/tmp/next.md' is not there", at.to_rfc3339_z())
+        );
+        assert_eq!(rows[1..], tail);
     }
 }

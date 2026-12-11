@@ -5,10 +5,16 @@
 // the whole document because the editing manners need lines the screen does not show; what is done
 // here is turning the tokens of the lines actually on screen into decorations, which is cheap and
 // is redone on every scroll and every keystroke.
+//
+// **A line not read yet is drawn uncoloured, and coloured once it has been.** Jumping to the end of
+// a large file asks for lines the document has not read down to, and reading them takes longer than
+// a task may hold the window (`./tmdoc`). So the painter is also what reads on: a slice per task,
+// handing the window back between slices, until what was asked about is reached — then it paints
+// again, and tells everything else drawn from tokens to.
 
 import { RangeSetBuilder, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
-import type { TmField } from "./tmdoc";
+import { tokenized, type TmDoc, type TmField } from "./tmdoc";
 
 // The scopes, longest first, so `keyword.operator` is read as an operator rather than as a keyword.
 // A prefix matches a scope that equals it or continues it after a dot — never `constant` matching
@@ -76,13 +82,36 @@ export function painting(field: TmField): Extension {
   const painter = ViewPlugin.fromClass(
     class {
       decorations: DecorationSet;
+      private readonly tokens: TmDoc;
+      private timer: ReturnType<typeof setTimeout> | null = null;
 
-      constructor(view: EditorView) {
+      constructor(private readonly view: EditorView) {
+        this.tokens = view.state.field(field);
+        this.tokens.onBehind = () => this.schedule();
         this.decorations = this.paint(view);
       }
 
       update(update: ViewUpdate) {
-        if (update.docChanged || update.viewportChanged) this.decorations = this.paint(update.view);
+        const caughtUp = update.transactions.some((tr) => tr.effects.some((e) => e.is(tokenized)));
+        if (update.docChanged || update.viewportChanged || caughtUp) {
+          this.decorations = this.paint(update.view);
+        }
+      }
+
+      destroy() {
+        if (this.timer !== null) clearTimeout(this.timer);
+        this.tokens.onBehind = null;
+      }
+
+      // A timer rather than an idle callback: WebKit has no `requestIdleCallback`, and what matters is
+      // only that the window gets its turn between one slice and the next.
+      private schedule() {
+        if (this.timer !== null) return;
+        this.timer = setTimeout(() => {
+          this.timer = null;
+          if (this.tokens.catchUp(this.view.state.doc)) this.view.dispatch({ effects: tokenized.of(null) });
+          else this.schedule();
+        }, 0);
       }
 
       private paint(view: EditorView): DecorationSet {
@@ -93,8 +122,11 @@ export function painting(field: TmField): Extension {
 
         const builder = new RangeSetBuilder<Decoration>();
         for (let n = from; n <= to; n++) {
+          const read = tokens.tokensAt(doc, n);
+          // Every line below one not reached is not reached either.
+          if (read === null) break;
           const line = doc.line(n);
-          for (const token of tokens.tokensAt(doc, n)) {
+          for (const token of read) {
             const kind = kindOf(token.scopes);
             if (kind === null || token.startIndex === token.endIndex) continue;
             builder.add(line.from + token.startIndex, line.from + token.endIndex, MARKS[kind]);

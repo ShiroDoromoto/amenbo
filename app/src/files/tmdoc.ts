@@ -11,10 +11,17 @@
 // a keystroke from costing the file (`AMB-T-3745` measured 1-2 ms per keystroke at the panel's read
 // cap).
 //
+// **Catching up is done a slice at a time.** Asked about line 20,000 of a file whose states reach
+// line 10, the tokens cannot be had without reading the 19,990 lines between, and read at once
+// that was 13.2 s with the window held (a 1 MB TypeScript file, jumping to its end). So one task
+// reads forward for `SLICE_MS` at most, a line it did not reach has no tokens yet — drawn
+// uncoloured, read by the manners as all code, the same as a line past `TOKENIZE_CAP` — and the
+// rest is read later, a slice per task, by whoever drives the document (`./highlight`).
+//
 // What a token IS, for the manners' purposes, is one of four things — VS Code decides it by running
 // a single regular expression over the scope name, and so does this.
 
-import { StateField, type Text } from "@codemirror/state";
+import { StateEffect, StateField, type Text } from "@codemirror/state";
 import type { IGrammar, IToken, StateStack } from "@shikijs/vscode-textmate";
 
 /**
@@ -26,6 +33,29 @@ import type { IGrammar, IToken, StateStack } from "@shikijs/vscode-textmate";
  * manners read all of it as code, and the line under it starts from the state it started from.
  */
 const TOKENIZE_CAP = 2_000;
+
+/**
+ * How long one task may spend reading down to the line it was asked about.
+ *
+ * Every reader in the task shares it — the painter, then the indent rule, then the bracket scan — so
+ * a screenful of lines nobody has read yet costs one slice, not one per line asked about.
+ */
+const SLICE_MS = 20;
+
+/**
+ * How many lines a task reads before the clock is looked at.
+ *
+ * The first lines a grammar reads are slow ones: its patterns are compiled as they are first met.
+ * Without a floor, a short file could run out of time inside its first few lines and be drawn
+ * uncoloured for no reason but that.
+ */
+const SLICE_FLOOR = 32;
+
+/**
+ * Announcing that the lines owed have been read, so everything drawn from tokens is drawn again —
+ * the colour, and the box around a bracket's partner.
+ */
+export const tokenized = StateEffect.define<null>();
 
 /** What a run of characters is, as far as the editing manners care. */
 export type TokenType = "comment" | "string" | "regex" | "other";
@@ -44,7 +74,10 @@ function typeOf(scopes: readonly string[]): TokenType {
   return "other";
 }
 
-/** One document's tokens, tokenized forward on demand and forgotten from the first line an edit touched. */
+/**
+ * One document's tokens, tokenized forward on demand — a slice at a time — and forgotten from the
+ * first line an edit touched.
+ */
 export class TmDoc {
   // `stacks[n]` is the rule stack line n + 1 starts from, so index 0 is where the grammar begins.
   private stacks: StateStack[];
@@ -52,8 +85,19 @@ export class TmDoc {
   // row — the painter, then the indent rule, then the bracket under the caret.
   private cachedLine = -1;
   private cached: IToken[] = [];
+  // The furthest line asked about and not reached: what is still owed, and what `catchUp` reads to.
+  private wanted = 0;
+  // When this task's slice runs out, and how many lines it has read; null between tasks.
+  private slice: { ends: number; read: number } | null = null;
 
-  constructor(private readonly grammar: IGrammar, initial: StateStack) {
+  /** Called when a line was asked about and not reached, so somebody can arrange to read on. */
+  onBehind: (() => void) | null = null;
+
+  constructor(
+    private readonly grammar: IGrammar,
+    initial: StateStack,
+    private readonly now: () => number = () => performance.now(),
+  ) {
     this.stacks = [initial];
   }
 
@@ -63,15 +107,63 @@ export class TmDoc {
     if (this.cachedLine >= n) this.cachedLine = -1;
   }
 
-  /** The tokens of line `n` (1-based), tokenizing down from the last line already held. */
-  tokensAt(doc: Text, n: number): IToken[] {
+  /**
+   * The tokens of line `n` (1-based), or null for a line not reached yet.
+   *
+   * The lines above it are read down from the last one held for as long as this task's slice lasts;
+   * if that is not far enough, the line is owed and `onBehind` is told.
+   */
+  tokensAt(doc: Text, n: number): IToken[] | null {
     if (this.cachedLine === n) return this.cached;
-    for (let i = this.stacks.length; i < n; i++) {
-      this.read(doc, i);
+    if (!this.reach(doc, n - 1)) {
+      if (n > this.wanted) this.wanted = n;
+      this.onBehind?.();
+      return null;
     }
     this.cached = this.read(doc, n);
     this.cachedLine = n;
     return this.cached;
+  }
+
+  /** Whether a line was asked about that the states do not reach yet. */
+  get behind(): boolean {
+    return this.wanted > this.stacks.length;
+  }
+
+  /**
+   * Read on towards the furthest line owed, for one slice. True when nothing is owed any more.
+   *
+   * The line count is held against `doc` as it is now: a line owed in a document that has since
+   * lost it is owed no longer.
+   */
+  catchUp(doc: Text): boolean {
+    this.wanted = Math.min(this.wanted, doc.lines);
+    this.reach(doc, this.wanted - 1);
+    return !this.behind;
+  }
+
+  /** Read down until line `n` has a state to end in, within this task's slice. True if it has. */
+  private reach(doc: Text, n: number): boolean {
+    if (this.stacks.length > n) return true;
+    const slice = this.openSlice();
+    for (let i = this.stacks.length; i <= n; i++) {
+      if (slice.read >= SLICE_FLOOR && this.now() >= slice.ends) return false;
+      this.read(doc, i);
+      slice.read++;
+    }
+    return true;
+  }
+
+  // One slice per task: the first reader to need one opens it, and it closes once the task is over.
+  private openSlice(): { ends: number; read: number } {
+    if (this.slice === null) {
+      const slice = { ends: this.now() + SLICE_MS, read: 0 };
+      this.slice = slice;
+      queueMicrotask(() => {
+        if (this.slice === slice) this.slice = null;
+      });
+    }
+    return this.slice;
   }
 
   /** Read line `n` from the state above it, keep the state it ends in, and return its tokens. */
@@ -87,9 +179,9 @@ export class TmDoc {
     return tokens;
   }
 
-  /** What the character at `column` of line `n` is part of. */
+  /** What the character at `column` of line `n` is part of — code, on a line not reached yet. */
   typeAt(doc: Text, n: number, column: number): TokenType {
-    for (const token of this.tokensAt(doc, n)) {
+    for (const token of this.tokensAt(doc, n) ?? []) {
       if (column >= token.startIndex && column < token.endIndex) return typeOf(token.scopes);
     }
     return "other";
@@ -97,7 +189,7 @@ export class TmDoc {
 
   /**
    * Line `n` with every string, comment and regular expression blanked to spaces — or as written,
-   * past `TOKENIZE_CAP`, where none of them is known.
+   * past `TOKENIZE_CAP` or on a line not reached yet, where none of them is known.
    *
    * This is the line an indentation rule is run against, because the rules are written to catch a
    * brace that opens a block and would otherwise catch one inside `"}}}"`. Blanking rather than
@@ -108,7 +200,7 @@ export class TmDoc {
     const text = doc.line(n).text;
     let out = "";
     let at = 0;
-    for (const token of this.tokensAt(doc, n)) {
+    for (const token of this.tokensAt(doc, n) ?? []) {
       if (token.startIndex > at) out += text.slice(at, token.startIndex);
       const run = text.slice(token.startIndex, token.endIndex);
       out += typeOf(token.scopes) === "other" ? run : " ".repeat(run.length);

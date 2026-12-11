@@ -15,7 +15,7 @@
 import { EditorSelection, MapMode, Prec, StateEffect, StateField, type EditorState, type Extension, type Range } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, keymap, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import type { Pair, Rules } from "./langconfig";
-import type { TmDoc, TmField } from "./tmdoc";
+import { tokenized, type TmDoc, type TmField } from "./tmdoc";
 
 // Announcing a closing half this editor has just put in, so the field below can hold on to it.
 const rememberClose = StateEffect.define<number>();
@@ -187,7 +187,10 @@ function matching(field: TmField, rules: Rules): Extension {
         this.decorations = this.find(view);
       }
       update(update: ViewUpdate) {
-        if (update.docChanged || update.selectionSet || update.viewportChanged) {
+        // Again once the lines owed are read: a bracket inside a string on a line not read yet was
+        // taken for code, and its partner may have been found in the wrong place.
+        const caughtUp = update.transactions.some((tr) => tr.effects.some((e) => e.is(tokenized)));
+        if (update.docChanged || update.selectionSet || update.viewportChanged || caughtUp) {
           this.decorations = this.find(update.view);
         }
       }

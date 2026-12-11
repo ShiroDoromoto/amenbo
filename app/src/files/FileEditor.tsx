@@ -14,12 +14,22 @@
 // when it saves, and when it is about to take this editor off the page with a person's text still
 // in it (`./FilesPanel`).
 //
-// The editor arrives asynchronously, so the raw text is drawn until it does. Nothing is lost if it
-// never does: a `<pre>` is what the panel showed before, and it is what a failure falls back to —
-// which is also why saving is offered only once the editor is up.
+// The editor arrives asynchronously, so the head of the raw text is drawn until it does. Nothing is
+// lost if it never does: a `<pre>` is what the panel showed before, and a failure falls back to the
+// whole text in one — which is also why saving is offered only once the editor is up.
 
 import { useEffect, useRef, useState } from "react";
 import { mountEditor, type Mounted } from "./editorLoad";
+
+/**
+ * How much of the text is drawn while the editor is still on its way.
+ *
+ * **Only the head, because the `<pre>` wraps and draws every line it is given.** A file cut at the
+ * read cap is five megabytes, and laying all of it out wrapped held the window for seconds before
+ * the editor — which draws only the lines on screen — could take its place. The head is more than a
+ * screen holds, and it is gone as soon as the editor is up.
+ */
+const WAITING_CAP = 20_000;
 
 /** One file's text, in an editor once one has loaded. */
 export function FileEditor({
@@ -51,6 +61,8 @@ export function FileEditor({
   const host = useRef<HTMLDivElement | null>(null);
   const mounted = useRef<Mounted | null>(null);
   const [drawn, setDrawn] = useState(false);
+  // That the editor is not coming: the text is then drawn whole, since nothing will replace it.
+  const [failed, setFailed] = useState(false);
   // The callbacks as they are now, so the effect below does not take them as reasons to build
   // another editor: a panel that re-renders on every keystroke would otherwise rebuild it on every
   // keystroke.
@@ -78,9 +90,9 @@ export function FileEditor({
         told.current.hold?.(() => one.text());
         setDrawn(true);
       },
-      // An editor that never arrives leaves the text where it already is. Nothing is lost: what is
-      // drawn below is exactly what this panel showed before there was an editor at all.
-      () => {},
+      // An editor that never arrives leaves the text where it already is, drawn whole from here on.
+      // Nothing is lost: that is exactly what this panel showed before there was an editor at all.
+      () => { if (alive) setFailed(true); },
     );
     return () => { alive = false; };
   }, [text, editable, name]);
@@ -112,7 +124,9 @@ export function FileEditor({
   return (
     <>
       <div className="files__editor" ref={host} />
-      {!drawn && <pre className="files__text">{text}</pre>}
+      {!drawn && (
+        <pre className="files__text">{failed ? text : text.slice(0, WAITING_CAP)}</pre>
+      )}
     </>
   );
 }

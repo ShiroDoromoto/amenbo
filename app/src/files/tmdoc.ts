@@ -17,6 +17,16 @@
 import { StateField, type Text } from "@codemirror/state";
 import type { IGrammar, IToken, StateStack } from "@shikijs/vscode-textmate";
 
+/**
+ * The longest line that is tokenized.
+ *
+ * The cost of tokenizing a line climbs with the square of its length, and it is paid on the thread
+ * that draws the window: one line of a million characters, which is what an SQL dump holds, stops
+ * the window altogether. A line past this has no tokens: it is drawn uncoloured, the editing
+ * manners read all of it as code, and the line under it starts from the state it started from.
+ */
+const TOKENIZE_CAP = 2_000;
+
 /** What a run of characters is, as far as the editing manners care. */
 export type TokenType = "comment" | "string" | "regex" | "other";
 
@@ -57,13 +67,24 @@ export class TmDoc {
   tokensAt(doc: Text, n: number): IToken[] {
     if (this.cachedLine === n) return this.cached;
     for (let i = this.stacks.length; i < n; i++) {
-      this.stacks[i] = this.grammar.tokenizeLine(doc.line(i).text, this.stacks[i - 1]).ruleStack;
+      this.read(doc, i);
     }
-    const result = this.grammar.tokenizeLine(doc.line(n).text, this.stacks[n - 1]);
-    this.stacks[n] = result.ruleStack;
+    this.cached = this.read(doc, n);
     this.cachedLine = n;
-    this.cached = result.tokens;
     return this.cached;
+  }
+
+  /** Read line `n` from the state above it, keep the state it ends in, and return its tokens. */
+  private read(doc: Text, n: number): IToken[] {
+    const line = doc.line(n);
+    const above = this.stacks[n - 1];
+    if (line.length > TOKENIZE_CAP) {
+      this.stacks[n] = above;
+      return [];
+    }
+    const { tokens, ruleStack } = this.grammar.tokenizeLine(line.text, above);
+    this.stacks[n] = ruleStack;
+    return tokens;
   }
 
   /** What the character at `column` of line `n` is part of. */
@@ -75,7 +96,8 @@ export class TmDoc {
   }
 
   /**
-   * Line `n` with every string, comment and regular expression blanked to spaces.
+   * Line `n` with every string, comment and regular expression blanked to spaces — or as written,
+   * past `TOKENIZE_CAP`, where none of them is known.
    *
    * This is the line an indentation rule is run against, because the rules are written to catch a
    * brace that opens a block and would otherwise catch one inside `"}}}"`. Blanking rather than

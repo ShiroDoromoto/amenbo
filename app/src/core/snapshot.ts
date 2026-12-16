@@ -24,7 +24,7 @@ import type {
   Snapshot as SnapshotDto,
 } from "../bindings/bindings";
 import { invalidateAllQueries, invalidateScopes, recheckSetupAgain } from "./query";
-import { drainChanges, hasChangeCursor, takeChangeCursor } from "./changes";
+import { drainChanges, hasChangeCursor, takeChangeCursor, touchesSnapshot } from "./changes";
 import { applyPerfConfig, invoke } from "./ipc";
 import { clearDismissedUpdate } from "./updateDismissed";
 
@@ -306,7 +306,9 @@ function takeStoreReflection(r: StoreReflection): void {
  * - **only `data_version` moved** … somebody committed, and the feed can say what: fold the changed rows'
  *   datasets into scopes and refetch just the queries touching them. A feed that **cannot** say — expired,
  *   a dataset that does not fold, too much piled up — falls back to the full re-read of
- *   `reconcile("gap")`: an invalidation signal is not truth (see `drainChanges`).
+ *   `reconcile("gap")`: an invalidation signal is not truth (see `drainChanges`). When none of the scopes
+ *   is read into the snapshot (a run moving on writes only the automation tables), the snapshot is not
+ *   read either: only those scopes' queries are refetched (`touchesSnapshot`).
  * - **an empty page** … a commit the feed collects no row for: the drive reclaiming the outbox it walked,
  *   a `store_meta` scalar, the feed's own truncation. Read nothing, and announce
  *   nothing — nothing landed on the screen. The one exception is whether to ask for setup again: what
@@ -351,6 +353,16 @@ async function readStoreChange(): Promise<StoreReflection> {
     // can carry it — ask again whether to ask for setup, band up or not.
     recheckSetupAgain();
     return { snapshot: null, scopes: [], inbox: false, recheckSetup: true, reflected: null };
+  }
+  if (!touchesSnapshot(scopes)) {
+    // Nothing the snapshot holds was written, so only the queries of these scopes are refetched. The
+    // signature is carried forward for the same reason as above; a commit after it was read is past the
+    // cursor, so the next wake finds it.
+    lastSignature = sig;
+    invalidateScopes(scopes);
+    const reflected: StoreChangeReflected = { reason: "live", at: Date.now() };
+    notifyStoreChangeReflected(reflected);
+    return { snapshot: null, scopes: [...scopes], inbox: false, recheckSetup: false, reflected };
   }
   await loadSnapshot({ inboxAffected: inbox });
   invalidateScopes(scopes);

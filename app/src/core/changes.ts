@@ -154,6 +154,29 @@ const DATASET_SCOPES: Readonly<Record<string, readonly string[]>> = {
 };
 
 /**
+ * The scopes nothing in the snapshot is read from. The snapshot (`build_snapshot`) holds the projects with
+ * their open-task counts and the activity ledger, so `tasks`, `decisions` and `projects` move it; the scopes
+ * listed here are read by their own queries alone, so a wake that names nothing else refetches those queries
+ * and leaves the snapshot as it is. The list names what may be skipped rather than what must be read, so a
+ * scope added later re-reads the snapshot until it is listed here.
+ */
+const SCOPES_OUTSIDE_SNAPSHOT: ReadonlySet<string> = new Set([
+  "attachments",
+  "viewer",
+  "notifyTargets",
+  "projectNotify",
+  "automations",
+  "automationActions",
+  "automationRuns",
+]);
+
+/** Whether any of `scopes` is read into the snapshot, so that the snapshot has to be read again. */
+export function touchesSnapshot(scopes: ReadonlySet<string>): boolean {
+  for (const s of scopes) if (!SCOPES_OUTSIDE_SNAPSHOT.has(s)) return true;
+  return false;
+}
+
+/**
  * Fold changed rows into the set of scopes to invalidate. `unknown` means a dataset arrived that `DATASET_SCOPES`
  * has no home for: it cannot be folded, so the caller falls to gap.
  */

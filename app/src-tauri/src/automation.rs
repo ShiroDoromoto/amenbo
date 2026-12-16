@@ -3612,7 +3612,8 @@ fn start_script(
 /// card is told again, ended, with the way out it left by, and the watch is woken to open the next
 /// step — the road [`time_up`] takes. Where the step stops being under way while the program runs —
 /// the run was force-cancelled, or ended some other way — the program is stopped with every process
-/// it started ([`still_running`]), core refuses the write, and only the log says so.
+/// it started, once the watch finds it so (`crate::automation_watch::StepWaitedOn`), core refuses the
+/// write, and only the log says so.
 ///
 /// Its result is the one write tried again while the store answers `store_busy`
 /// ([`amenbo_core::ops::automation_script::retry_while_busy`], `AMB-D-1237`): nobody is there to be told
@@ -3642,12 +3643,10 @@ fn run_script(
         }
         Ok(StartedScript { prepared, terminal, group }) => {
             let deadline = std::time::Instant::now() + prepared.timeout;
-            let waited = automation_script::wait(
-                &group,
-                prepared.timeout,
-                || terminal.exited(),
-                || !still_running(run_step_id),
-            );
+            let waited_on = crate::automation_watch::StepWaitedOn::new(run_step_id);
+            let waited =
+                automation_script::wait(&group, prepared.timeout, || terminal.exited(), || waited_on.ended());
+            drop(waited_on);
             let output_tail = automation_script::tail_of(&terminal.output_until(deadline));
             let ran = Ran { ended: prepared.finish(waited), output_tail };
             (ran, Some(terminal.session))
@@ -3946,8 +3945,9 @@ fn start_clean_room(
 
 /// **Wait for a clean-room step's agent to end** (`AMB-D-1226`), on the thread [`open_one`] started for
 /// it, stopping it with every process it started where the step stops being under way while it runs
-/// ([`still_running`]) or its terminal is ended (`crate::pty::open_piped`). There is no time limit.
-/// Its terminal is kept, ended, for the run's pane to read what it printed, as a script's is.
+/// (`crate::automation_watch::StepWaitedOn`) or its terminal is ended (`crate::pty::open_piped`).
+/// There is no time limit. Its terminal is kept, ended, for the run's pane to read what it printed, as
+/// a script's is.
 ///
 /// **On a step that may wait for a person, the person ends it from the pane** (`AMB-D-1227`): the
 /// pane's press that ends the conversation closes the agent's standard input
@@ -3978,14 +3978,16 @@ fn run_clean_room(
         RoomStart::NotStarted(why) => Some((Some(AgentEnded::NotStarted(why.clone())), why, None)),
         RoomStart::Started(started, terminal) => {
             let input = started.input();
+            let waited_on = crate::automation_watch::StepWaitedOn::new(run_step_id);
             let waited = started.wait(|| match (&input, terminal.stop_asked()) {
                 (Some(input), true) => {
                     input.close();
-                    !still_running(run_step_id)
+                    waited_on.ended()
                 }
                 (None, true) => true,
-                (_, false) => !still_running(run_step_id),
+                (_, false) => waited_on.ended(),
             });
+            drop(waited_on);
             let code = waited.ended.as_ref().ok().and_then(std::process::ExitStatus::code);
             terminal.ended(code);
             Some((waited.ended.ok().map(AgentEnded::Exited), waited.output_tail, code))
@@ -4054,18 +4056,6 @@ fn room_left(
     store.automation_room_left(run_step_id, &came)?;
     crate::delivery::drive(&store);
     Ok(())
-}
-
-/// **Is a script step still under way**, read from the store each time — so a run ended from anywhere,
-/// a force-cancel from the CLI among them, stops the program and every process it started. A store that
-/// cannot be read is taken as still running: the program then runs on to its end or its timeout.
-fn still_running(run_step_id: i64) -> bool {
-    let Ok(store) = crate::commands::open_store_read() else { return true };
-    match read::automation_run_step(store.read_model().conn(), run_step_id) {
-        Ok(Some(step)) => step.status == amenbo_core::model::AutomationRunStepStatus::Running,
-        Ok(None) => false,
-        Err(_) => true,
-    }
 }
 
 /// **Where a step that names no folder is carried out, when its run is on no task with a working folder

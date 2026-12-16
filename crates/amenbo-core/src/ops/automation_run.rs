@@ -6099,15 +6099,16 @@ pub(crate) fn moving(conn: &Connection, placements: &[AutomationPlacement]) -> R
     Ok(Some(moving.into_iter().collect()))
 }
 
-/// **Everything read off these actions as they stand now** — each one's row and all that is inside it
-/// ([`ActionDef::live`]), written out as one string. It is what [`assemble`] reads of them, so two
-/// readings that are equal assemble the same.
-fn standing(conn: &Connection, actions: &[i64]) -> Result<String> {
-    let mut read_now = Vec::with_capacity(actions.len());
-    for &id in actions {
-        read_now.push((read::automation_action(conn, id)?, ActionDef::live(conn, id)?));
-    }
-    Ok(serde_json::to_string(&read_now)?)
+/// **What the ways out of these splits by an axis are made of, as it stands now** — each one's axis and
+/// that axis's values ([`read::split_axes_standing`]), in one statement however many ways out they have.
+///
+/// Nothing else of a split by an axis is written on after it is made: its ways out are brought to the
+/// axis's values in the same transaction as the value that moved
+/// ([`crate::ops::automation_builtin_split::follow`]), and an axis that goes leaves it with none
+/// ([`crate::ops::automation_builtin_split::forget`]). So two equal readings assemble the same, without
+/// reading what is inside the actions again.
+fn standing(conn: &Connection, actions: &[i64]) -> Result<Vec<read::SplitAxisValue>> {
+    Ok(read::split_axes_standing(conn, actions)?)
 }
 
 /// How many assembled definitions [`run_defs`] keeps at once. A run points at one version, and the runs
@@ -6126,10 +6127,11 @@ static RUN_DEFS: RunDefCache = RunDefCache::new();
 /// **What is kept is only what can be told apart from what has changed since:**
 /// - A saved version is never written on, and neither is a saved version of an action.
 /// - A split by an axis is read as it stands ([`moving`]), so a value added to the axis after the launch
-///   is a way out of the run's split too (`AMB-D-1238`). What was read of it is kept beside the
-///   definition ([`Watch`]) and read again each time; where it differs, the definition is assembled
-///   again. It is compared as written, not by when it was written: a value renamed twice within one
-///   second leaves its `updated_at` as it was.
+///   is a way out of the run's split too (`AMB-D-1238`). Its ways out follow its axis's values, so the
+///   axis it splits by and those values — each one's id, name and order — are kept beside the
+///   definition ([`Watch`]) and read again each time; where they differ, the definition is assembled
+///   again. They are compared as written, not by when they were written: a value renamed twice within
+///   one second leaves its `updated_at` as it was.
 /// - One that stands on an action nobody has saved is assembled every time: any of its rows may change.
 /// - It is kept only when it is read with no transaction open. A version saved inside one that is then
 ///   rolled back — a test run's (`AMB-D-1219`) — leaves its number free for the next save, which may
@@ -6263,11 +6265,12 @@ struct KeptUnder {
 /// ([`standing`]) as it was assembled.
 struct Watch {
     actions: Vec<i64>,
-    seen: String,
+    seen: Vec<read::SplitAxisValue>,
 }
 
 impl Watch {
-    /// Whether these actions still stand as they were read.
+    /// Whether these splits' axes and their values still stand as they were read — one statement,
+    /// whatever the number of placements or ways out.
     fn holds(&self, conn: &Connection) -> Result<bool> {
         Ok(self.actions.is_empty() || standing(conn, &self.actions)? == self.seen)
     }

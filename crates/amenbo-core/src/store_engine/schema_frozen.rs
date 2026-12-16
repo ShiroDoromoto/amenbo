@@ -199,7 +199,8 @@
 //! | v171 | `54910a1d9` | |
 //! | v172 | `d99c39549` | |
 //! | v173 | `1c5d076e6` | |
-//! | v174 | this commit | held equal to the live registry by the test below |
+//! | v174 | `ba6964179` | |
+//! | v175 | this commit | held equal to the live registry by the test below |
 //!
 //! [`super::migrate::BASELINE_VERSION`] itself is **not** here: this repository's history begins with the
 //! chain already at [`OLDEST_FROZEN_VERSION`], so no build in it ever emitted a v2 store and there is no
@@ -395,6 +396,7 @@ pub fn frozen(version: i64) -> Option<&'static str> {
         172 => include_str!("schema_frozen/v172.sql"),
         173 => include_str!("schema_frozen/v173.sql"),
         174 => include_str!("schema_frozen/v174.sql"),
+        175 => include_str!("schema_frozen/v175.sql"),
         _ => return None,
     })
 }

@@ -2421,6 +2421,10 @@ CREATE INDEX IF NOT EXISTS decision_comment_by_decision ON decision_comment(deci
 -- an edge deletes the row, so it leaves the index and the pair can be drawn again.
 CREATE UNIQUE INDEX IF NOT EXISTS decision_edge_pair ON decision_edge(decision_id, target_decision_id);
 CREATE INDEX IF NOT EXISTS decision_edge_by_target ON decision_edge(target_decision_id);
+-- A task's decisions, sought by `task_id`. The search for the tasks a free seat may take asks of every
+-- task whether a decision linked to it is still open, and a task's decisions are read with the task;
+-- unindexed each ask scans every link ever drawn (`AMB-D-1282`). There from the table's first shape.
+CREATE INDEX IF NOT EXISTS decision_task_link_by_task ON decision_task_link(task_id);
 -- FK index over the task↔value link of the dimension model, so an axis filter's EXISTS seeks a task's
 -- own assignments instead of scanning the whole link table (the convention every child table follows:
 -- task_dependency_by_task etc.). No read path consumes it yet; it is here so that moving the axes onto
@@ -2514,6 +2518,11 @@ CREATE INDEX IF NOT EXISTS automation_run_by_automation ON automation_run(automa
 CREATE INDEX IF NOT EXISTS automation_run_pass_by_run ON automation_run_pass(run_id);
 CREATE INDEX IF NOT EXISTS automation_run_task_by_run ON automation_run_task(run_id);
 CREATE INDEX IF NOT EXISTS automation_run_value_by_step ON automation_run_value(run_step_id);
+-- A stretch of a run's own steps, sought by `run_task_id`: a step opened later in the stretch is handed
+-- the story of the steps before it (`read::automation_run_steps_of_task`), so every opening asks for
+-- these rows, and unindexed each ask scans every step every run has taken (`AMB-D-1282`). `seq` follows
+-- so they come back in order off the index. The column is there from the table's first shape.
+CREATE INDEX IF NOT EXISTS automation_run_step_by_run_task ON automation_run_step(run_task_id, seq);
 -- One hold of the triggers for every project and one for each project (`AMB-D-1275`). The project is
 -- the natural key, and NULL is the hold of every project, which SQLite would count as distinct from
 -- another NULL; `COALESCE(project_id, 0)` closes that, `0` being a value no project's id ever is.

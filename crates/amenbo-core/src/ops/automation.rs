@@ -1075,9 +1075,8 @@ impl ActionDef {
             exits.extend(read::automation_exits_of(conn, AutomationOwner::Step, step.id)?);
             ports.extend(read::automation_ports_of(conn, AutomationPortOwner::Step, step.id, into)?);
         }
-        for exit in &exits {
-            ports.extend(read::automation_ports_of(conn, AutomationPortOwner::Exit, exit.id, out_of)?);
-        }
+        let exit_ids: Vec<i64> = exits.iter().map(|exit| exit.id).collect();
+        ports.extend(read::automation_ports_of_owners(conn, AutomationPortOwner::Exit, &exit_ids, out_of)?);
         let action = read::automation_action(conn, action_id)?;
         Ok(Self {
             action_id,

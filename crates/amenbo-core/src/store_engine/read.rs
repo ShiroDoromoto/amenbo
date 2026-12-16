@@ -7093,6 +7093,32 @@ pub fn automation_ports_of(
     )
 }
 
+/// **The ports of several owners of one kind**, in one direction — each owner's in display order, the
+/// owners in the order given. One statement however many owners there are: an action's ways out are
+/// read this way, and a split by an axis has one for each of the axis's values.
+pub fn automation_ports_of_owners(
+    conn: &Connection,
+    owner_kind: crate::model::AutomationPortOwner,
+    owner_ids: &[i64],
+    direction: crate::model::AutomationPortDirection,
+) -> Result<Vec<crate::model::AutomationPort>> {
+    if owner_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    const P: col::automation_port::Cols = col::automation_port::ALL;
+    let pred = Pred::eq(P.owner_kind, owner_kind.as_str())
+        .and(Pred::is_in(P.owner_id, owner_ids.iter().copied()))
+        .and(Pred::eq(P.direction, direction.as_str()));
+    let ports = automation_rows(
+        conn,
+        P.table,
+        &pred,
+        &[Sort::by(P.order_key), Sort::by(P.id)],
+        super::hydrate::automation_port_row,
+    )?;
+    Ok(owner_ids.iter().flat_map(|&owner| ports.iter().filter(move |p| p.owner_id == owner).cloned()).collect())
+}
+
 /// One owner's port of this name, facing this way.
 pub fn automation_port_by_name(
     conn: &Connection,

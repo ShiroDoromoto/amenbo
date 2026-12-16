@@ -52,6 +52,9 @@ pub mod automation_rehearse;
 pub mod automation_report;
 pub mod automation_room;
 pub mod automation_run;
+/// What the automation reads for each run, as the runs going at once grow in number (`AMB-D-1282`).
+#[cfg(test)]
+mod automation_scaling;
 pub mod automation_script;
 pub mod automation_step;
 pub mod automation_stop;

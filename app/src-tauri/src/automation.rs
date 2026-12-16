@@ -3523,19 +3523,24 @@ pub(crate) struct UnderWay {
     pub(crate) standing: automation_builtin::Standing,
 }
 
+/// **Whether the time of this held step has come**, answered from what the watch kept of it
+/// ([`UnderWay`]) with no store read. A step that is not held never has.
+pub(crate) fn time_has_come(step: &UnderWay) -> bool {
+    step.standing.held_until.is_some_and(|until| until.0 <= amenbo_core::time::Timestamp::now().0)
+}
+
 /// **End a held step of this run whose time has come**, and tell its pane (`AMB-D-983`) — answering
 /// whether one did. Nothing else ends it: no timer is started when it opens, and the watch asks on the
 /// look it already takes at a run with a step under way (`crate::automation_watch`).
 ///
-/// **Whether its time has come is answered from what the watch kept of the step** ([`UnderWay`]), and
-/// the store is opened only to end it — where the write asks again ([`automation_builtin::due`]).
+/// **Whether its time has come is answered from what the watch kept of the step** ([`time_has_come`]),
+/// and the store is opened only to end it — where the write asks again ([`automation_builtin::due`]).
 ///
 /// From the report on it is the road an agent's report takes: the watch opens the next step on its next
 /// look, and a pause asked for while it waited takes hold here. The card is told once more, carried out,
 /// with the way out it left by — as a built-in carried out at once is ([`open_one`]).
 pub(crate) fn time_up(app: &tauri::AppHandle, run_id: i64, step: &UnderWay) -> Result<bool, CmdError> {
-    let Some(until) = step.standing.held_until else { return Ok(false) };
-    if until.0 > amenbo_core::time::Timestamp::now().0 {
+    if !time_has_come(step) {
         return Ok(false);
     }
     let run_step_id = step.run_step;
@@ -3726,10 +3731,10 @@ fn waited_for() -> std::sync::MutexGuard<'static, std::collections::BTreeSet<i64
 /// **A thread waits for this script step's program** for as long as this is held ([`WAITED_FOR`]). Let
 /// go of when the thread ends, a panic included, so a step whose thread is gone is never taken for
 /// one still waited for.
-struct WaitedFor(i64);
+pub(crate) struct WaitedFor(i64);
 
 impl WaitedFor {
-    fn start(run_step_id: i64) -> Self {
+    pub(crate) fn start(run_step_id: i64) -> Self {
         waited_for().insert(run_step_id);
         Self(run_step_id)
     }
@@ -3752,6 +3757,35 @@ fn unwaited_too_soon(at: amenbo_core::time::Timestamp, now: amenbo_core::time::T
     !(now.0 - at.0).to_std().is_ok_and(|since| since >= UNWAITED_AFTER)
 }
 
+/// **The folder of this run's script step that nobody waits for any more** ([`script_left`]), or `None`
+/// where its step under way is not one.
+///
+/// **Only a script step is looked at** ([`UnderWay`], [`automation_builtin::standing`]): the built-in
+/// that waits stands under way with nothing running it, and that is its right shape (`AMB-D-983`). A
+/// test run is never in the store to be found.
+///
+/// **The store is read only for a step nobody waits for**, through the watch's connection
+/// (`crate::automation_watch::read`): a script step whose thread still waits for it, nearly every one on
+/// nearly every look, is answered from what the watch kept of it.
+pub(crate) fn nobody_waits_for(run_id: i64, step: &UnderWay) -> Result<Option<std::path::PathBuf>, CmdError> {
+    if !step.standing.script {
+        return Ok(None);
+    }
+    let run_step_id = step.run_step;
+    let young = step.started_at.is_some_and(|at| unwaited_too_soon(at, amenbo_core::time::Timestamp::now()));
+    // Who is waited for is read before the store: a thread lets go only once what it came to is
+    // written, so a step not waited for here and still under way there has nobody left to write it.
+    // What the watch kept was read before this, so whether the step still stands is asked after it.
+    if young || waited_for().contains(&run_step_id) {
+        return Ok(None);
+    }
+    crate::automation_watch::read(|store| {
+        let still = automation_builtin::under_way(store.read_model().conn(), run_id)?
+            .is_some_and(|under_way| under_way.id == run_step_id);
+        still.then(|| run_dir_of(store, run_id)).transpose()
+    })
+}
+
 /// **Write down a script step of this run that nobody waits for any more** (`AMB-D-1237`) — answering
 /// whether there was one. Its thread is gone, its program with it, and the step would otherwise stand
 /// under way until the app is opened again (`crate::automation_watch`'s sweep).
@@ -3762,33 +3796,13 @@ fn unwaited_too_soon(at: amenbo_core::time::Timestamp, now: amenbo_core::time::T
 /// ([`amenbo_core::ops::automation_report::script_lost`]). A store still busy is an error, and the next
 /// look tries again.
 ///
-/// **Only a script step is looked at** ([`UnderWay`], [`automation_builtin::standing`]): the built-in
-/// that waits stands under way with nothing running it, and that is its right shape (`AMB-D-983`). A
-/// test run is never in the store to be found.
-///
-/// **The store is read only for a step nobody waits for**, through the watch's connection
-/// (`crate::automation_watch::read`): a script step whose thread still waits for it, nearly every one on
-/// nearly every look, is answered from what the watch kept of it.
+/// **Whether there is one is asked first** ([`nobody_waits_for`]), and the store is opened only to write
+/// it down.
 ///
 /// The card is told once more, ended, as [`run_script`] tells it, with no terminal: none is known here.
 pub(crate) fn script_left(app: &tauri::AppHandle, run_id: i64, step: &UnderWay) -> Result<bool, CmdError> {
-    if !step.standing.script {
-        return Ok(false);
-    }
+    let Some(run_dir) = nobody_waits_for(run_id, step)? else { return Ok(false) };
     let run_step_id = step.run_step;
-    let young = step.started_at.is_some_and(|at| unwaited_too_soon(at, amenbo_core::time::Timestamp::now()));
-    // Who is waited for is read before the store: a thread lets go only once what it came to is
-    // written, so a step not waited for here and still under way there has nobody left to write it.
-    // What the watch kept was read before this, so whether the step still stands is asked after it.
-    if young || waited_for().contains(&run_step_id) {
-        return Ok(false);
-    }
-    let run_dir = crate::automation_watch::read(|store| {
-        let still = automation_builtin::under_way(store.read_model().conn(), run_id)?
-            .is_some_and(|under_way| under_way.id == run_step_id);
-        still.then(|| run_dir_of(store, run_id)).transpose()
-    })?;
-    let Some(run_dir) = run_dir else { return Ok(false) };
     let mut store = crate::commands::open_store()?;
     match amenbo_core::run_log::read_unrecorded(&run_dir, run_step_id) {
         Ok(Some(ran)) => {

@@ -231,6 +231,7 @@ impl Store {
 
     pub fn open_at(paths: Paths) -> Result<Store> {
         let _perf = crate::perf::Timer::start("store.open_at");
+        crate::perf::count_store_open();
         // Write exclusion is left to SQLite's own writer lock (per transaction) plus `busy_timeout`.
         ensure_dir(&paths.base_dir)?;
 
@@ -368,6 +369,7 @@ impl Store {
     /// DTOs from `open_read_at` and `open_at` agree is guarded by `read_open_matches_full_open`.
     pub fn open_read_at(paths: Paths) -> Result<Store> {
         let _perf = crate::perf::Timer::start("store.open_read");
+        crate::perf::count_store_open();
         // No identity means no read model either (the store has never been opened) — defer to the
         // full open.
         if !paths.identity_file.exists() {

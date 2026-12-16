@@ -16,13 +16,15 @@
 //! (`crate::automation::script_left`, `AMB-D-1237`).
 //!
 //! **What one look costs.** One read of the runs that are running, and one read per run of what it is
-//! waiting for — a few more where a step is under way, for whether it is a wait whose time has come
-//! (`AMB-D-983`), whether it is a script step nobody waits for (`AMB-D-1237`), and for the task it may
-//! have taken — and one per step whose thread is waiting on a program, for whether it is still under
-//! way (`tell_steps_that_ended`), so those threads read no store themselves. A look is a handful of
-//! small reads on tables with tens of rows in them, through a connection the thread keeps. The one
-//! read that walks tasks — whether a launch has one to take — is used again while nothing has been
-//! committed since (`launches_to_top_up`).
+//! waiting for — a few more where a step is under way, for which step that is and the task it may have
+//! taken — and one per step whose thread is waiting on a program, for whether it is still under way
+//! (`tell_steps_that_ended`), so those threads read no store themselves. A look is a handful of small
+//! reads on tables with tens of rows in them, through a connection the thread keeps. Whether a step
+//! under way is a wait and until when (`AMB-D-983`), or a script step (`AMB-D-1237`), does not change
+//! while it stands, so it is read once a step and kept; and whether a run about to open where its round
+//! starts has a newer saved version to take up is asked again only where something was committed since
+//! (`KeptRuns`, `AMB-D-1282`). The one read that walks tasks — whether a launch has one to take — is
+//! used again while nothing has been committed since (`launches_to_top_up`).
 //!
 //! **No run waits for a task here, and no automation as a whole either** (`AMB-D-1126`). A run whose
 //! built-in would wait ends where it comes to it, and its seat is free again; the launch standing fills
@@ -195,7 +197,7 @@ pub(crate) fn release_orphaned() {
 ///
 /// The lock is held through `f`, so a swap waits for the read to end before it lets go of the
 /// connection.
-fn read<T>(
+pub(crate) fn read<T>(
     f: impl FnOnce(&amenbo_core::Store) -> Result<T, crate::error::CmdError>,
 ) -> Result<T, crate::error::CmdError> {
     read_counted(|store, _| f(store))
@@ -337,11 +339,14 @@ pub fn watch(app: tauri::AppHandle) {
     // What the last look found of the launches to top up. Thrown away by a nudge too, so a press in the
     // app is answered from the store as it is now.
     let mut top_ups = None;
+    // What was read of the runs and is kept from one look to the next. Kept through a nudge: what it
+    // holds is either fixed while a step stands or asked again on any commit.
+    let mut runs = KeptRuns::default();
     loop {
         tell_steps_that_ended();
         // A failure is not fatal and not a reason to stop looking: the store may be mid-swap, or a
         // run may have been deleted between the two reads. The next look is a second away.
-        let pause = match advance(&app, &mut held, &mut asking, &mut refused, &mut top_ups) {
+        let pause = match advance(&app, &mut held, &mut asking, &mut refused, &mut top_ups, &mut runs) {
             Ok(pause) => pause,
             Err(e) => {
                 log::warn!("the automation watch could not look: {e}");
@@ -424,12 +429,14 @@ fn advance(
     asking: &mut HashMap<i64, Asking>,
     refused: &mut HashMap<i64, Instant>,
     top_ups: &mut Option<KeptTopUps>,
+    kept: &mut KeptRuns,
 ) -> Result<Duration, crate::error::CmdError> {
     let (fires, next_trigger) = triggers_to_fire(held, asking)?;
     fire_in_turn(fires, held);
     top_up_in_turn(launches_to_top_up(refused, top_ups)?, refused);
     let running =
         read(|store| Ok(amenbo_core::store_engine::read::automation_run_ids_running(store.read_model().conn())?))?;
+    kept.keep_only(&running);
     if let Err(e) = end_what_is_over(app, &running) {
         log::warn!("the terminals of runs that are over could not be ended: {}", e.message_en);
     }
@@ -441,11 +448,20 @@ fn advance(
         match waiting {
             // Before the entry is opened, what has been saved since the version the run points at is
             // taken up (`AMB-D-1015`): a run that came back to its entry starts from the newest saved
-            // definition. A run that failed its check has nothing left to open.
+            // definition. A run that failed its check has nothing left to open. Whether there is
+            // anything to take up is asked again only where something was committed since.
             Waiting::Step(def) => {
-                let def = match crate::automation::take_up_newer(app, *run, *def) {
-                    Ok(Some(def)) => def,
-                    Ok(None) => continue,
+                let newer = read_counted(|store, connection| kept.newer_to_take_up(store, connection, *run, &def));
+                let def = match newer {
+                    Ok(false) => *def,
+                    Ok(true) => match crate::automation::take_up_newer(app, *run, *def) {
+                        Ok(Some(def)) => def,
+                        Ok(None) => continue,
+                        Err(e) => {
+                            log::warn!("run {run} could not take up a newer saved version: {}", e.message_en);
+                            continue;
+                        }
+                    },
                     Err(e) => {
                         log::warn!("run {run} could not take up a newer saved version: {}", e.message_en);
                         continue;
@@ -463,20 +479,32 @@ fn advance(
             //
             // Otherwise the task it holds may have changed since it was opened — deleted out from
             // under it, say — and the pane was told before then (`crate::automation::retell_task`).
+            //
+            // What the step under way is was read the first time it was seen and kept (`KeptRuns`),
+            // so the three are answered without looking its definition up again.
             Waiting::Nothing => {
-                match crate::automation::time_up(app, *run) {
-                    Ok(true) => continue,
-                    Ok(false) => {}
-                    Err(e) => log::warn!("run {run} could not end the wait it holds: {}", e.message_en),
-                }
-                match crate::automation::script_left(app, *run) {
-                    Ok(true) => continue,
-                    Ok(false) => {}
-                    Err(e) => log::warn!("run {run} could not write down the script step nobody waits for: {}", e.message_en),
+                let step = match read(|store| kept.under_way(store, *run)) {
+                    Ok(step) => step,
+                    Err(e) => {
+                        log::warn!("run {run} could not read the step it has under way: {}", e.message_en);
+                        None
+                    }
+                };
+                if let Some(step) = &step {
+                    match crate::automation::time_up(app, *run, step) {
+                        Ok(true) => continue,
+                        Ok(false) => {}
+                        Err(e) => log::warn!("run {run} could not end the wait it holds: {}", e.message_en),
+                    }
+                    match crate::automation::script_left(app, *run, step) {
+                        Ok(true) => continue,
+                        Ok(false) => {}
+                        Err(e) => log::warn!("run {run} could not write down the script step nobody waits for: {}", e.message_en),
+                    }
                 }
                 // A wait the app was closed on is drawn again on the first look after the start: the
                 // run went on waiting, and its pane came back with nothing told to stand on.
-                if let Err(e) = read(|store| crate::automation::tell_held(app, store, *run)) {
+                if let Err(e) = read(|store| crate::automation::tell_held(app, store, *run, step.as_ref())) {
                     log::warn!("run {run} could not say which wait it is in: {}", e.message_en);
                 }
                 if let Err(e) = read(|store| crate::automation::retell_task(app, store, *run)) {
@@ -752,6 +780,90 @@ struct TopUpsAsked {
     launches: Vec<i64>,
 }
 
+/// **What the looks keep of the running runs from one to the next** (`AMB-D-1282`), so a run that only
+/// waits on its step under way costs a look no definition looked up and no store opened, however many
+/// runs there are, and a run standing before a step is not asked again on every look whether it has a
+/// newer saved version to take up.
+///
+/// - **What a step under way is** ([`crate::automation::UnderWay`]), by run: read the first time a look
+///   finds the step and kept while the same step stands, because none of it changes while it does
+///   ([`amenbo_core::ops::automation_builtin::standing`]). A run whose step changed is read again.
+/// - **That a run about to open a step had nothing newer to take up** ([`EntryAsked`]), by run: used
+///   again only where it was asked through the same connection, at the same `PRAGMA data_version`, for
+///   the same step. A version saved since is a commit, so it is taken up on the next look
+///   (`AMB-D-1236`), never kept out by an old answer.
+///
+/// A run that is no longer running is let go of ([`KeptRuns::keep_only`]).
+#[derive(Default)]
+struct KeptRuns {
+    steps: HashMap<i64, crate::automation::UnderWay>,
+    no_newer: HashMap<i64, EntryAsked>,
+}
+
+/// **What a run about to open a step was asked under**, where it had nothing newer to take up: through
+/// which connection, at which `PRAGMA data_version` read through it (`AMB-D-1220`), and before which step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct EntryAsked {
+    connection: u64,
+    data_version: i64,
+    def: amenbo_core::model::RunDefKey,
+}
+
+impl KeptRuns {
+    /// Let go of what is kept of runs not in `running`.
+    fn keep_only(&mut self, running: &[i64]) {
+        self.steps.retain(|run, _| running.contains(run));
+        self.no_newer.retain(|run, _| running.contains(run));
+    }
+
+    /// **The step `run` has under way, and what it is** — read off the store each look, which costs two
+    /// small reads, and looked up ([`amenbo_core::ops::automation_builtin::standing`]) only where it is
+    /// not the step kept for the run. `None` where nothing is under way.
+    fn under_way(
+        &mut self,
+        store: &amenbo_core::Store,
+        run: i64,
+    ) -> Result<Option<crate::automation::UnderWay>, crate::error::CmdError> {
+        let conn = store.read_model().conn();
+        let Some(step) = amenbo_core::ops::automation_builtin::under_way(conn, run)? else {
+            self.steps.remove(&run);
+            return Ok(None);
+        };
+        if let Some(kept) = self.steps.get(&run).filter(|kept| kept.run_step == step.id) {
+            return Ok(Some(*kept));
+        }
+        let standing = amenbo_core::ops::automation_builtin::standing(conn, &step)?;
+        let kept = crate::automation::UnderWay { run_step: step.id, started_at: step.started_at, standing };
+        self.steps.insert(run, kept);
+        Ok(Some(kept))
+    }
+
+    /// **Whether `run` has a newer saved version to take up before it opens `def`**
+    /// ([`crate::automation::newer_to_take_up`]) — answered no from what was kept where nothing has been
+    /// committed since it was last asked, read through `connection` ([`Held`]'s `opened`).
+    fn newer_to_take_up(
+        &mut self,
+        store: &amenbo_core::Store,
+        connection: u64,
+        run: i64,
+        def: &amenbo_core::model::AutomationRunDef,
+    ) -> Result<bool, crate::error::CmdError> {
+        // Read before the run: a commit landing between the two leaves an answer kept under the older
+        // number, which the next look then finds moved and asks again.
+        let data_version = amenbo_core::store_engine::read::data_version(store.read_model().conn())?;
+        let asked = EntryAsked { connection, data_version, def: def.key() };
+        if self.no_newer.get(&run) == Some(&asked) {
+            return Ok(false);
+        }
+        let newer = crate::automation::newer_to_take_up(store, run, def)?;
+        match newer {
+            true => self.no_newer.remove(&run),
+            false => self.no_newer.insert(run, asked),
+        };
+        Ok(newer)
+    }
+}
+
 /// **The launches to top up as the last look found them** ([`launches_to_top_up`]), kept until
 /// `until`, an empty answer the same as any — a launch with no task to take is what most looks find.
 struct KeptTopUps {
@@ -918,5 +1030,87 @@ mod tests {
     #[test]
     fn nothing_kept_asks() {
         assert_eq!(still_kept(None, &asked(1, 5, &[7]), Instant::now()), None);
+    }
+
+    /// A store with run 911 running and its step 9110 under way, started now. The version it ran is not
+    /// saved here, so the step is read as neither a wait nor a script — which is still a look up.
+    fn seed_a_run_with_a_step_under_way(name: &str) {
+        let tmp = amenbo_scratch::scratch(name);
+        std::env::set_var("AMENBO_HOME", &tmp);
+        drop(amenbo_core::Store::open().unwrap());
+        let paths = amenbo_core::config::Paths::resolve().unwrap();
+        let conn = rusqlite::Connection::open(&paths.store_file).unwrap();
+        let now = amenbo_core::time::Timestamp::now().to_rfc3339_z();
+        conn.execute_batch(&format!(
+            "BEGIN;
+             INSERT INTO project (id, name, default_view) VALUES (911, 'Alice', 'list');
+             INSERT INTO automation (id, project_id, name) VALUES (911, 911, 'Build');
+             INSERT INTO automation_run (id, automation_id, project_id, status, started_at, automation_version)
+                 VALUES (911, 911, 911, 'running', '{now}', 3);
+             INSERT INTO automation_run_step
+                 (id, run_id, seq, status, started_at, automation_version, placement_id, step_id)
+                 VALUES (9110, 911, 1, 'running', '{now}', 3, 77, 5);
+             UPDATE project SET created_at = '{now}', updated_at = '{now}';
+             UPDATE automation SET created_at = '{now}', updated_at = '{now}';
+             UPDATE automation_run SET created_at = started_at, updated_at = started_at;
+             UPDATE automation_run_step SET created_at = started_at, updated_at = started_at;
+             COMMIT;"
+        ))
+        .unwrap();
+    }
+
+    /// **A run that only waits on its step under way costs the looks after the first no definition looked
+    /// up and no store opened** (`AMB-D-1282`): what the step is was read once, on the first look, and
+    /// every look after reads only which step stands, through the connection the thread keeps.
+    #[test]
+    fn a_step_under_way_is_looked_up_once_and_kept() {
+        let _env = crate::commands::tests::env_guard();
+        seed_a_run_with_a_step_under_way("automation-watch-step-kept");
+        let mut kept = KeptRuns::default();
+
+        let defs = amenbo_core::perf::def_lookups();
+        let first = read(|store| kept.under_way(store, 911)).unwrap().expect("a step under way");
+        assert_eq!(first.run_step, 9110);
+        assert_eq!(amenbo_core::perf::def_lookups() - defs, 1, "the first look looks the step up");
+        assert_eq!(first.standing, amenbo_core::ops::automation_builtin::Standing { held_until: None, script: false });
+
+        let (opens, defs, connection) = (amenbo_core::perf::store_opens(), amenbo_core::perf::def_lookups(), held().opened);
+        for _ in 0..3 {
+            assert_eq!(read(|store| kept.under_way(store, 911)).unwrap(), Some(first));
+        }
+        assert_eq!(amenbo_core::perf::def_lookups(), defs, "no look after the first looks the step up");
+        assert_eq!(amenbo_core::perf::store_opens(), opens, "no look after the first opens a store");
+        assert_eq!(held().opened, connection, "the looks read through the one connection kept");
+
+        kept.keep_only(&[]);
+        let defs = amenbo_core::perf::def_lookups();
+        read(|store| kept.under_way(store, 911)).unwrap();
+        assert_eq!(amenbo_core::perf::def_lookups() - defs, 1, "a run let go of is looked up again");
+    }
+
+    /// **A run about to open a step is asked again whether it has a newer saved version only where
+    /// something was committed since** (`AMB-D-1236`): the same connection at the same `data_version`
+    /// is answered from what was kept, and a commit from elsewhere asks again.
+    #[test]
+    fn a_run_before_a_step_is_asked_again_only_after_a_commit() {
+        let _env = crate::commands::tests::env_guard();
+        seed_a_run_with_a_step_under_way("automation-watch-entry-kept");
+        let mut kept = KeptRuns::default();
+        let def = amenbo_core::model::AutomationRunDef::default();
+
+        assert!(!read_counted(|store, connection| kept.newer_to_take_up(store, connection, 911, &def)).unwrap());
+        let first = kept.no_newer.get(&911).cloned().expect("no newer is kept");
+        let opens = amenbo_core::perf::store_opens();
+        assert!(!read_counted(|store, connection| kept.newer_to_take_up(store, connection, 911, &def)).unwrap());
+        assert_eq!(kept.no_newer.get(&911), Some(&first));
+        assert_eq!(amenbo_core::perf::store_opens(), opens, "asked again through the connection kept");
+
+        let paths = amenbo_core::config::Paths::resolve().unwrap();
+        let conn = rusqlite::Connection::open(&paths.store_file).unwrap();
+        conn.execute_batch("UPDATE automation SET name = 'Build again' WHERE id = 911;").unwrap();
+        assert!(!read_counted(|store, connection| kept.newer_to_take_up(store, connection, 911, &def)).unwrap());
+        let again = kept.no_newer.get(&911).cloned().expect("no newer is kept");
+        assert_eq!(again.connection, first.connection);
+        assert_ne!(again.data_version, first.data_version, "the commit was seen and the run asked again");
     }
 }

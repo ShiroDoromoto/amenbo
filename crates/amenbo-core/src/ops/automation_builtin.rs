@@ -941,8 +941,9 @@ pub(crate) fn hold(
 }
 
 /// **When a held step's time comes** — the time handed to it, or the moment it was opened plus how long
-/// the answers where it was placed say. All of them are written once and never change, so this is read
-/// rather than kept. A time already past is due on the next look. `None` for a step that is not held.
+/// the answers where it was placed say. All of them are written once and never change, so the watch
+/// reads it once a step and keeps it ([`standing`]). A time already past is due on the next look. `None`
+/// for a step that is not held.
 pub fn held_until(conn: &Connection, run_step: &AutomationRunStep) -> Result<Option<Timestamp>> {
     let Some(def) = crate::ops::automation_run::def_of(conn, run_step)? else {
         return Ok(None);
@@ -962,6 +963,19 @@ pub fn held_until(conn: &Connection, run_step: &AutomationRunStep) -> Result<Opt
 /// startup's sweep leaves it running ([`super::automation_stop::sweep`]), and the first look after it
 /// ends the wait where the time has come ([`due`]).
 pub fn waiting_in(conn: &Connection, run_id: i64) -> Result<Option<(i64, Timestamp)>> {
+    let Some(last) = under_way(conn, run_id)? else {
+        return Ok(None);
+    };
+    Ok(match held_until(conn, &last) {
+        Ok(Some(until)) => Some((last.id, until)),
+        _ => None,
+    })
+}
+
+/// **The step this run stands on while it is under way** — the last step of a running run, still
+/// `running` — or `None`: a run between two steps or not running has none. Two small reads and no
+/// definition, so the watch can ask it of every run on every look.
+pub fn under_way(conn: &Connection, run_id: i64) -> Result<Option<AutomationRunStep>> {
     let running = read::automation_run(conn, run_id)?.is_some_and(|run| run.status == AutomationRunStatus::Running);
     if !running {
         return Ok(None);
@@ -969,17 +983,41 @@ pub fn waiting_in(conn: &Connection, run_id: i64) -> Result<Option<(i64, Timesta
     let Some(last) = read::automation_run_steps_of(conn, run_id)?.pop() else {
         return Ok(None);
     };
-    if last.status != crate::model::AutomationRunStepStatus::Running {
-        return Ok(None);
-    }
-    Ok(match held_until(conn, &last) {
-        Ok(Some(until)) => Some((last.id, until)),
-        _ => None,
-    })
+    Ok((last.status == crate::model::AutomationRunStepStatus::Running).then_some(last))
 }
 
-/// **The held step of this run whose time has come by `now`**, or `None` — asked by the thread that
-/// keeps runs going, on the look it takes at a run with a step under way ([`waiting_in`]).
+/// **What a step under way is, as the watch acts on it** ([`standing`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Standing {
+    /// When its time comes, where it is a held step ([`held_until`]) — `None` for any other, and for a
+    /// held step whose time cannot be read, as [`waiting_in`] counts it.
+    pub held_until: Option<Timestamp>,
+    /// Whether it is a script step — the watch then records what the program came to where the thread
+    /// that waited for it is gone (`AMB-D-1237`, [`crate::ops::automation_report::script_lost`]).
+    pub script: bool,
+}
+
+/// **What a step under way is**: a held step and until when, a script step, or neither — read off the
+/// step it ran, looked up once ([`crate::ops::automation_run::def_of`]). A step whose definition cannot
+/// be read any more is neither.
+///
+/// **It does not change while the step stands.** The step it ran is named on the execution, and when a
+/// held step ends is read off what was written as it opened ([`held_until`]), so the watch reads this
+/// once a step and keeps it rather than looking the definition up every look (`AMB-D-1282`).
+pub fn standing(conn: &Connection, run_step: &AutomationRunStep) -> Result<Standing> {
+    let Some(def) = crate::ops::automation_run::def_of(conn, run_step)? else {
+        return Ok(Standing { held_until: None, script: false });
+    };
+    let held_until = match holds_for(conn, run_step, &def) {
+        Some(Ok(until)) => Some(until.at),
+        _ => None,
+    };
+    Ok(Standing { held_until, script: def.script.is_some() })
+}
+
+/// **The held step of this run whose time has come by `now`**, or `None` ([`waiting_in`]) — what
+/// [`time_up`] asks before it ends one. The thread that keeps runs going answers it from what it kept
+/// of the step ([`standing`]) rather than asking it every look.
 pub fn due(conn: &Connection, run_id: i64, now: Timestamp) -> Result<Option<i64>> {
     Ok(waiting_in(conn, run_id)?.filter(|(_, until)| until.0 <= now.0).map(|(id, _)| id))
 }

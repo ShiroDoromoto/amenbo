@@ -3423,20 +3423,22 @@ mod tests {
     /// watch finds under way only until then.
     #[test]
     fn a_script_step_nobody_waits_for_leaves_by_the_error_way_out() {
-        use crate::ops::automation_report::{script_lost, script_under_way, Next, SCRIPT_LOST};
+        use crate::ops::automation_builtin::{standing, under_way};
+        use crate::ops::automation_report::{script_lost, Next, SCRIPT_LOST};
         with_tx(|tx| {
             let (p, run) = a_script_step(tx);
-            assert!(script_under_way(tx.conn(), run.id).expect("read").is_none(), "nothing is under way between two steps");
+            assert!(under_way(tx.conn(), run.id).expect("read").is_none(), "nothing is under way between two steps");
             let opening = open_the_script(tx, &p, &run);
-            let found = script_under_way(tx.conn(), run.id).expect("read").expect("under way");
+            let found = under_way(tx.conn(), run.id).expect("read").expect("under way");
             assert_eq!(found.id, opening.run_step.id);
+            assert!(standing(tx.conn(), &found).expect("read").script, "it is a script step");
             let next = script_lost(tx, opening.run_step.id).expect("ended");
             assert!(matches!(next, Next::Halted(_)), "{next:?}");
             let ended = read::automation_run_step(tx.conn(), opening.run_step.id).expect("read").expect("row");
             assert_eq!(ended.exit_id, crate::ops::test_support::way_out(tx, ended.id, ERROR_EXIT));
             assert_eq!(ended.report, SCRIPT_LOST);
             assert_eq!(failure_said(tx, &ended), said("そのほか", SCRIPT_LOST));
-            assert!(script_under_way(tx.conn(), run.id).expect("read").is_none(), "nothing is under way once it ended");
+            assert!(under_way(tx.conn(), run.id).expect("read").is_none(), "nothing is under way once it ended");
             assert!(script_lost(tx, opening.run_step.id).is_err(), "a step that ended is not ended twice");
         });
     }

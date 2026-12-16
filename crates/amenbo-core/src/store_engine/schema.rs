@@ -2379,6 +2379,13 @@ pub fn genesis_sql_from(ddl: &str) -> (&'static str, String) {
     (JOURNAL_MODE_SQL, ddl.replace(JOURNAL_MODE_SQL, ""))
 }
 
+/// [`genesis_sql`] for a store that is already there: the same split over the DDL that leaves out
+/// [`STEP_COLUMN_INDEX_SQL`], which names columns an older store has yet to gain. On such a store
+/// creating what is missing is all the batch does, and those indexes are the chain's to make.
+pub fn open_sql() -> (&'static str, String) {
+    genesis_sql_from(&open_ddl())
+}
+
 /// Extra DDL not derived from any declaration: the journal mode and the read-model indexes the query
 /// layer needs.
 ///
@@ -2387,7 +2394,8 @@ pub fn genesis_sql_from(ddl: &str) -> (&'static str, String) {
 /// — an index over a column a chain step adds would fail on exactly the store that step exists for. So an
 /// index over a column a step adds belongs **in that step**, next to the `ALTER TABLE` that adds it, the
 /// same division the tables already follow: this DDL is genesis, and the chain owns evolution
-/// (`AMB-D-231`). A test holds the rule (`the_genesis_ddl_applies_to_a_baseline_store`).
+/// (`AMB-D-231`). A test holds the rule (`the_genesis_ddl_applies_to_a_baseline_store`). An index that
+/// came later than the step that added its column is in [`STEP_COLUMN_INDEX_SQL`].
 const EXTRA_SQL: &str = r#"
 PRAGMA journal_mode = WAL;
 
@@ -2482,6 +2490,30 @@ CREATE INDEX IF NOT EXISTS automation_run_task_by_task ON automation_run_task(ta
 -- steps come back in order off the index rather than through a sort. Both columns are there from the
 -- table's first shape, so this belongs here rather than in a step.
 CREATE INDEX IF NOT EXISTS automation_run_step_by_run ON automation_run_step(run_id, seq);
+-- What an automation's definition and its runs are read through, sought by the row they hang off. The
+-- watch reads them again every second and every run's start reads them, once per automation, run and
+-- step, so unindexed each read scans its whole table, which grows with every automation defined and
+-- every run taken (`AMB-D-1282`). Every column here is there from its table's first shape, so these
+-- belong here rather than in a step; the ones over a column a step added are in
+-- `STEP_COLUMN_INDEX_SQL`. `direction` follows the owner on a port, because the ports of one side are
+-- what a step's ports are asked for.
+CREATE INDEX IF NOT EXISTS automation_port_by_owner ON automation_port(owner_kind, owner_id, direction);
+CREATE INDEX IF NOT EXISTS automation_exit_by_owner ON automation_exit(owner_kind, owner_id);
+CREATE INDEX IF NOT EXISTS automation_cfg_by_owner ON automation_cfg(owner_kind, owner_id);
+CREATE INDEX IF NOT EXISTS automation_action_step_by_action ON automation_action_step(action_id);
+CREATE INDEX IF NOT EXISTS automation_placement_by_automation ON automation_placement(automation_id);
+CREATE INDEX IF NOT EXISTS automation_role_by_automation ON automation_role(automation_id);
+CREATE INDEX IF NOT EXISTS automation_trigger_by_automation ON automation_trigger(automation_id);
+CREATE INDEX IF NOT EXISTS automation_step_file_by_step ON automation_step_file(step_id);
+CREATE INDEX IF NOT EXISTS automation_step_mcp_by_step ON automation_step_mcp(step_id);
+CREATE INDEX IF NOT EXISTS automation_launch_by_status ON automation_launch(status);
+CREATE INDEX IF NOT EXISTS automation_launch_by_automation ON automation_launch(automation_id);
+CREATE INDEX IF NOT EXISTS automation_pending_start_by_role ON automation_pending_start(role_id);
+CREATE INDEX IF NOT EXISTS automation_run_by_status ON automation_run(status);
+CREATE INDEX IF NOT EXISTS automation_run_by_automation ON automation_run(automation_id);
+CREATE INDEX IF NOT EXISTS automation_run_pass_by_run ON automation_run_pass(run_id);
+CREATE INDEX IF NOT EXISTS automation_run_task_by_run ON automation_run_task(run_id);
+CREATE INDEX IF NOT EXISTS automation_run_value_by_step ON automation_run_value(run_step_id);
 -- One hold of the triggers for every project and one for each project (`AMB-D-1275`). The project is
 -- the natural key, and NULL is the hold of every project, which SQLite would count as distinct from
 -- another NULL; `COALESCE(project_id, 0)` closes that, `0` being a value no project's id ever is.
@@ -2506,6 +2538,24 @@ CREATE TRIGGER IF NOT EXISTS search_doc_update AFTER UPDATE ON search_doc BEGIN
     INSERT INTO search_fts(search_fts, rowid, norm) VALUES ('delete', old.id, old.norm);
     INSERT INTO search_fts(rowid, norm) VALUES (new.id, new.norm);
 END;
+"#;
+
+/// The indexes over a column a step added to a table that was already there, which [`EXTRA_SQL`] cannot
+/// carry: it runs on every open, before the chain, and on a store older than the column it would fail
+/// with `no such column` (see `EXTRA_SQL`). The index came later than the column, so the step that added
+/// the column does not make it either. They are made by the step that brought them in (v174) on a store
+/// that is already there, and by genesis on a store being born, which no step runs on — and on nothing
+/// else, so an open never names a column the store has yet to gain ([`open_sql`]).
+///
+/// `automation_edge` and `automation_wire` gained their owner at v53, `automation_action` its built-in at
+/// v68, and `automation_run` its launch at v120. Read for the same reason as the ones in `EXTRA_SQL`
+/// beside them: an automation's picture, the built-in action of a version, and the runs of a launch are
+/// read again every second and at every run's start (`AMB-D-1282`).
+const STEP_COLUMN_INDEX_SQL: &str = r#"
+CREATE INDEX IF NOT EXISTS automation_edge_by_owner ON automation_edge(owner_kind, owner_id);
+CREATE INDEX IF NOT EXISTS automation_wire_by_owner ON automation_wire(owner_kind, owner_id);
+CREATE INDEX IF NOT EXISTS automation_action_by_builtin ON automation_action(builtin, builtin_version);
+CREATE INDEX IF NOT EXISTS automation_run_by_launch ON automation_run(launch_id);
 "#;
 
 /// The `CREATE TABLE IF NOT EXISTS` DDL for the plain tables: exactly the columns declared, in the order
@@ -2558,15 +2608,23 @@ const RECORD_ID: &str = "INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL";
 /// engine and its indexes, and the [`PLAIN_TABLES`] beside them — the folder bindings and the
 /// device-local task-keyed sets, none of which carries the record shape ([`crate::overview`] is the
 /// read/write path onto those). The read model's secondary indexes ride along in `EXTRA_SQL`, under the
-/// rule stated there. Every record table is born [`RECORD_ID`]-keyed; a store whose rows
-/// are still ULID-keyed ([`is_legacy_keyed`]) is one `store::open` refuses rather than writing
-/// integer-keyed tables beside its ULID-keyed ones.
+/// rule stated there, and those over a column a step added in [`STEP_COLUMN_INDEX_SQL`]. Every record
+/// table is born [`RECORD_ID`]-keyed; a store whose rows are still ULID-keyed ([`is_legacy_keyed`]) is
+/// one `store::open` refuses rather than writing integer-keyed tables beside its ULID-keyed ones.
 ///
 /// **What this owes.** Every version's output is frozen verbatim under
 /// `store_engine::schema_frozen` (`AMB-D-375`), so moving anything here comes with a step to carry
 /// existing stores and a new frozen file; the freeze check goes red until both are there. Append the
 /// step, then `make schema-freeze` writes the file.
 pub fn schema_sql() -> String {
+    let mut sql = open_ddl();
+    sql.push_str(STEP_COLUMN_INDEX_SQL);
+    sql
+}
+
+/// [`schema_sql`] without [`STEP_COLUMN_INDEX_SQL`]: what every open of a store that is already there
+/// runs, before the chain has carried it forward.
+fn open_ddl() -> String {
     let mut sql = tables_ddl(DATASETS);
     sql.push_str(&plain_tables_ddl(PLAIN_TABLES));
     sql.push_str(EXTRA_SQL);

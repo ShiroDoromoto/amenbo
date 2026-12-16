@@ -260,7 +260,10 @@ impl StoreEngine {
         // The journal mode before the DDL, because the DDL is written into whichever one is live. Left
         // until after, a new store is built in the rollback journal — a file written, synced and
         // unlinked once per statement — where the WAL takes an append (`schema::JOURNAL_MODE_SQL`).
-        let (journal_mode, ddl) = schema::genesis_sql();
+        // A store that is already there is handed the DDL without the indexes over a column a step
+        // added (`schema::STEP_COLUMN_INDEX_SQL`): an older store has yet to gain the column, and the
+        // chain makes them.
+        let (journal_mode, ddl) = if being_born == 0 { schema::genesis_sql() } else { schema::open_sql() };
         conn.execute_batch(journal_mode)?;
         // Cap what the WAL keeps on disk once a checkpoint has emptied it. Without a cap the file stays at
         // the largest size it ever reached, however small the writes that follow. Per connection — SQLite

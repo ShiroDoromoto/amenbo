@@ -197,8 +197,9 @@ chrono.workspace = true
 proptest = "1"
 # The tests that speak to SQLite directly — the engine and projection suites, the change feed, the
 # preservation checks — build `rusqlite` values and read rows themselves, rather than through the store.
-# Match the main dependency's version and features.
-rusqlite = { version = "0.43", features = ["bundled-sqlcipher-vendored-openssl"] }
+# Match the main dependency's version and features. `trace` lets a test count the statements a read
+# runs (`Connection::trace_v2`), a measure no machine's speed moves.
+rusqlite = { version = "0.43", features = ["bundled-sqlcipher-vendored-openssl", "trace"] }
 # Read-hotpath scaling bench. Stable-toolchain harness; `cargo bench` only, so it never
 # gates `cargo test`. The CI guard (`tests/read_scaling_guard.rs`) is a plain test, no criterion.
 criterion = "0.8"

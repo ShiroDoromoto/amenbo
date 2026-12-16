@@ -6743,6 +6743,42 @@ pub fn automation_actions_splitting(
     automation_rows(conn, A.table, &pred, &[Sort::by(A.id)], super::hydrate::automation_action_row)
 }
 
+/// One row of [`split_axes_standing`]: an action, the axis it splits by, and one value of that axis —
+/// its id, name and `order_key` — or `None` where it splits by no axis or the axis holds no value.
+pub type SplitAxisValue = (i64, Option<i64>, Option<(i64, String, String)>);
+
+/// **What a split by an axis leaves by is made of, for these actions, in one statement** — each
+/// action's axis (`builtin_dimension_id`) and every value of it, closed ones too, by `order_key`.
+/// A split's ways out are the axis's values' names in that order (`ops::automation_builtin_split`), so
+/// two equal readings leave by the same ways out. An action that is gone gives no row.
+///
+/// One statement whatever the number of actions, values or ways out: what a kept definition is checked
+/// against each time a run reads it (`ops::automation_run::run_defs`).
+pub fn split_axes_standing(conn: &Connection, actions: &[i64]) -> Result<Vec<SplitAxisValue>> {
+    if actions.is_empty() {
+        return Ok(Vec::new());
+    }
+    let marks = vec!["?"; actions.len()].join(", ");
+    let sql = format!(
+        "SELECT a.id, a.builtin_dimension_id, v.id, v.name, v.order_key \
+         FROM automation_action a LEFT JOIN dimension_value v ON v.dimension_id = a.builtin_dimension_id \
+         WHERE a.id IN ({marks}) ORDER BY a.id, v.order_key, v.id"
+    );
+    let mut stmt = conn.prepare(&sql).map_err(StoreEngineError::from)?;
+    let rows = stmt
+        .query_map(rusqlite::params_from_iter(actions), |r| {
+            let value = match r.get::<_, Option<i64>>(2)? {
+                Some(id) => Some((id, r.get(3)?, r.get(4)?)),
+                None => None,
+            };
+            Ok((r.get(0)?, r.get(1)?, value))
+        })
+        .map_err(StoreEngineError::from)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(StoreEngineError::from)?;
+    Ok(rows)
+}
+
 /// The `automation` record with this id, with its triggers and the classification its failed round's
 /// task is filed with.
 pub fn automation(conn: &Connection, id: i64) -> Result<Option<crate::model::Automation>> {

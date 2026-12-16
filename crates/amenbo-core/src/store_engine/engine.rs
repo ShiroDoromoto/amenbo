@@ -328,6 +328,12 @@ impl StoreEngine {
         &self.conn
     }
 
+    /// The connection to install a hook on — for a test that counts the statements a read runs.
+    #[cfg(test)]
+    pub(crate) fn conn_mut(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
+
     /// Trim the change feed back to [`CHANGE_FEED_RETAIN`] rows — no further than the reader furthest
     /// behind has read ([`trim_change_feed`]) — but only once every
     /// [`CHANGE_FEED_TRIM_EVERY`] rows written, so no single commit carries the whole cost (`written` is

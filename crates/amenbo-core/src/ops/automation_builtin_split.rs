@@ -686,6 +686,42 @@ mod tests {
         });
     }
 
+    /// **What is kept of a split by an axis is checked in one statement, however many ways out it has**
+    /// (`AMB-D-1282`): a run checks it each time it reads its definition, so the check reads the axis's
+    /// values and not what is inside the action.
+    #[test]
+    fn what_is_kept_of_a_split_by_an_axis_is_checked_in_one_statement_whatever_its_ways_out() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let checked_in = |values_added: usize| -> usize {
+            let mut engine = crate::ops::test_support::new_engine();
+            let counted = std::sync::Arc::new(AtomicUsize::new(0));
+            let count = counted.clone();
+            engine
+                .conn_mut()
+                .trace_v2(
+                    rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT,
+                    Some(move |_: rusqlite::trace::TraceEvent<'_>| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    }),
+                )
+                .expect("trace");
+            let tx = engine.write().expect("write transaction");
+            let p = picture(&tx);
+            for n in 0..values_added {
+                dimension::value_add(&tx, p.role, &format!("値{n}"), None).expect("add");
+            }
+            let version = automation::save(&tx, p.automation.id, None).expect("save").version;
+            let cache = crate::ops::automation_run::RunDefCache::new();
+            let fetch = || cache.defs(Some("store"), true, tx.conn(), p.automation.id, version, None).expect("read");
+            let first = fetch();
+            counted.store(0, Ordering::SeqCst);
+            assert!(std::sync::Arc::ptr_eq(&first, &fetch()), "nothing changed, so what was kept is read");
+            counted.load(Ordering::SeqCst)
+        };
+        assert_eq!(checked_in(0), 1, "three ways out");
+        assert_eq!(checked_in(40), 1, "forty-three ways out");
+    }
+
     /// **A value named as a way out the split already has is not said to have come after the launch.**
     /// One named [`UNSORTED`] leaves by that way out as its own; one named as the error way out has none
     /// and leaves by [`UNSORTED`], and the report says why.

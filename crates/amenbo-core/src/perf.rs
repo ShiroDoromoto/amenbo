@@ -237,6 +237,43 @@ impl Drop for MaterializedRows {
     }
 }
 
+// ───────────────────── store opens and step definitions looked up ─────────────────────
+//
+// What the automation watch spends a look on, counted rather than timed: how often a store is opened,
+// and how often the step an execution ran is looked up (`crate::ops::automation_run::def_of`), which
+// assembles a definition where none is kept. A look at runs that are only waiting on the step under
+// way should do neither once it has seen them, however many runs there are (`AMB-D-1282`). Per thread,
+// as the row gauge above, so tests running side by side do not count each other's.
+
+thread_local! {
+    /// Stores opened on this thread ([`count_store_open`]).
+    static STORE_OPENS: Cell<u64> = const { Cell::new(0) };
+    /// Step definitions looked up on this thread ([`count_def_lookup`]).
+    static DEF_LOOKUPS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Count one store opened on this thread — `Store::open_at` and `Store::open_read_at` call it. A read
+/// open that defers to the full one, on a store never opened before, counts twice.
+pub fn count_store_open() {
+    STORE_OPENS.with(|c| c.set(c.get().wrapping_add(1)));
+}
+
+/// How many stores this thread has opened so far. Read it before and after what is measured.
+pub fn store_opens() -> u64 {
+    STORE_OPENS.with(Cell::get)
+}
+
+/// Count one step definition looked up on this thread — [`crate::ops::automation_run::def_of`] calls it.
+pub fn count_def_lookup() {
+    DEF_LOOKUPS.with(|c| c.set(c.get().wrapping_add(1)));
+}
+
+/// How many step definitions this thread has looked up so far. Read it before and after what is
+/// measured.
+pub fn def_lookups() -> u64 {
+    DEF_LOOKUPS.with(Cell::get)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

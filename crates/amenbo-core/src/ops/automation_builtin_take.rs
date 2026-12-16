@@ -137,20 +137,31 @@ pub(crate) fn turned_up(conn: &Connection, project_id: i64, roles: &[i64], cfg: 
     query::any_in_roles(conn, Reach::binding(project_id), &expression(answer(cfg, FILTER)), roles)
 }
 
-/// **Since when there has been a task to take** (`AMB-D-1145`) — of the tasks [`turned_up`] asks after,
-/// the earliest any of them came to be takeable ([`takeable_at`]). `None` where there is none.
+/// **Since when there has been a task to take** (`AMB-D-1145`), for each of `seats` — of the tasks
+/// [`turned_up`] asks after for a seat of that role (of any role for `None`), the earliest any of them
+/// came to be takeable ([`takeable_at`]), in the order `seats` are given. `None` for a seat with none.
 ///
-/// The tasks are read oldest made first, a page at a time, and the read stops at the first one made no
-/// earlier than the best found so far: no task comes to be takeable before it is made, so none made after
-/// it can have waited longer. Most reads stop at the first task.
+/// The seats are read together, their roles in one search: the tasks are read oldest made first, a page
+/// at a time, each counted for the seats it is a task of, and the read stops at the first one made no
+/// earlier than the best found so far for every seat. No task comes to be takeable before it is made, so
+/// none made after it can have waited longer. A seat with no task to take never settles, so where one
+/// has none the read goes on to the last task the filter matches. Most reads stop within the first page.
 pub(crate) fn takeable_since(
     conn: &Connection,
     project_id: i64,
-    roles: &[i64],
+    seats: &[Option<i64>],
     cfg: &[RunDefCfg],
-) -> Result<Option<Timestamp>> {
+) -> Result<Vec<Option<Timestamp>>> {
+    let mut since: Vec<Option<Timestamp>> = vec![None; seats.len()];
+    if seats.is_empty() {
+        return Ok(since);
+    }
+    // A seat of no role takes tasks of any role, so one among them has every task read.
+    let roles: Vec<i64> = match seats.contains(&None) {
+        true => Vec::new(),
+        false => seats.iter().flatten().copied().collect(),
+    };
     let expr = expression(answer(cfg, FILTER));
-    let mut since: Option<Timestamp> = None;
     let mut offset = 0;
     loop {
         let page = query::list_in_roles(
@@ -163,15 +174,24 @@ pub(crate) fn takeable_since(
                 offset: Some(offset),
                 ..Default::default()
             },
-            roles,
+            &roles,
         )?;
         for listed in &page.tasks {
             let Some(task) = read::task(conn, listed.id)? else { continue };
-            if since.is_some_and(|since| since <= task.created_at) {
+            let settled = |at: &Option<Timestamp>| at.is_some_and(|at| at <= task.created_at);
+            if since.iter().all(settled) {
                 return Ok(since);
             }
+            let mine: Vec<usize> = (0..seats.len())
+                .filter(|&i| seats[i].is_none_or(|role| task.role_id == Some(role)) && !settled(&since[i]))
+                .collect();
+            if mine.is_empty() {
+                continue;
+            }
             let at = takeable_at(conn, &task)?;
-            since = Some(since.map_or(at, |since| since.min(at)));
+            for i in mine {
+                since[i] = Some(since[i].map_or(at, |since| since.min(at)));
+            }
         }
         if page.tasks.len() < PAGE {
             return Ok(since);
@@ -1402,6 +1422,14 @@ mod tests {
     /// role with the agent's step its round goes on to. The role it was born with, starting nowhere, is
     /// taken out.
     fn by_role(tx: &WriteTx<'_>, project: i64) -> (Automation, [(i64, AutomationPlacement); 2]) {
+        let (automation, mut roles) = of_roles(tx, project, &["実装", "レビュー"]);
+        let reviewer = roles.pop().expect("the reviewer");
+        let builder = roles.pop().expect("the builder");
+        (automation, [builder, reviewer])
+    }
+
+    /// [`by_role`], with a role for each of `names`, in that order.
+    fn of_roles(tx: &WriteTx<'_>, project: i64, names: &[&str]) -> (Automation, Vec<(i64, AutomationPlacement)>) {
         let automation =
             automation::add(tx, project, NewAutomation { name: "roles".into(), failures_to: Some(crate::model::FailuresTo::Human), ..Default::default() })
                 .expect("automation");
@@ -1409,7 +1437,7 @@ mod tests {
         let written = action(tx, "take_task").expect("the built-in's action");
         let on = AutomationPictureOwner::Automation;
         let mut roles = Vec::new();
-        for name in ["実装", "レビュー"] {
+        for &name in names {
             let take = automation::placement_add(tx, automation.id, written.id).expect("place it");
             let (_, work) = mk_placed(tx, &automation, name, "work on it", "claude");
             automation::edge_add(tx, on, take.id, Some(TAKEN), EdgeTarget::Go(work.id), None).expect("onward");
@@ -1419,10 +1447,7 @@ mod tests {
             roles.push((role.id, work));
         }
         automation::role_delete(tx, born.id).expect("the role it was born with");
-        let automation = as_it_stands(tx, &automation);
-        let reviewer = roles.pop().expect("the reviewer");
-        let builder = roles.pop().expect("the builder");
-        (automation, [builder, reviewer])
+        (as_it_stands(tx, &automation), roles)
     }
 
     /// **A round starts where its seat's role starts its round**, takes a task of that role there, and goes
@@ -1590,6 +1615,39 @@ mod tests {
 
             let since = crate::time::Timestamp::parse_rfc3339("2026-01-02T00:00:00Z").expect("a time");
             assert_eq!(top_ups_due(tx.conn(), &[launch]).expect("ask"), vec![TopUpDue { launch_id: launch, since }]);
+        });
+    }
+
+    /// **A top-up searches for the tasks of every role at once** (`AMB-D-1282`): one search however many
+    /// roles have a free seat, rather than one a role for asking whether to top up and one more for
+    /// choosing the seat — and the role whose task has waited longest is still the one seated
+    /// (`AMB-D-1145`).
+    #[test]
+    fn a_top_up_searches_the_tasks_of_every_role_at_once() {
+        use crate::ops::automation_run::top_up;
+        use crate::query::LISTED_IN_ROLES;
+        with_tx(|tx| {
+            let project = mk_project(tx, "amenbo");
+            let names: Vec<String> = (1..=15).map(|n| format!("役割{n}")).collect();
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            let (automation, roles) = of_roles(tx, project, &names);
+            let first = for_ai(tx, "the first", project, None);
+            give_to(tx, first, roles[0].0);
+            let run = launched(tx, &automation);
+            assert_eq!(run.role_id, Some(roles[0].0));
+            let launch = run.launch_id.expect("a launch");
+            for (n, (role, _)) in roles.iter().enumerate().skip(1) {
+                let task = for_ai(tx, &format!("task {n}"), project, None);
+                give_to(tx, task, *role);
+                // The tenth role's task is the one that has waited longest.
+                let day = if n == 9 { 1 } else { 10 + n };
+                made_at(tx, task, &format!("2026-01-{day:02}T00:00:00Z"));
+            }
+
+            LISTED_IN_ROLES.with(|n| n.set(0));
+            let next = top_up(tx, launch, &launcher()).expect("top up").expect("a run");
+            assert_eq!(LISTED_IN_ROLES.with(std::cell::Cell::get), 1, "fifteen roles, one search");
+            assert_eq!(next.role_id, Some(roles[9].0), "its task has waited longest");
         });
     }
 

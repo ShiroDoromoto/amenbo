@@ -1860,6 +1860,43 @@ pub const STEPS: &[Step] = &[
         // is touched.
         apply: Apply::Custom(let_a_trigger_keep_that_it_was_met_while_held),
     },
+    Step {
+        to: 174,
+        name: "index what an automation's definition and its runs are read through, by the row they hang off",
+        // `AMB-D-1282`. The watch reads an automation's ports, exits, settings, steps, picture, roles,
+        // triggers and runs again every second, and unindexed each read scans its whole table.
+        //
+        // Most of the columns are there from their table's first shape, so those indexes are declared in
+        // `schema::EXTRA_SQL` as well and every open creates them, as at v125. The four over a column a
+        // step added (`automation_edge`'s and `automation_wire`'s owner at v53, `automation_action.builtin`
+        // at v68, `automation_run.launch_id` at v120) are in `schema::STEP_COLUMN_INDEX_SQL`, which only
+        // genesis runs: on a store that is already there this step is what makes them. No row is
+        // touched. The statements are repeated in frozen text rather than referenced, as every step's
+        // are.
+        apply: Apply::Sql(
+            "CREATE INDEX IF NOT EXISTS automation_port_by_owner ON automation_port(owner_kind, owner_id, direction); \
+             CREATE INDEX IF NOT EXISTS automation_exit_by_owner ON automation_exit(owner_kind, owner_id); \
+             CREATE INDEX IF NOT EXISTS automation_cfg_by_owner ON automation_cfg(owner_kind, owner_id); \
+             CREATE INDEX IF NOT EXISTS automation_action_step_by_action ON automation_action_step(action_id); \
+             CREATE INDEX IF NOT EXISTS automation_placement_by_automation ON automation_placement(automation_id); \
+             CREATE INDEX IF NOT EXISTS automation_role_by_automation ON automation_role(automation_id); \
+             CREATE INDEX IF NOT EXISTS automation_trigger_by_automation ON automation_trigger(automation_id); \
+             CREATE INDEX IF NOT EXISTS automation_step_file_by_step ON automation_step_file(step_id); \
+             CREATE INDEX IF NOT EXISTS automation_step_mcp_by_step ON automation_step_mcp(step_id); \
+             CREATE INDEX IF NOT EXISTS automation_launch_by_status ON automation_launch(status); \
+             CREATE INDEX IF NOT EXISTS automation_launch_by_automation ON automation_launch(automation_id); \
+             CREATE INDEX IF NOT EXISTS automation_pending_start_by_role ON automation_pending_start(role_id); \
+             CREATE INDEX IF NOT EXISTS automation_run_by_status ON automation_run(status); \
+             CREATE INDEX IF NOT EXISTS automation_run_by_automation ON automation_run(automation_id); \
+             CREATE INDEX IF NOT EXISTS automation_run_pass_by_run ON automation_run_pass(run_id); \
+             CREATE INDEX IF NOT EXISTS automation_run_task_by_run ON automation_run_task(run_id); \
+             CREATE INDEX IF NOT EXISTS automation_run_value_by_step ON automation_run_value(run_step_id); \
+             CREATE INDEX IF NOT EXISTS automation_edge_by_owner ON automation_edge(owner_kind, owner_id); \
+             CREATE INDEX IF NOT EXISTS automation_wire_by_owner ON automation_wire(owner_kind, owner_id); \
+             CREATE INDEX IF NOT EXISTS automation_action_by_builtin ON automation_action(builtin, builtin_version); \
+             CREATE INDEX IF NOT EXISTS automation_run_by_launch ON automation_run(launch_id);",
+        ),
+    },
 ];
 
 /// v173: `automation_trigger.met_while_held_at`, when a look last found a trigger would have started but
@@ -10856,20 +10893,23 @@ mod tests {
     /// The genesis DDL runs at open, and the chain runs on the engine that open returns — so the DDL
     /// necessarily meets an un-migrated store first. It must therefore name only what the **baseline**
     /// store already has: an index over a column a step adds would fail on exactly the store that step
-    /// exists for, and it would fail at open, before the chain could rescue it. Re-running the whole
-    /// batch over a baseline-shaped store is that check (`IF NOT EXISTS` makes the re-run a no-op where
-    /// the object is already there, so what is left is whether every column it names resolves).
+    /// exists for, and it would fail at open, before the chain could rescue it. Re-running the batch an
+    /// open of a store that is already there runs (`schema::open_sql`) over a baseline-shaped store is
+    /// that check (`IF NOT EXISTS` makes the re-run a no-op where the object is already there, so what is
+    /// left is whether every column it names resolves).
     ///
     /// If this goes red, the fix is not to move the DDL: put the index in the step that adds its column,
-    /// beside the `ALTER TABLE`.
+    /// beside the `ALTER TABLE`, or in `schema::STEP_COLUMN_INDEX_SQL` with a step of its own.
     #[test]
     fn the_genesis_ddl_applies_to_a_baseline_store() {
         let dir = scratch("genesis-ddl");
         let engine = baseline_store(&dir);
 
+        let (journal_mode, ddl) = crate::store_engine::schema::open_sql();
+        engine.conn().execute_batch(journal_mode).unwrap();
         engine
             .conn()
-            .execute_batch(&crate::store_engine::schema::schema_sql())
+            .execute_batch(&ddl)
             .expect("the genesis DDL names a column the baseline store does not have");
 
         std::fs::remove_dir_all(&dir).ok();
@@ -17570,6 +17610,105 @@ mod tests {
         assert!(!steps.contains("TEMP B-TREE"), "and come back in order without a sort: {steps}");
         let def = plan("SELECT id FROM automation_run_def WHERE run_id = 1");
         assert!(def.contains("automation_run_def_by_run"), "a run's copy is sought by run: {def}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The indexes v174 brings in, the four over a column a step added last.
+    const V174_INDEXES: &[&str] = &[
+        "automation_port_by_owner",
+        "automation_exit_by_owner",
+        "automation_cfg_by_owner",
+        "automation_action_step_by_action",
+        "automation_placement_by_automation",
+        "automation_role_by_automation",
+        "automation_trigger_by_automation",
+        "automation_step_file_by_step",
+        "automation_step_mcp_by_step",
+        "automation_launch_by_status",
+        "automation_launch_by_automation",
+        "automation_pending_start_by_role",
+        "automation_run_by_status",
+        "automation_run_by_automation",
+        "automation_run_pass_by_run",
+        "automation_run_task_by_run",
+        "automation_run_value_by_step",
+        "automation_edge_by_owner",
+        "automation_wire_by_owner",
+        "automation_action_by_builtin",
+        "automation_run_by_launch",
+    ];
+
+    /// The v174 indexes a store does not have.
+    fn v174_indexes_missing(engine: &StoreEngine) -> Vec<&'static str> {
+        V174_INDEXES
+            .iter()
+            .copied()
+            .filter(|name| {
+                let n: i64 = engine
+                    .conn()
+                    .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1", [name], |r| {
+                        r.get(0)
+                    })
+                    .unwrap();
+                n == 0
+            })
+            .collect()
+    }
+
+    /// v174: a store from before it seeks an automation's ports, exits, settings, steps, picture, roles,
+    /// triggers and runs by the row they hang off, rather than scanning each table for every read.
+    #[test]
+    fn the_automation_reads_are_indexed_from_v174() {
+        let dir = scratch("automation-read-indexes");
+        let engine = store_at(&dir, 173);
+        let missing = v174_indexes_missing(&engine);
+        assert!(missing.contains(&"automation_edge_by_owner"), "an open does not make the step-column ones");
+
+        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+
+        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        assert_eq!(v174_indexes_missing(&engine), Vec::<&str>::new());
+        let plan = |sql: &str| -> String {
+            let mut stmt = engine.conn().prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let rows = stmt.query_map([], |r| r.get::<_, String>(3)).unwrap();
+            rows.map(|r| r.unwrap()).collect::<Vec<_>>().join("\n")
+        };
+        let ports = plan(
+            "SELECT * FROM automation_port WHERE owner_kind = 'action' AND owner_id = 1 AND direction = 'in'",
+        );
+        assert!(ports.contains("automation_port_by_owner"), "an owner's ports are sought by owner: {ports}");
+        let edges = plan("SELECT * FROM automation_edge WHERE owner_kind = 'automation' AND owner_id = 1");
+        assert!(edges.contains("automation_edge_by_owner"), "an owner's edges are sought by owner: {edges}");
+        let runs = plan("SELECT id FROM automation_run WHERE launch_id = 1");
+        assert!(runs.contains("automation_run_by_launch"), "a launch's runs are sought by launch: {runs}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A store older than a column a v174 index names still opens, and the chain gives it every index.
+    /// The open runs before the chain, so an index over `automation_edge.owner_kind` (v53),
+    /// `automation_action.builtin` (v68) or `automation_run.launch_id` (v120) would fail it with `no
+    /// such column` were the open to make it (`schema::STEP_COLUMN_INDEX_SQL`). `store_at` opens the store.
+    #[test]
+    fn a_store_older_than_the_columns_v174_indexes_still_opens() {
+        for version in [50, 52, 53, 67, 119] {
+            let dir = scratch(&format!("automation-read-indexes-v{version}"));
+            let engine = store_at(&dir, version);
+
+            run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+
+            assert_eq!(engine.format_version().unwrap(), LATEST_VERSION, "from v{version}");
+            assert_eq!(v174_indexes_missing(&engine), Vec::<&str>::new(), "from v{version}");
+            std::fs::remove_dir_all(&dir).ok();
+        }
+    }
+
+    /// A store this build creates has every v174 index without a step to run, genesis making them.
+    #[test]
+    fn a_store_born_now_has_the_v174_indexes() {
+        let dir = scratch("automation-read-indexes-born");
+        let engine = current_store(&dir);
+
+        assert_eq!(v174_indexes_missing(&engine), Vec::<&str>::new());
         std::fs::remove_dir_all(&dir).ok();
     }
 

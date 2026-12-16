@@ -164,10 +164,7 @@ fn premise_successor(e: col::decision_edge::Cols) -> String {
 /// ([`Col::table`]), so the projection and the `FROM` cannot name different tables, and the row is read
 /// through the slot the projection handed back rather than a counted-off index.
 fn select_ids(conn: &Connection, id: Col<Int, NotNull>, pred: Option<&Pred>) -> Result<Vec<i64>> {
-    let mut sel = Select::new();
-    let slot = sel.col(id);
-    let mut sql = Sql::from(&sel, id.table());
-    sql.push_where(pred).order_by([Sort::by(id)]);
+    let (sql, slot) = select_ids_sql(id, pred);
     let mut stmt = conn.prepare(sql.text()).map_err(StoreEngineError::from)?;
     let ids = stmt
         .query_map(rusqlite::params_from_iter(sql.params()), |r| slot.get(r))
@@ -175,6 +172,15 @@ fn select_ids(conn: &Connection, id: Col<Int, NotNull>, pred: Option<&Pred>) -> 
         .collect::<rusqlite::Result<Vec<i64>>>()
         .map_err(StoreEngineError::from)?;
     Ok(ids)
+}
+
+/// The SQL [`select_ids`] runs, and where the id is in its row.
+fn select_ids_sql(id: Col<Int, NotNull>, pred: Option<&Pred>) -> (Sql, Slot<i64>) {
+    let mut sel = Select::new();
+    let slot = sel.col(id);
+    let mut sql = Sql::from(&sel, id.table());
+    sql.push_where(pred).order_by([Sort::by(id)]);
+    (sql, slot)
 }
 
 /// The reference resolvers' arm: `reference` names a row by its **key** or by its **exact name**
@@ -6670,8 +6676,7 @@ fn automation_rows<T>(
     order: &[Sort],
     f: impl Fn(&Row) -> rusqlite::Result<T>,
 ) -> Result<Vec<T>> {
-    let mut sql = Sql::new(format!("SELECT * FROM {}", table.name()));
-    sql.push_where(Some(pred)).order_by(order.iter().cloned());
+    let sql = automation_rows_sql(table, pred, order);
     let mut stmt = conn.prepare(sql.text()).map_err(StoreEngineError::from)?;
     let rows = stmt
         .query_map(rusqlite::params_from_iter(sql.params()), |r| f(r))
@@ -6679,6 +6684,13 @@ fn automation_rows<T>(
         .collect::<rusqlite::Result<Vec<T>>>()
         .map_err(StoreEngineError::from)?;
     Ok(rows)
+}
+
+/// The SQL [`automation_rows`] runs.
+fn automation_rows_sql(table: Table, pred: &Pred, order: &[Sort]) -> Sql {
+    let mut sql = Sql::new(format!("SELECT * FROM {}", table.name()));
+    sql.push_where(Some(pred)).order_by(order.iter().cloned());
+    sql
 }
 
 /// `name = ?` where a `None` name is the way out left unsaid — [`crate::model::DONE_EXIT`].
@@ -8107,6 +8119,18 @@ fn automation_run_rows(
     limit: Option<i64>,
     offset: i64,
 ) -> Result<Vec<crate::model::AutomationRun>> {
+    let sql = automation_run_rows_sql(pred, limit, offset);
+    let mut stmt = conn.prepare(sql.text()).map_err(StoreEngineError::from)?;
+    let rows = stmt
+        .query_map(rusqlite::params_from_iter(sql.params()), super::hydrate::automation_run_row)
+        .map_err(StoreEngineError::from)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(StoreEngineError::from)?;
+    Ok(rows)
+}
+
+/// The SQL [`automation_run_rows`] runs.
+fn automation_run_rows_sql(pred: &Pred, limit: Option<i64>, offset: i64) -> Sql {
     const R: col::automation_run::Cols = col::automation_run::ALL;
     let mut sql = Sql::new(format!("SELECT * FROM {}", R.table.name()));
     sql.push_where(Some(pred)).order_by([Sort::by(R.id).desc()]);
@@ -8115,13 +8139,7 @@ fn automation_run_rows(
     if offset > 0 {
         sql.offset(offset);
     }
-    let mut stmt = conn.prepare(sql.text()).map_err(StoreEngineError::from)?;
-    let rows = stmt
-        .query_map(rusqlite::params_from_iter(sql.params()), super::hydrate::automation_run_row)
-        .map_err(StoreEngineError::from)?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(StoreEngineError::from)?;
-    Ok(rows)
+    sql
 }
 
 /// The runs filed under one project, for the project delete's walk.
@@ -8664,6 +8682,171 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(plan.contains("task_by_due"), "the plan does not seek the index:\n{plan}");
+    }
+
+    /// The reads an automation's definition and its runs are made of seek their rows off an index rather
+    /// than scanning the table (`AMB-D-1282`): the watch reads them again every second and every run's
+    /// start reads them, so a scan would cost a pass over every row ever written, per read. Each plan is
+    /// taken over the SQL the read itself runs, built by the same function.
+    #[test]
+    fn the_automation_reads_seek_an_index() {
+        use crate::model::{AutomationLaunchStatus as L, AutomationRunStatus as S};
+        const PORT: col::automation_port::Cols = col::automation_port::ALL;
+        const EXIT: col::automation_exit::Cols = col::automation_exit::ALL;
+        const CFG: col::automation_cfg::Cols = col::automation_cfg::ALL;
+        const STEP: col::automation_action_step::Cols = col::automation_action_step::ALL;
+        const EDGE: col::automation_edge::Cols = col::automation_edge::ALL;
+        const WIRE: col::automation_wire::Cols = col::automation_wire::ALL;
+        const PLACEMENT: col::automation_placement::Cols = col::automation_placement::ALL;
+        const ROLE: col::automation_role::Cols = col::automation_role::ALL;
+        const TRIGGER: col::automation_trigger::Cols = col::automation_trigger::ALL;
+        const FILE: col::automation_step_file::Cols = col::automation_step_file::ALL;
+        const MCP: col::automation_step_mcp::Cols = col::automation_step_mcp::ALL;
+        const LAUNCH: col::automation_launch::Cols = col::automation_launch::ALL;
+        const PENDING: col::automation_pending_start::Cols = col::automation_pending_start::ALL;
+        const RUN: col::automation_run::Cols = col::automation_run::ALL;
+        const PASS: col::automation_run_pass::Cols = col::automation_run_pass::ALL;
+        const TASK: col::automation_run_task::Cols = col::automation_run_task::ALL;
+        const VALUE: col::automation_run_value::Cols = col::automation_run_value::ALL;
+        const ACTION: col::automation_action::Cols = col::automation_action::ALL;
+        let rows = |table: Table, pred: Pred, order: &[Sort]| automation_rows_sql(table, &pred, order);
+        let ids = |id: Col<Int, NotNull>, pred: Pred| select_ids_sql(id, Some(&pred)).0;
+        let under_way = || Pred::is_in(RUN.status, [S::Running.as_str(), S::Paused.as_str()]);
+        let reads: Vec<(&str, Sql)> = vec![
+            (
+                "automation_ports_of",
+                rows(
+                    PORT.table,
+                    Pred::eq(PORT.owner_kind, "action")
+                        .and(Pred::eq(PORT.owner_id, 1_i64))
+                        .and(Pred::eq(PORT.direction, "in")),
+                    &[Sort::by(PORT.order_key), Sort::by(PORT.id)],
+                ),
+            ),
+            (
+                "automation_exits_of",
+                rows(
+                    EXIT.table,
+                    Pred::eq(EXIT.owner_kind, "action").and(Pred::eq(EXIT.owner_id, 1_i64)),
+                    &[Sort::by(EXIT.order_key), Sort::by(EXIT.id)],
+                ),
+            ),
+            (
+                "automation_cfgs_of",
+                rows(
+                    CFG.table,
+                    Pred::eq(CFG.owner_kind, "action").and(Pred::eq(CFG.owner_id, 1_i64)),
+                    &[Sort::by(CFG.order_key), Sort::by(CFG.id)],
+                ),
+            ),
+            (
+                "automation_action_steps_of",
+                rows(STEP.table, Pred::eq(STEP.action_id, 1_i64), &[Sort::by(STEP.order_key), Sort::by(STEP.id)]),
+            ),
+            (
+                "automation_edges_of",
+                rows(
+                    EDGE.table,
+                    Pred::eq(EDGE.owner_kind, "automation").and(Pred::eq(EDGE.owner_id, 1_i64)),
+                    &[Sort::by(EDGE.order_key), Sort::by(EDGE.id)],
+                ),
+            ),
+            (
+                "automation_wires_of",
+                rows(
+                    WIRE.table,
+                    Pred::eq(WIRE.owner_kind, "automation").and(Pred::eq(WIRE.owner_id, 1_i64)),
+                    &[Sort::by(WIRE.id)],
+                ),
+            ),
+            (
+                "automation_placements_of",
+                rows(
+                    PLACEMENT.table,
+                    Pred::eq(PLACEMENT.automation_id, 1_i64),
+                    &[Sort::by(PLACEMENT.order_key), Sort::by(PLACEMENT.id)],
+                ),
+            ),
+            (
+                "automation_roles_of",
+                rows(ROLE.table, Pred::eq(ROLE.automation_id, 1_i64), &[Sort::by(ROLE.order_key), Sort::by(ROLE.id)]),
+            ),
+            (
+                "automation_triggers_of",
+                rows(
+                    TRIGGER.table,
+                    Pred::eq(TRIGGER.automation_id, 1_i64),
+                    &[Sort::by(TRIGGER.order_key), Sort::by(TRIGGER.id)],
+                ),
+            ),
+            (
+                "automation_step_files_of",
+                rows(FILE.table, Pred::eq(FILE.step_id, 1_i64), &[Sort::by(FILE.order_key), Sort::by(FILE.id)]),
+            ),
+            (
+                "automation_step_mcps_of",
+                rows(MCP.table, Pred::eq(MCP.step_id, 1_i64), &[Sort::by(MCP.order_key), Sort::by(MCP.id)]),
+            ),
+            (
+                "automation_launches_running",
+                rows(LAUNCH.table, Pred::eq(LAUNCH.status, L::Running.as_str()), &[Sort::by(LAUNCH.id)]),
+            ),
+            (
+                "automation_pending_starts_of_role",
+                rows(
+                    PENDING.table,
+                    Pred::eq(PENDING.role_id, 1_i64),
+                    &[Sort::by(PENDING.created_at), Sort::by(PENDING.id)],
+                ),
+            ),
+            ("automation_run_passes_of", rows(PASS.table, Pred::eq(PASS.run_id, 1_i64), &[Sort::by(PASS.id)])),
+            (
+                "automation_run_tasks_of",
+                rows(TASK.table, Pred::eq(TASK.run_id, 1_i64), &[Sort::by(TASK.seq), Sort::by(TASK.id)]),
+            ),
+            (
+                "automation_run_values_of",
+                rows(VALUE.table, Pred::eq(VALUE.run_step_id, 1_i64), &[Sort::by(VALUE.id)]),
+            ),
+            (
+                "automation_action_builtin",
+                rows(
+                    ACTION.table,
+                    Pred::eq(ACTION.builtin, "take-task").and(Pred::eq(ACTION.builtin_version, 1_i64)),
+                    &[Sort::by(ACTION.id)],
+                ),
+            ),
+            ("automation_run_ids_running", ids(RUN.id, Pred::eq(RUN.status, S::Running.as_str()))),
+            ("automation_run_ids", ids(RUN.id, Pred::eq(RUN.automation_id, 1_i64))),
+            (
+                "automation_launch_run_ids_under_way",
+                ids(RUN.id, Pred::eq(RUN.launch_id, 1_i64).and(under_way())),
+            ),
+            ("automation_runs_live (under way)", automation_run_rows_sql(&under_way(), None, 0)),
+            (
+                "automation_runs_live (failed, unseen)",
+                automation_run_rows_sql(
+                    &Pred::eq(RUN.status, S::Failed.as_str()).and(Pred::is_null(RUN.acknowledged_at)),
+                    None,
+                    0,
+                ),
+            ),
+        ];
+
+        let e = StoreEngine::open_in_memory().unwrap();
+        for (read, sql) in reads {
+            let plan: String = e
+                .conn()
+                .prepare(&format!("EXPLAIN QUERY PLAN {}", sql.text()))
+                .unwrap()
+                .query_map(rusqlite::params_from_iter(sql.params()), |r| r.get::<_, String>(3))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(plan.contains("SEARCH"), "{read} does not seek an index:\n{plan}");
+            assert!(!plan.contains("SCAN"), "{read} scans a table:\n{plan}");
+        }
     }
 
     /// `project_overview` carries the display version of the image a project shows for itself, so the

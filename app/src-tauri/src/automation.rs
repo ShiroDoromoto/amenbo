@@ -3285,8 +3285,8 @@ pub(crate) fn newer_to_take_up(
     if !matches!(automation_run::entry_def(conn, run_id)?, Some(start) if start.key() == def.key()) {
         return Ok(false);
     }
-    Ok(read::automation_version_latest(conn, run.automation_id)?
-        .is_some_and(|saved| !matches!(run.automation_version, Some(current) if current >= saved.version)))
+    Ok(read::automation_version_latest_number(conn, run.automation_id)?
+        .is_some_and(|saved| !matches!(run.automation_version, Some(current) if current >= saved)))
 }
 
 /// **Take up what has been saved since the version a run points at, before the step its round starts at

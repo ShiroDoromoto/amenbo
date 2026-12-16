@@ -7500,21 +7500,35 @@ pub fn automation_action_version_ids(conn: &Connection, action_id: i64) -> Resul
 }
 
 /// The newest saved version of one automation, or `None` for one nobody has saved — what a run is
-/// pointed at.
+/// pointed at. One row is read, however many versions are kept (`AMB-D-1282`): a version carries the
+/// whole definition, and an automation saved often keeps many.
 pub fn automation_version_latest(
     conn: &Connection,
     automation_id: i64,
 ) -> Result<Option<crate::model::AutomationVersion>> {
     const V: col::automation_version::Cols = col::automation_version::ALL;
-    Ok(automation_rows(
-        conn,
-        V.table,
-        &Pred::eq(V.automation_id, automation_id),
-        &[Sort::by(V.version).desc()],
-        super::hydrate::automation_version_row,
-    )?
-    .into_iter()
-    .next())
+    let mut sql =
+        automation_rows_sql(V.table, &Pred::eq(V.automation_id, automation_id), &[Sort::by(V.version).desc()]);
+    sql.limit(1);
+    conn.query_row(sql.text(), rusqlite::params_from_iter(sql.params()), super::hydrate::automation_version_row)
+        .optional()
+        .map_err(StoreEngineError::from)
+}
+
+/// The number of the newest saved version of one automation, or `None` for one nobody has saved — for
+/// a caller that asks only whether there is a newer version, or what the next number is, and has no use
+/// for the definition the version carries.
+pub fn automation_version_latest_number(conn: &Connection, automation_id: i64) -> Result<Option<i64>> {
+    const V: col::automation_version::Cols = col::automation_version::ALL;
+    let mut sel = Select::new();
+    let slot = sel.col(V.version);
+    let mut sql = Sql::from(&sel, V.table);
+    sql.push_where(Some(&Pred::eq(V.automation_id, automation_id)))
+        .order_by([Sort::by(V.version).desc()])
+        .limit(1);
+    conn.query_row(sql.text(), rusqlite::params_from_iter(sql.params()), |r| slot.get(r))
+        .optional()
+        .map_err(StoreEngineError::from)
 }
 
 /// **One saved version of one automation** — `version` counted within `automation_id`, or `None` where

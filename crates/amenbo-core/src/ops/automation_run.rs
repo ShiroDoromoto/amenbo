@@ -808,7 +808,7 @@ pub fn check_launch(
     default_agent: Option<&str>,
 ) -> Result<Vec<Unmet>> {
     let mut unmet = check(conn, automation_id, startable, models, default_agent)?;
-    if unmet != [Unmet::ExportOnly] && read::automation_version_latest(conn, automation_id)?.is_none() {
+    if unmet != [Unmet::ExportOnly] && read::automation_version_latest_number(conn, automation_id)?.is_none() {
         unmet.insert(0, Unmet::NeverSaved);
     }
     Ok(unmet)
@@ -5830,10 +5830,10 @@ pub fn take_up_newer(
     if entry_def(tx.conn(), run_id)?.is_none_or(|start| start.key() != standing.key()) {
         return Ok(TakenUp::Same);
     }
-    let Some(saved) = read::automation_version_latest(tx.conn(), run.automation_id)? else {
+    let Some(saved) = read::automation_version_latest_number(tx.conn(), run.automation_id)? else {
         return Ok(TakenUp::Same);
     };
-    if run.automation_version.is_some_and(|pointed| pointed >= saved.version) {
+    if run.automation_version.is_some_and(|pointed| pointed >= saved) {
         return Ok(TakenUp::Same);
     }
     let refused = match checked_saved(tx.conn(), &run, startable, models, default_agent) {

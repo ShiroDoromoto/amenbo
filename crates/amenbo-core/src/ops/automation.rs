@@ -2842,7 +2842,7 @@ pub fn version_add(tx: &WriteTx<'_>, automation_id: i64) -> Result<AutomationVer
     let automation = live_automation(tx, automation_id)?;
     let conn = tx.conn();
     let picture = Picture::read(conn, &automation)?;
-    let version = read::automation_version_latest(conn, automation_id)?.map_or(1, |v| v.version + 1);
+    let version = read::automation_version_latest_number(conn, automation_id)?.map_or(1, |v| v + 1);
     let now = Timestamp::now();
     let saved = AutomationVersion {
         id: read::next_id(conn, "automation_version")?,
@@ -11399,6 +11399,46 @@ mod tests {
             assert_eq!(latest.map(|v| v.version), Some(2));
             assert_eq!(saved::<AutomationPlacement>(&first.placements).len(), 1, "the first stays as saved");
         });
+    }
+
+    /// **The newest version is read as one row, however many are kept** (`AMB-D-1282`): the watch asks
+    /// for it every round and a run's top-up asks for it again, and every version carries the whole
+    /// definition. Its number alone is likewise one row.
+    #[test]
+    fn the_newest_version_is_one_row_however_many_are_kept() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let mut engine = crate::ops::test_support::new_engine();
+        let rows = std::sync::Arc::new(AtomicUsize::new(0));
+        let count = rows.clone();
+        engine
+            .conn_mut()
+            .trace_v2(
+                rusqlite::trace::TraceEventCodes::SQLITE_TRACE_ROW,
+                Some(move |_: rusqlite::trace::TraceEvent<'_>| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }),
+            )
+            .expect("trace");
+        let tx = engine.write().expect("write transaction");
+        let automation = mk_automation(&tx);
+        mk_placed(&tx, &automation, "点検");
+        for _ in 0..81 {
+            version_add(&tx, automation.id).expect("save");
+        }
+
+        rows.store(0, Ordering::SeqCst);
+        let latest = read::automation_version_latest(tx.conn(), automation.id).expect("read");
+        assert_eq!(rows.load(Ordering::SeqCst), 1, "the newest of 81 versions");
+        assert_eq!(latest.map(|v| v.version), Some(81));
+
+        rows.store(0, Ordering::SeqCst);
+        let number = read::automation_version_latest_number(tx.conn(), automation.id).expect("read");
+        assert_eq!(rows.load(Ordering::SeqCst), 1, "the newest number of 81 versions");
+        assert_eq!(number, Some(81));
+
+        let never_saved = automation.id + 1;
+        assert!(read::automation_version_latest(tx.conn(), never_saved).expect("read").is_none());
+        assert_eq!(read::automation_version_latest_number(tx.conn(), never_saved).expect("read"), None);
     }
 
     /// Deleting an automation takes the versions saved of it.

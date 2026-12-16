@@ -190,7 +190,7 @@ fn draft_saved(tx: &WriteTx<'_>, automation: &crate::model::Automation) -> Resul
     if automation.archived || automation.export_only {
         return Ok(());
     }
-    let saved = read::automation_version_latest(tx.conn(), automation.id)?.is_some();
+    let saved = read::automation_version_latest_number(tx.conn(), automation.id)?.is_some();
     if !saved || crate::ops::automation::unsaved(tx.conn(), automation.id)? {
         crate::ops::automation::version_add(tx, automation.id)?;
     }

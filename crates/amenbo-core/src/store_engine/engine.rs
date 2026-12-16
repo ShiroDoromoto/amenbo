@@ -331,9 +331,9 @@ impl StoreEngine {
         &self.conn
     }
 
-    /// The connection to install a hook on — for a test that counts the statements a read runs.
-    #[cfg(test)]
-    pub(crate) fn conn_mut(&mut self) -> &mut Connection {
+    /// The connection to install a hook on — for a test that counts the statements a read runs, here or
+    /// in the app.
+    pub fn conn_mut(&mut self) -> &mut Connection {
         &mut self.conn
     }
 

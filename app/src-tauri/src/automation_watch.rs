@@ -1113,4 +1113,208 @@ mod tests {
         assert_eq!(again.connection, first.connection);
         assert_ne!(again.data_version, first.data_version, "the commit was seen and the run asked again");
     }
+
+    /// **Runs the look passes by without acting on**, `n` of each kind, in a store of their own: runs held
+    /// in the built-in that waits, with a long time left; runs whose script step a thread still waits
+    /// for; and runs about to open a step, with nothing newer saved to take up.
+    struct Passed {
+        held: Vec<i64>,
+        script: Vec<i64>,
+        before: Vec<i64>,
+    }
+
+    /// The step under way of a run [`seed_runs`] put down.
+    fn step_of(run: i64) -> i64 {
+        run * 10
+    }
+
+    /// **A store of `n` runs of each kind** ([`Passed`]), written as rows. The version the runs point at
+    /// is not saved here, so a step under way reads as neither a wait nor a script: what the watch keeps
+    /// of each is set after the first look ([`looks_at`]). A script step started a minute ago, so it is
+    /// old enough to be asked whether anybody waits for it.
+    fn seed_runs(n: usize) -> Passed {
+        let tmp = amenbo_scratch::scratch("automation-watch-scaling");
+        std::env::set_var("AMENBO_HOME", &tmp);
+        drop(amenbo_core::Store::open().unwrap());
+        let n = i64::try_from(n).unwrap();
+        let passed = Passed {
+            held: (0..n).map(|i| 92_000 + i).collect(),
+            script: (0..n).map(|i| 93_000 + i).collect(),
+            before: (0..n).map(|i| 94_000 + i).collect(),
+        };
+        let now = amenbo_core::time::Timestamp::now();
+        let ago = amenbo_core::time::Timestamp(now.0 - chrono::Duration::minutes(1));
+        let mut sql = String::from(
+            "BEGIN;
+             INSERT INTO project (id, name, default_view) VALUES (92, 'Alice', 'list');
+             INSERT INTO automation (id, project_id, name) VALUES (92, 92, 'Build');",
+        );
+        for &run in passed.held.iter().chain(&passed.script).chain(&passed.before) {
+            sql += &format!(
+                "INSERT INTO automation_run (id, automation_id, project_id, status, started_at, automation_version)
+                     VALUES ({run}, 92, 92, 'running', '{}', 3);",
+                now.to_rfc3339_z()
+            );
+        }
+        for (runs, at) in [(&passed.held, now), (&passed.script, ago)] {
+            for &run in runs {
+                sql += &format!(
+                    "INSERT INTO automation_run_step
+                         (id, run_id, seq, status, started_at, automation_version, placement_id, step_id)
+                         VALUES ({}, {run}, 1, 'running', '{}', 3, 77, 5);",
+                    step_of(run),
+                    at.to_rfc3339_z()
+                );
+            }
+        }
+        let now = now.to_rfc3339_z();
+        sql += &format!(
+            "UPDATE project SET created_at = '{now}', updated_at = '{now}';
+             UPDATE automation SET created_at = '{now}', updated_at = '{now}';
+             UPDATE automation_run SET created_at = started_at, updated_at = started_at;
+             UPDATE automation_run_step SET created_at = started_at, updated_at = started_at;
+             COMMIT;"
+        );
+        let paths = amenbo_core::config::Paths::resolve().unwrap();
+        rusqlite::Connection::open(&paths.store_file).unwrap().execute_batch(&sql).unwrap();
+        passed
+    }
+
+    /// **One look at the runs**, as [`advance`] takes it at each, up to where it would act: a run with
+    /// a step under way is asked whether its wait is over ([`crate::automation::time_has_come`], as
+    /// [`crate::automation::time_up`] asks it) and whether its script step has nobody waiting for it
+    /// ([`crate::automation::nobody_waits_for`], as [`crate::automation::script_left`] asks it); a run
+    /// about to open a step, whether it has a newer saved version to take up first
+    /// ([`KeptRuns::newer_to_take_up`], before [`crate::automation::take_up_newer`]). Every one answers
+    /// no, so nothing here needs the app's handle.
+    fn look(kept: &mut KeptRuns, passed: &Passed) {
+        for &run in passed.held.iter().chain(&passed.script) {
+            let step = read(|store| kept.under_way(store, run)).unwrap().expect("a step under way");
+            assert!(!crate::automation::time_has_come(&step), "run {run}: no wait is over");
+            assert_eq!(crate::automation::nobody_waits_for(run, &step).unwrap(), None, "run {run}: nothing is left");
+        }
+        let def = amenbo_core::model::AutomationRunDef::default();
+        for &run in &passed.before {
+            let newer = read_counted(|store, connection| kept.newer_to_take_up(store, connection, run, &def)).unwrap();
+            assert!(!newer, "run {run}: nothing newer is saved");
+        }
+    }
+
+    /// **What one look cost**, counted on this thread and on the connection the look reads through.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct LookCost {
+        /// The statements run through the look's connection — a trigger's own are part of the one that
+        /// fired it.
+        statements: usize,
+        /// Stores opened.
+        store_opens: u64,
+        /// Connections the look opened in place of the one it keeps ([`Held`]'s `opened`).
+        reconnects: u64,
+        /// Step definitions looked up.
+        def_lookups: u64,
+    }
+
+    /// Count the statements run through the look's connection from here on.
+    fn traced() -> Arc<std::sync::atomic::AtomicUsize> {
+        use rusqlite::trace::{TraceEvent, TraceEventCodes};
+        let statements = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = statements.clone();
+        let mut held = held();
+        let store = held.store.as_mut().expect("the look's connection is open");
+        store
+            .read_model_mut()
+            .conn_mut()
+            .trace_v2(
+                TraceEventCodes::SQLITE_TRACE_STMT,
+                Some(move |event: TraceEvent<'_>| {
+                    let TraceEvent::Stmt(_, sql) = event else { return };
+                    // A trigger's statements are announced as a comment naming it.
+                    if !sql.starts_with("--") {
+                        counted.fetch_add(1, Ordering::Relaxed);
+                    }
+                }),
+            )
+            .unwrap();
+        statements
+    }
+
+    /// Stop counting on the look's connection.
+    fn untraced() {
+        let mut held = held();
+        if let Some(store) = held.store.as_mut() {
+            let none: Option<fn(rusqlite::trace::TraceEvent<'_>)> = None;
+            store.read_model_mut().conn_mut().trace_v2(rusqlite::trace::TraceEventCodes::empty(), none).unwrap();
+        }
+    }
+
+    /// **Two looks at a store of `n` runs of each kind**, after the first that reads what each step is,
+    /// with nothing written between them.
+    fn looks_at(n: usize) -> [LookCost; 2] {
+        let passed = seed_runs(n);
+        let waited: Vec<crate::automation::WaitedFor> =
+            passed.script.iter().map(|run| crate::automation::WaitedFor::start(step_of(*run))).collect();
+        let mut kept = KeptRuns::default();
+        look(&mut kept, &passed);
+        // What the first look kept is what a saved version's wait and script step would have it be.
+        let until = amenbo_core::time::Timestamp(amenbo_core::time::Timestamp::now().0 + chrono::Duration::hours(1));
+        for (runs, standing) in [
+            (&passed.held, amenbo_core::ops::automation_builtin::Standing { held_until: Some(until), script: false }),
+            (&passed.script, amenbo_core::ops::automation_builtin::Standing { held_until: None, script: true }),
+        ] {
+            for run in runs {
+                kept.steps.get_mut(run).expect("the step is kept").standing = standing;
+            }
+        }
+
+        let statements = traced();
+        let cost = |kept: &mut KeptRuns| {
+            let before = (
+                statements.load(Ordering::Relaxed),
+                amenbo_core::perf::store_opens(),
+                held().opened,
+                amenbo_core::perf::def_lookups(),
+            );
+            look(kept, &passed);
+            LookCost {
+                statements: statements.load(Ordering::Relaxed) - before.0,
+                store_opens: amenbo_core::perf::store_opens() - before.1,
+                reconnects: held().opened - before.2,
+                def_lookups: amenbo_core::perf::def_lookups() - before.3,
+            }
+        };
+        let costs = [cost(&mut kept), cost(&mut kept)];
+        untraced();
+        drop(waited);
+        costs
+    }
+
+    /// **A look costs each run the same, however many runs there are** (`AMB-D-1282`): with 1, 10 and 30
+    /// runs of each kind, a look that finds every wait still running, every script step still waited
+    /// for and nothing newer saved runs as many statements for each run, opens no store and no
+    /// connection in place of the one it keeps, and looks no definition up — nothing was written since
+    /// the look before.
+    #[test]
+    fn a_look_costs_each_run_the_same_however_many_runs_there_are() {
+        let _env = crate::commands::tests::env_guard();
+        let all = [1, 10, 30].map(|n| (3 * n, looks_at(n)));
+
+        for (runs, looks) in &all {
+            assert_eq!(looks[0], looks[1], "{runs} runs: two looks with nothing written between are alike");
+            let look = looks[0];
+            assert!(look.statements >= *runs, "{runs} runs: each run is read through the look's connection: {look:?}");
+            assert_eq!(look.store_opens, 0, "{runs} runs: nothing was written, so no store is opened");
+            assert_eq!(look.reconnects, 0, "{runs} runs: the look reads through the connection it keeps");
+            assert_eq!(look.def_lookups, 0, "{runs} runs: nothing was written, so no definition is looked up");
+        }
+        for pair in all.windows(2) {
+            let ((fewer, a), (more, b)) = (pair[0], pair[1]);
+            assert_eq!(
+                a[0].statements * more,
+                b[0].statements * fewer,
+                "a look costs a run alike with {fewer} runs and {more}: {:?} {:?}",
+                a[0],
+                b[0]
+            );
+        }
+    }
 }

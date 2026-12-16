@@ -736,6 +736,12 @@ impl Store {
         &self.engine
     }
 
+    /// The read-model, to install a hook on its connection ([`StoreEngine::conn_mut`]) — for a test that
+    /// counts the statements a read runs.
+    pub fn read_model_mut(&mut self) -> &mut StoreEngine {
+        &mut self.engine
+    }
+
     /// This store's content-addressed blob store, rooted at `<store>/blobs`. The bytes behind
     /// `blob`-mode attachments live here, out-of-band from the engine truth source; the directories
     /// are created lazily on first ingest.

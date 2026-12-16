@@ -17,9 +17,11 @@
 //! **The first version takes no input** and waits as it always did: the moment it was opened, plus the
 //! settings. A run whose step was read from it keeps that (`AMB-D-1000`, `AMB-D-1219`).
 //!
-//! **What ends it is the thread that keeps runs going**, which asks whether the time has come
-//! ([`super::automation_builtin::due`]) on the look it already takes at a run with a step under way, and
-//! reports the step done ([`super::automation_builtin::time_up`]). From that report on it is the road
+//! **What ends it is the thread that keeps runs going**, which reads when its time comes once the step
+//! is opened ([`super::automation_builtin::standing`]), compares it with the clock on the look it
+//! already takes at a run with a step under way, and reports the step done
+//! ([`super::automation_builtin::time_up`]), which asks again whether it is due
+//! ([`super::automation_builtin::due`]). From that report on it is the road
 //! an agent's report takes: a pause asked for while it waited takes hold as it ends, and a stop ends it
 //! at once. **Closing the app does not end it**: the next start's sweep, which stops every other run
 //! caught `running`, leaves a run waiting here as it is ([`super::automation_stop::sweep`]), and the
@@ -295,7 +297,8 @@ mod tests {
             assert_eq!(step.status, AutomationRunStepStatus::Running);
             assert_eq!(step.exit_id, None, "nothing reported yet");
             // Under way with nothing running it is its right shape, and not a script's left behind.
-            assert!(crate::ops::automation_report::script_under_way(tx.conn(), run.id).expect("read").is_none());
+            let standing = crate::ops::automation_builtin::standing(tx.conn(), &step).expect("read");
+            assert!(!standing.script);
             let until = held_until(tx.conn(), &step).expect("until").expect("a wait holds");
             let started = step.started_at.expect("started");
             assert_eq!(until.0 - started.0, Duration::seconds(90));

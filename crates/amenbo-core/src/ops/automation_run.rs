@@ -6582,6 +6582,7 @@ pub fn def_at(conn: &Connection, run_id: i64, at: RunDefKey) -> Result<Option<Au
 
 /// **The step one execution ran**, as its run reads it ([`def_at`]).
 pub fn def_of(conn: &Connection, step: &AutomationRunStep) -> Result<Option<AutomationRunDef>> {
+    crate::perf::count_def_lookup();
     def_at(conn, step.run_id, step.def_key())
 }
 

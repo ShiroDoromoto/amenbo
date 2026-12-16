@@ -1897,6 +1897,20 @@ pub const STEPS: &[Step] = &[
              CREATE INDEX IF NOT EXISTS automation_run_by_launch ON automation_run(launch_id);",
         ),
     },
+    Step {
+        to: 175,
+        name: "index a stretch of a run's steps by the stretch, and a task's decisions by the task",
+        // `AMB-D-1282`. Opening a step reads the steps before it in the stretch of the run it is on, and
+        // the search for the tasks a free seat may take asks of every task whether a decision linked to
+        // it is still open; unindexed each read scans every step every run has taken, or every link ever
+        // drawn. Both columns are there from their table's first shape, so the indexes are declared in
+        // `schema::EXTRA_SQL` as well, as at v174. No row is touched. The statements are repeated in
+        // frozen text rather than referenced, as every step's are.
+        apply: Apply::Sql(
+            "CREATE INDEX IF NOT EXISTS automation_run_step_by_run_task ON automation_run_step(run_task_id, seq); \
+             CREATE INDEX IF NOT EXISTS decision_task_link_by_task ON decision_task_link(task_id);",
+        ),
+    },
 ];
 
 /// v173: `automation_trigger.met_while_held_at`, when a look last found a trigger would have started but
@@ -17709,6 +17723,29 @@ mod tests {
         let engine = current_store(&dir);
 
         assert_eq!(v174_indexes_missing(&engine), Vec::<&str>::new());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// v175: a store from before it seeks a stretch of a run's steps by the stretch and a task's decisions
+    /// by the task, rather than scanning each table for every read.
+    #[test]
+    fn a_stretchs_steps_and_a_tasks_decisions_are_indexed_from_v175() {
+        let dir = scratch("run-task-and-decision-link-indexes");
+        let engine = store_at(&dir, 174);
+
+        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+
+        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        let plan = |sql: &str| -> String {
+            let mut stmt = engine.conn().prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let rows = stmt.query_map([], |r| r.get::<_, String>(3)).unwrap();
+            rows.map(|r| r.unwrap()).collect::<Vec<_>>().join("\n")
+        };
+        let steps = plan("SELECT * FROM automation_run_step WHERE run_task_id = 1 ORDER BY seq, id");
+        assert!(steps.contains("automation_run_step_by_run_task"), "a stretch's steps are sought by it: {steps}");
+        assert!(!steps.contains("TEMP B-TREE"), "and come back in order off the index: {steps}");
+        let links = plan("SELECT decision_id FROM decision_task_link WHERE task_id = 1");
+        assert!(links.contains("decision_task_link_by_task"), "a task's decisions are sought by the task: {links}");
         std::fs::remove_dir_all(&dir).ok();
     }
 

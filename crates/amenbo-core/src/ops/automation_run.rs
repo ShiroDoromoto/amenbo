@@ -1635,9 +1635,10 @@ fn leaves_task_open(
             continue;
         }
         let def = &defs[&placement.id];
+        let never = never_taken(conn, pic, placement, def)?;
         let mut lines = Vec::new();
         for exit in def.action_exits() {
-            if Some(exit.name.as_str()) == never_taken(conn, pic, placement, def)? {
+            if Some(exit.name.as_str()) == never {
                 continue;
             }
             if hands_on_taken(def, exit.id) {
@@ -6084,8 +6085,11 @@ fn assembled(
     default_agent: Option<&str>,
 ) -> Result<(Vec<AutomationRunDef>, Option<Watch>)> {
     #[cfg(test)]
-    if !conn.is_autocommit() {
-        ASSEMBLED_IN_A_TRANSACTION.with(|n| n.set(n.get() + 1));
+    {
+        ASSEMBLED.with(|n| n.set(n.get() + 1));
+        if !conn.is_autocommit() {
+            ASSEMBLED_IN_A_TRANSACTION.with(|n| n.set(n.get() + 1));
+        }
     }
     let saved = read::automation_version_at(conn, automation_id, version)?.ok_or_else(|| {
         Error::not_found(format!("version {version} of automation '{automation_id}' not found"))
@@ -6284,9 +6288,17 @@ pub(crate) fn assembled_in_a_transaction() -> u64 {
     ASSEMBLED_IN_A_TRANSACTION.with(std::cell::Cell::get)
 }
 
+/// How many definitions were assembled on this thread, with a transaction open or not — for a test that
+/// a look at the runs that follows no write reads what was kept rather than assembling it again.
+#[cfg(test)]
+pub(crate) fn assemblies() -> u64 {
+    ASSEMBLED.with(std::cell::Cell::get)
+}
+
 #[cfg(test)]
 thread_local! {
     static ASSEMBLED_IN_A_TRANSACTION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static ASSEMBLED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// What one assembled definition is kept under ([`run_defs`]).

@@ -1,0 +1,524 @@
+//! **What an automation reads for each of its runs stays the same, however many runs go at once**
+//! (`AMB-D-1282`). Runs go side by side (`AMB-D-1145`), and the watch, the steps they open, the next run
+//! a launch is given and the launch's pane all go over every one of them, again and again. So the work
+//! each of them costs is measured here with 1, 10 and 30 runs in the store, by what no machine's speed
+//! moves: the statements SQLite is handed, the definitions assembled, and the plan of each statement.
+//!
+//! **The store grows with the runs**, as one that has been used grows: each automation keeps as many
+//! saved versions as there are runs, and the axis its runs are split by holds as many values. A read
+//! that went over every version kept, or over every way out of a split, would cost a run more the more
+//! runs there are, and the counts below would part.
+//!
+//! An automation holds at most [`PER_LAUNCH`] of the runs, so 30 of them stand in six automations, each
+//! with its own launch (`AMB-D-1122`). A run's own work — the watch's look at it, the step it opens, its
+//! card — is the same for each run, so it is compared run for run across 1, 10 and 30. What a launch
+//! reads to be given its next run is shared by the runs in it: with 10 and 30 runs every launch holds
+//! as many, so the two are compared run for run; the one run alone in its launch pays all of that by
+//! itself, so 10 runs may cost each less than it does, never more.
+//!
+//! Statements the store issues on its own as a write commits — the change feed, trimmed every few
+//! hundred rows written, and the pragmas that hand pages back — are not the automation's, and are not
+//! counted.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use rusqlite::trace::{TraceEvent, TraceEventCodes};
+
+use crate::model::{
+    ActorKind, Automation, AutomationPictureOwner, DimensionAppliesTo, DimensionCardinality, DimensionRole,
+    RunDefKey,
+};
+use crate::ops::automation::{self, EdgeTarget, NewAutomation, NewRole};
+use crate::ops::automation_builtin_split::UNSORTED;
+use crate::ops::automation_builtin_take::TAKEN;
+use crate::ops::automation_run::{self, nothing_asked, Launcher, Waiting};
+use crate::ops::automation_step::Opened;
+use crate::ops::dimension::{self, NewDimension};
+use crate::ops::test_support::{give_to, launch_saved, mk_closed_after, mk_project, mk_task_in, open, room_for, start_at};
+use crate::query::LISTED_IN_ROLES;
+use crate::store_engine::{read, StoreEngine, WriteTx};
+use crate::time::Timestamp;
+
+/// The most runs one automation holds here — one fewer than a role may hold (`AMB-D-1122`), so a seat
+/// is left free for the launch to be given one more run.
+const PER_LAUNCH: usize = 5;
+
+/// **What SQLite was handed**, as the connection's trace reports it.
+#[derive(Default)]
+struct Tally {
+    /// The statements run — a trigger's own statements are part of the one that fired it.
+    statements: usize,
+    /// The rows read of the saved versions of automations — one for the newest, however many are kept.
+    versions_read: usize,
+    /// Each statement run, as it was written, with one run of it with its values in — for its plan.
+    seen: BTreeMap<String, String>,
+}
+
+/// Whether a statement is one the store issues on its own as a write commits, rather than the
+/// automation's.
+fn the_stores_own(sql: &str) -> bool {
+    let sql = sql.trim_start();
+    sql.starts_with("PRAGMA")
+        || ["change_feed", "feed_reader", "store_meta"].iter().any(|table| sql.contains(table))
+}
+
+/// Whether a statement reads the table of saved versions of automations.
+fn reads_versions(sql: &str) -> bool {
+    sql.contains("FROM automation_version ") || sql.ends_with("FROM automation_version")
+}
+
+/// What one part of the work cost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Cost {
+    statements: usize,
+    versions_read: usize,
+    /// Definitions assembled, with a transaction open or not.
+    assembled: u64,
+}
+
+/// **Runs standing in a store on disk**, every one of them waiting for its agent's step to be opened.
+/// On disk, so what is assembled is kept as it is for the app ([`automation_run::run_defs`]).
+struct Scene {
+    engine: StoreEngine,
+    tally: Arc<Mutex<Tally>>,
+    project: i64,
+    /// Each automation, with the role its runs sit in and its launch.
+    launches: Vec<(Automation, i64, i64)>,
+    runs: Vec<i64>,
+}
+
+impl Scene {
+    fn new(runs: usize) -> Scene {
+        let dir = amenbo_scratch::scratch("automation-scaling");
+        let mut engine = StoreEngine::open(&dir.join("store.db")).expect("a store on disk");
+        // Taking a task and opening steps queue activity lines, which a store without a ledger refuses.
+        engine.keep_activity_in(dir.join("activity.jsonl"));
+        let tally = traced(&mut engine);
+        let project = write(&engine, |tx| mk_project(tx, "amenbo"));
+        let mut scene = Scene { engine, tally, project, launches: Vec::new(), runs: Vec::new() };
+        let mut left = runs;
+        while left > 0 {
+            let here = left.min(PER_LAUNCH);
+            left -= here;
+            scene.launch(here, runs);
+        }
+        scene
+    }
+
+    /// **One automation with `here` runs going in one launch**, each stood before its agent's step, the
+    /// automation saved `versions` times and split by an axis of `versions` values.
+    fn launch(&mut self, here: usize, versions: usize) {
+        let n = self.launches.len();
+        let (automation, role) = write(&self.engine, |tx| picture(tx, self.project, n, here, versions));
+        let claude = ["claude".to_string()];
+        let by = Launcher {
+            default_agent: None,
+            startable: Some(&claude),
+            models: nothing_asked(),
+            workspace_open: Some(true),
+            by: Some(ActorKind::Ai),
+        };
+        let first = write(&self.engine, |tx| launch_saved(tx, automation.id, &by).expect("launch"));
+        let launch = first.launch_id.expect("a launch");
+        self.before_its_work(first.id);
+        for _ in 1..here {
+            let next = write(&self.engine, |tx| {
+                automation_run::top_up(tx, launch, &watch()).expect("top up").expect("a run in the free seat")
+            });
+            self.before_its_work(next.id);
+        }
+        self.launches.push((automation, role, launch));
+    }
+
+    /// Open the take and the split of run `run`, which the built-ins carry out on the spot, leaving it
+    /// waiting for its agent's step.
+    fn before_its_work(&mut self, run: i64) {
+        for built_in in ["take", "split"] {
+            let at = waiting_for(self.engine.conn(), run);
+            let opened = on_run(&self.engine, run, |tx| open(tx, run, at, Some(&[])).expect("open"));
+            assert!(matches!(opened, Opened::Carried { .. }), "the {built_in} is carried out, not {opened:?}");
+        }
+        self.runs.push(run);
+    }
+
+    /// What `work` cost.
+    fn cost(&self, work: impl FnOnce(&Scene)) -> Cost {
+        let before = self.counted();
+        work(self);
+        let after = self.counted();
+        Cost {
+            statements: after.statements - before.statements,
+            versions_read: after.versions_read - before.versions_read,
+            assembled: after.assembled - before.assembled,
+        }
+    }
+
+    fn counted(&self) -> Cost {
+        let tally = self.tally.lock().expect("the tally");
+        Cost { statements: tally.statements, versions_read: tally.versions_read, assembled: automation_run::assemblies() }
+    }
+
+    /// **The statements seen so far that scan a table**, each with its plan. SQLite's own tables
+    /// (`sqlite_sequence`, a row for each table) are not the store's, and a row inserted by its values
+    /// alone is left out: what its plan scans is the children a deferred foreign key would look over for
+    /// a violation the new row settles, which SQLite skips while none is outstanding ([`inserts_values`]).
+    fn scans(&self) -> Vec<String> {
+        let seen: Vec<String> = self.tally.lock().expect("the tally").seen.values().cloned().collect();
+        let conn = self.engine.conn();
+        let tables: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT GLOB 'sqlite_*'")
+            .expect("prepare")
+            .query_map([], |r| r.get(0))
+            .expect("the tables")
+            .collect::<rusqlite::Result<_>>()
+            .expect("the tables");
+        let mut scans = Vec::new();
+        for sql in seen.into_iter().filter(|sql| !inserts_values(sql)) {
+            let plan: Vec<String> = conn
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap_or_else(|e| panic!("{e}: {sql}"))
+                .query_map([], |r| r.get::<_, String>(3))
+                .expect("the plan")
+                .collect::<rusqlite::Result<_>>()
+                .expect("the plan");
+            let scanned = plan.iter().filter_map(|line| line.trim_start().strip_prefix("SCAN ")).any(|what| {
+                let name = what.split_whitespace().next().unwrap_or_default();
+                tables.iter().any(|table| table == name) || aliased(&sql, name, &tables)
+            });
+            if scanned {
+                scans.push(format!("{sql}\n  {}", plan.join("\n  ")));
+            }
+        }
+        scans
+    }
+}
+
+/// Whether `sql` inserts a row by its values alone, reading no table for them — as a record's row is
+/// first written holding its id ([`StoreEngine::set_field`]).
+fn inserts_values(sql: &str) -> bool {
+    sql.trim_start().starts_with("INSERT") && !sql.contains("SELECT")
+}
+
+/// Whether `name` is what `sql` calls one of `tables` by (`FROM automation_action a`).
+fn aliased(sql: &str, name: &str, tables: &[String]) -> bool {
+    let words: Vec<&str> = sql.split_whitespace().collect();
+    words.windows(2).any(|w| w[1] == name && tables.iter().any(|t| t == w[0]))
+        || words.windows(3).any(|w| w[2] == name && w[1].eq_ignore_ascii_case("AS") && tables.iter().any(|t| t == w[0]))
+}
+
+/// Count what the engine's connection is handed from here on ([`Tally`]).
+fn traced(engine: &mut StoreEngine) -> Arc<Mutex<Tally>> {
+    let tally = Arc::new(Mutex::new(Tally::default()));
+    let kept = tally.clone();
+    engine
+        .conn_mut()
+        .trace_v2(
+            TraceEventCodes::SQLITE_TRACE_STMT | TraceEventCodes::SQLITE_TRACE_ROW,
+            Some(move |event: TraceEvent<'_>| {
+                let mut tally = kept.lock().expect("the tally");
+                match event {
+                    TraceEvent::Stmt(stmt, sql) => {
+                        // A trigger's statements are announced as a comment naming it.
+                        if sql.starts_with("--") || the_stores_own(sql) {
+                            return;
+                        }
+                        tally.statements += 1;
+                        tally
+                            .seen
+                            .entry(sql.to_string())
+                            .or_insert_with(|| stmt.expanded_sql().unwrap_or_else(|| sql.to_string()));
+                    }
+                    TraceEvent::Row(stmt) if reads_versions(&stmt.sql()) => {
+                        tally.versions_read += 1;
+                    }
+                    _ => {}
+                }
+            }),
+        )
+        .expect("trace");
+    tally
+}
+
+/// One write transaction, committed.
+fn write<T>(engine: &StoreEngine, f: impl FnOnce(&WriteTx<'_>) -> T) -> T {
+    let tx = engine.write().expect("write transaction");
+    let out = f(&tx);
+    tx.commit().expect("commit");
+    out
+}
+
+/// **One write on run `run`**, as the store writes one ([`automation_run::take_defs`]): what it reads of
+/// the run's definitions is taken before the transaction opens.
+fn on_run<T>(engine: &StoreEngine, run: i64, f: impl FnOnce(&WriteTx<'_>) -> T) -> T {
+    let taken = automation_run::take_defs(engine.conn(), run).expect("take the definitions");
+    taken.hand_in(|| write(engine, f))
+}
+
+/// The step run `run` waits to have opened.
+fn waiting_for(conn: &rusqlite::Connection, run: i64) -> RunDefKey {
+    let Waiting::Step(def) = automation_run::next_def(conn, run).expect("next") else {
+        panic!("run {run} waits for a step");
+    };
+    def.key()
+}
+
+/// Who the watch starts a run as ([`automation_run::top_up`]).
+fn watch() -> Launcher<'static> {
+    Launcher { default_agent: None, startable: None, models: nothing_asked(), workspace_open: None, by: None }
+}
+
+/// **An automation whose role takes a task, splits it by an axis and hands it to an agent**, with room
+/// for `runs` runs and a task waiting for each, saved `versions` times over and split by an axis of
+/// `versions` values. A task holds no value, so it leaves the split by [`UNSORTED`]. A second role,
+/// with no task of its own, starts at another take: a launch's search for tasks goes over every role
+/// with a free seat. Answered with the role the runs sit in.
+fn picture(tx: &WriteTx<'_>, project: i64, n: usize, runs: usize, versions: usize) -> (Automation, i64) {
+    let on = AutomationPictureOwner::Automation;
+    let automation = automation::add(
+        tx,
+        project,
+        NewAutomation {
+            name: format!("走らせる{n}"),
+            failures_to: Some(crate::model::FailuresTo::Human),
+            ..Default::default()
+        },
+    )
+    .expect("automation");
+    let axis = dimension::add(
+        tx,
+        project,
+        NewDimension {
+            name: format!("分け方{n}"),
+            notes: String::new(),
+            cardinality: DimensionCardinality::Single,
+            ordered: true,
+            role: DimensionRole::None,
+            show_on_card: false,
+            required: false,
+            applies_to: DimensionAppliesTo::Both,
+            sequential: false,
+            slug: None,
+        },
+    )
+    .expect("axis")
+    .id;
+    for value in 0..versions {
+        dimension::value_add(tx, axis, &format!("値{value}"), None).expect("value");
+    }
+    let take = crate::ops::automation_builtin::action(tx, "take_task").expect("the built-in that takes a task");
+    let taken = automation::placement_add(tx, automation.id, take.id).expect("place the take");
+    let split = crate::ops::automation_builtin_split::action(tx, axis).expect("the split");
+    let split = automation::placement_add(tx, automation.id, split.id).expect("place the split");
+    // Saved, so the version stands on what nobody writes on any more and what is assembled of it is kept.
+    let work = automation::action_from_prompt(tx, Some(project), automation::NewStep::new("work", "work on it"), &[], &[])
+        .expect("the agent's action");
+    automation::action_save(tx, work.id).expect("save the action");
+    let step = work.entry_step_id.expect("an entry step");
+    let work = automation::placement_add(tx, automation.id, work.id).expect("place it");
+    automation::placement_step_set(tx, work.id, step, "claude", None).expect("who carries it out");
+    automation::edge_add(tx, on, taken.id, Some(TAKEN), EdgeTarget::Go(split.id), None).expect("take → split");
+    automation::edge_add(tx, on, split.id, Some(UNSORTED), EdgeTarget::Go(work.id), None).expect("split → work");
+    mk_closed_after(tx, &automation, work.id, None);
+    let role = start_at(tx, automation.id, taken.id);
+
+    let other = automation::placement_add(tx, automation.id, take.id).expect("place the other take");
+    automation::edge_add(tx, on, other.id, Some(TAKEN), EdgeTarget::Go(split.id), None).expect("take → split");
+    let new = NewRole { name: "ほか".into(), entry_placement_id: Some(other.id), ..NewRole::default() };
+    let other_role = automation::role_add(tx, automation.id, new).expect("the other role");
+    // A seat more than there are runs, so the launch has room for one more; the other role keeps its one.
+    let headcount = u32::try_from(runs + 1).expect("a headcount") + other_role.headcount;
+    room_for(tx, automation.id, headcount);
+    for _ in 0..versions {
+        automation::version_add(tx, automation.id).expect("save");
+    }
+
+    for t in 0..runs {
+        let task = mk_task_in(tx, &format!("やること{n}-{t}"), Some(project));
+        crate::ops::task::set_assignee(tx, task, Some(ActorKind::Ai), ActorKind::Ai).expect("give it to the AI");
+        give_to(tx, task, role);
+    }
+    let automation = read::automation(tx.conn(), automation.id).expect("read").expect("automation");
+    (automation, role)
+}
+
+/// What each part of the work cost in one store.
+#[derive(Debug)]
+struct Costs {
+    runs: usize,
+    launches: usize,
+    /// The watch's look at each run while a step stands, twice over with nothing written between.
+    looks: [Cost; 2],
+    /// Opening each run's agent's step, as the watch opens one.
+    opened: Cost,
+    /// Reading once what each step under way is.
+    standing: Cost,
+    /// The run's card on the launch's pane.
+    cards: Cost,
+    /// Asking which launches may be given one more run.
+    due: Cost,
+    /// Giving each of them one.
+    topped_up: Cost,
+    /// The searches for tasks while asking, and while giving.
+    searched: [usize; 2],
+    scans: Vec<String>,
+}
+
+/// **Walk the runs of a store of `runs` through what the app does with them**, and say what each part
+/// cost ([`Costs`]).
+fn costs(runs: usize) -> Costs {
+    let scene = Scene::new(runs);
+    // What the scene was built with is not what is measured: the plans are of what follows.
+    scene.tally.lock().expect("the tally").seen.clear();
+
+    let opened = scene.cost(|scene| {
+        for &run in &scene.runs {
+            let at = waiting_for(scene.engine.conn(), run);
+            let claude = ["claude".to_string()];
+            let opened = on_run(&scene.engine, run, |tx| open(tx, run, at, Some(&claude)).expect("open"));
+            assert!(matches!(opened, Opened::Ready(_)), "the agent's step is opened, not {opened:?}");
+        }
+    });
+
+    let look = |scene: &Scene| {
+        let now = Timestamp::now();
+        for &run in &scene.runs {
+            let conn = scene.engine.conn();
+            assert!(crate::ops::automation_builtin::under_way(conn, run).expect("under way").is_some());
+            assert_eq!(crate::ops::automation_builtin::due(conn, run, now).expect("due"), None);
+            assert!(matches!(automation_run::next_def(conn, run).expect("next"), Waiting::Nothing));
+        }
+    };
+    let looks = [scene.cost(look), scene.cost(look)];
+
+    let standing = scene.cost(|scene| {
+        for &run in &scene.runs {
+            let conn = scene.engine.conn();
+            let step = crate::ops::automation_builtin::under_way(conn, run).expect("under way").expect("a step");
+            let standing = crate::ops::automation_builtin::standing(conn, &step).expect("standing");
+            assert!(!standing.script && standing.held_until.is_none(), "an agent's step");
+        }
+    });
+    // Read apart from the reading of the step it is on, which the look above counts.
+    let cards = scene.cost(|scene| {
+        for &run in &scene.runs {
+            card(scene.engine.conn(), run);
+        }
+    });
+
+    // One task more for each launch, for its free seat.
+    for (automation, role, _) in &scene.launches {
+        write(&scene.engine, |tx| {
+            let task = mk_task_in(tx, "もう一つ", Some(automation.project_id));
+            crate::ops::task::set_assignee(tx, task, Some(ActorKind::Ai), ActorKind::Ai).expect("give it to the AI");
+            give_to(tx, task, *role);
+        });
+    }
+    let launches: Vec<i64> = scene.launches.iter().map(|(_, _, launch)| *launch).collect();
+    LISTED_IN_ROLES.with(|n| n.set(0));
+    let due = scene.cost(|scene| {
+        let due = automation_run::top_ups_due(scene.engine.conn(), &launches).expect("ask");
+        assert_eq!(due.len(), scene.launches.len(), "every launch has a free seat and a task for it");
+    });
+    let asked = LISTED_IN_ROLES.with(std::cell::Cell::get);
+    LISTED_IN_ROLES.with(|n| n.set(0));
+    let topped_up = scene.cost(|scene| {
+        for &launch in &launches {
+            write(&scene.engine, |tx| {
+                automation_run::top_up(tx, launch, &watch()).expect("top up").expect("a run in the free seat")
+            });
+        }
+    });
+    let given = LISTED_IN_ROLES.with(std::cell::Cell::get);
+
+    let scans = scene.scans();
+    Costs {
+        runs,
+        launches: launches.len(),
+        looks,
+        opened,
+        standing,
+        cards,
+        due,
+        topped_up,
+        searched: [asked, given],
+        scans,
+    }
+}
+
+/// **What the launch's pane reads of one run** for its card — the reads of core the app's `run_cards`
+/// makes, in its order.
+fn card(conn: &rusqlite::Connection, run_id: i64) {
+    let run = read::automation_run(conn, run_id).expect("read").expect("the run");
+    let steps = read::automation_run_steps_of(conn, run.id).expect("steps");
+    let last = steps.last().expect("a step");
+    let def = automation_run::def_of(conn, last).expect("def").expect("the step it runs");
+    assert!(!automation_run::waits_for_person(&run, Some(last), Some(&def)));
+    let placement = read::automation_placement(conn, last.placement_id.expect("placed"))
+        .expect("read")
+        .expect("the placement");
+    read::automation_action(conn, placement.action_id).expect("read").expect("the action");
+    read::automation_run_task_last(conn, run.id).expect("read").expect("the task it is on");
+    read::project(conn, run.project_id).expect("read").expect("the project");
+    read::automation(conn, run.automation_id).expect("read").expect("the automation");
+    assert!(!automation_run::is_waiting(conn, run.id).expect("waiting"));
+    automation_run::waits_for_room(conn, run.id).expect("room");
+}
+
+/// Whether `a` and `b` cost the same for each of their runs.
+fn same_per_run(a: (Cost, usize), b: (Cost, usize)) -> bool {
+    let ((a, of_a), (b, of_b)) = (a, b);
+    a.statements * of_b == b.statements * of_a
+        && a.versions_read * of_b == b.versions_read * of_a
+        && a.assembled * of_b as u64 == b.assembled * of_a as u64
+}
+
+/// Whether `more`, of more runs, costs each of them no more than `fewer` does.
+fn no_more_per_run(fewer: (Cost, usize), more: (Cost, usize)) -> bool {
+    let ((a, of_a), (b, of_b)) = (fewer, more);
+    b.statements * of_a <= a.statements * of_b
+        && b.versions_read * of_a <= a.versions_read * of_b
+        && b.assembled * of_a as u64 <= a.assembled * of_b as u64
+}
+
+/// **A run costs the same, however many runs there are** (`AMB-D-1282`): the watch's look at it, the
+/// opening of its step, what its step is and its card are the same work for 1, 10 or 30 runs; a launch
+/// costs each of its runs no more to be given the next; a look that follows no write assembles no
+/// definition; and nothing scans a table.
+#[test]
+fn a_run_costs_the_same_however_many_runs_there_are() {
+    let all = [costs(1), costs(10), costs(30)];
+
+    for one in &all {
+        let runs = one.runs;
+        for (n, look) in one.looks.iter().enumerate() {
+            assert_eq!(look.assembled, 0, "{runs} runs, look {n}: nothing was written, so nothing is assembled");
+        }
+        assert_eq!(one.looks[0], one.looks[1], "{runs} runs: two looks with nothing written between are alike");
+        for (what, cost) in [("opening a step", one.opened), ("a card", one.cards), ("what a step is", one.standing)] {
+            assert_eq!(cost.assembled, 0, "{runs} runs, {what}: what the watch read is kept, and read again");
+        }
+        assert_eq!(one.searched, [one.launches; 2], "{runs} runs: one search for tasks a launch, whatever its roles");
+        assert!(one.scans.is_empty(), "{runs} runs: these scan a table:\n{}", one.scans.join("\n"));
+    }
+
+    for pair in all.windows(2) {
+        let (fewer, more) = (&pair[0], &pair[1]);
+        let at = |c: &Costs, cost: Cost| (cost, c.runs);
+        let between = format!("{} runs and {}", fewer.runs, more.runs);
+        for (what, a, b) in [
+            ("the watch's look", fewer.looks[0], more.looks[0]),
+            ("opening a step", fewer.opened, more.opened),
+            ("what a step is", fewer.standing, more.standing),
+            ("a card", fewer.cards, more.cards),
+        ] {
+            assert!(same_per_run(at(fewer, a), at(more, b)), "{what} costs a run alike with {between}: {a:?} {b:?}");
+        }
+        for (what, a, b) in [("asking for a run", fewer.due, more.due), ("starting it", fewer.topped_up, more.topped_up)] {
+            // Every launch holds as many runs with 10 as with 30; the one run alone in its launch with 1.
+            let alike = fewer.runs >= PER_LAUNCH;
+            let holds = if alike { same_per_run(at(fewer, a), at(more, b)) } else { no_more_per_run(at(fewer, a), at(more, b)) };
+            assert!(holds, "{what} costs a run no more with {between}: {a:?} {b:?}");
+        }
+    }
+}

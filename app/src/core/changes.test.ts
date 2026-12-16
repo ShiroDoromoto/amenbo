@@ -4,7 +4,7 @@ const invoke = vi.fn();
 vi.mock("./ipc", () => ({ invoke: (cmd: string, args?: unknown) => invoke(cmd, args) }));
 vi.mock("./snapshot", () => ({ inTauri: () => true }));
 
-import { drainChanges, foldScopes, takeChangeCursor, type ChangeRow } from "./changes";
+import { drainChanges, foldScopes, takeChangeCursor, touchesSnapshot, type ChangeRow } from "./changes";
 
 const row = (dataset: string): ChangeRow => ({ dataset, rowId: 1, op: "update" });
 
@@ -100,6 +100,29 @@ describe("foldScopes — folding datasets into invalidation scopes", () => {
     const { scopes, unknown } = foldScopes([row("task"), row("some_new_table")]);
     expect(unknown).toBe(true);
     expect(scopes.size).toBe(0); // a partial scope set would pass itself off as the whole story.
+  });
+});
+
+describe("touchesSnapshot — which scopes the snapshot is read from", () => {
+  it("a run's own tables do not touch the snapshot", () => {
+    const { scopes } = foldScopes([row("automation_run"), row("automation_run_task"), row("automation_run_step"), row("automation_run_value")]);
+    expect(scopes).toEqual(new Set(["automationRuns"]));
+    expect(touchesSnapshot(scopes)).toBe(false);
+  });
+
+  it("tasks, decisions and projects touch it, alone or mixed with the others", () => {
+    expect(touchesSnapshot(new Set(["tasks"]))).toBe(true);
+    expect(touchesSnapshot(new Set(["decisions"]))).toBe(true);
+    expect(touchesSnapshot(new Set(["projects"]))).toBe(true);
+    expect(touchesSnapshot(new Set(["automationRuns", "tasks"]))).toBe(true);
+  });
+
+  it("a scope it does not know touches the snapshot (a new scope re-reads until it is listed)", () => {
+    expect(touchesSnapshot(new Set(["someNewScope"]))).toBe(true);
+  });
+
+  it("no scopes touch nothing", () => {
+    expect(touchesSnapshot(new Set())).toBe(false);
   });
 });
 

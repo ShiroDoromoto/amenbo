@@ -206,6 +206,53 @@ describe("watchStore — while the feed can speak, refetch only the surfaces tha
     stop();
   });
 
+  it("a write to a run's tables alone refetches the `automationRuns` queries and does not read the snapshot again", async () => {
+    head = 10;
+    const fire = await boot();
+    committed(); // A run moved on in another process.
+    pages = [feed([row("automation_run_step"), row("automation_run_value"), row("automation_run")], 13)];
+    const { seen, stop } = captureReflected();
+
+    await fire();
+
+    expect(reloaded()).toBe(0);
+    expect(invalidateScopes).toHaveBeenCalledTimes(1);
+    expect(invalidateScopes).toHaveBeenCalledWith(new Set(["automationRuns"]));
+    expect(invalidateAllQueries).not.toHaveBeenCalled();
+    expect(seen.map((r) => r.reason)).toEqual(["live"]);
+    expect(emit).toHaveBeenCalledWith("store-reflected", expect.objectContaining({ snapshot: null, scopes: ["automationRuns"] }));
+
+    // The signature was carried forward: however many run writes follow, none of them reads the snapshot.
+    for (let i = 0; i < 5; i++) {
+      committed();
+      pages = [feed([row("automation_run_step")], 14 + i)];
+      await fire();
+    }
+    expect(reloaded()).toBe(0);
+    expect(invalidateAllQueries).not.toHaveBeenCalled();
+
+    // A task written after them reads the snapshot again, as before.
+    invalidateScopes.mockClear();
+    committed();
+    pages = [feed([row("task"), row("automation_run_step")], 20)];
+    await fire();
+    expect(reloaded()).toBe(1);
+    expect(invalidateScopes).toHaveBeenCalledWith(new Set(["tasks", "automationRuns"]));
+    stop();
+  });
+
+  it("a write to the task table reads the snapshot again", async () => {
+    head = 10;
+    const fire = await boot();
+    committed();
+    pages = [feed([row("task")], 11)];
+
+    await fire();
+
+    expect(reloaded()).toBe(1);
+    expect(invalidateScopes).toHaveBeenCalledWith(new Set(["tasks"]));
+  });
+
   it("thins out our own (GUI) writes — already reflected via ack, and nothing left unread on the feed", async () => {
     head = 10;
     const fire = await boot();

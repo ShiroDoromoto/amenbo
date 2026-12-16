@@ -18,9 +18,11 @@
 //! **What one look costs.** One read of the runs that are running, and one read per run of what it is
 //! waiting for — a few more where a step is under way, for whether it is a wait whose time has come
 //! (`AMB-D-983`), whether it is a script step nobody waits for (`AMB-D-1237`), and for the task it may
-//! have taken. A look is a handful of small reads on tables with tens of rows in them, through a
-//! connection the thread keeps. The one read that walks tasks — whether a launch has one to take — is
-//! used again while nothing has been committed since (`launches_to_top_up`).
+//! have taken — and one per step whose thread is waiting on a program, for whether it is still under
+//! way (`tell_steps_that_ended`), so those threads read no store themselves. A look is a handful of
+//! small reads on tables with tens of rows in them, through a connection the thread keeps. The one
+//! read that walks tasks — whether a launch has one to take — is used again while nothing has been
+//! committed since (`launches_to_top_up`).
 //!
 //! **No run waits for a task here, and no automation as a whole either** (`AMB-D-1126`). A run whose
 //! built-in would wait ends where it comes to it, and its seat is free again; the launch standing fills
@@ -56,8 +58,9 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::sync::{Condvar, Mutex, OnceLock, TryLockError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 
 use amenbo_core::ops::automation_run::{Fired, ScriptsSaid, TopUpDue, TriggerScripts, Unanswered, Waiting};
@@ -225,6 +228,97 @@ fn read_counted<T>(
     out
 }
 
+/// **The steps whose threads are waiting on a program** — a script step's, or a clean-room step's agent
+/// (`crate::automation`) — each with the flag its thread reads to know the step is no longer under way.
+///
+/// A step stops being under way however its run is ended — from the app, or force-cancelled from the
+/// CLI, another process — and its program is then stopped with every process it started (`AMB-D-1016`).
+/// The look reads whether each of them is still running through the connection it keeps
+/// ([`tell_steps_that_ended`]) and raises the flag of each that is not, so the threads open no
+/// connection of their own however many of them wait at once (`AMB-D-1282`).
+static WAITED_ON: Mutex<Vec<(i64, Arc<AtomicBool>)>> = Mutex::new(Vec::new());
+
+fn waited_on() -> std::sync::MutexGuard<'static, Vec<(i64, Arc<AtomicBool>)>> {
+    WAITED_ON.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// **A step a thread is waiting on a program for**, put down for the look to watch ([`WAITED_ON`]) for
+/// as long as it is held, and taken off when it is dropped.
+pub(crate) struct StepWaitedOn {
+    ended: Arc<AtomicBool>,
+}
+
+impl StepWaitedOn {
+    pub(crate) fn new(run_step: i64) -> Self {
+        let ended = Arc::new(AtomicBool::new(false));
+        waited_on().push((run_step, ended.clone()));
+        StepWaitedOn { ended }
+    }
+
+    /// Whether the look has found the step no longer under way. Reads only the flag: no store.
+    pub(crate) fn ended(&self) -> bool {
+        self.ended.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for StepWaitedOn {
+    fn drop(&mut self) {
+        waited_on().retain(|(_, ended)| !Arc::ptr_eq(ended, &self.ended));
+    }
+}
+
+/// **Raise the flag of each step waited on that is no longer under way**, read in one go through the
+/// look's connection. A step whose row is gone is no longer under way; one that cannot be read is
+/// taken as still running, as is every one where the store cannot be read at all — its program then
+/// runs on to its end or its timeout.
+fn tell_steps_that_ended() {
+    let steps: Vec<i64> = waited_on().iter().map(|(run_step, _)| *run_step).collect();
+    if steps.is_empty() {
+        return;
+    }
+    let ended = read(|store| {
+        let conn = store.read_model().conn();
+        Ok(no_longer_running(&steps, |run_step| {
+            amenbo_core::store_engine::read::automation_run_step(conn, run_step)
+                .map(|step| step.map(|step| step.status))
+        }))
+    });
+    match ended {
+        Ok(ended) => tell_ended(&ended),
+        Err(e) => {
+            log::warn!("the automation watch could not read whether its steps are still under way: {}", e.message_en)
+        }
+    }
+}
+
+/// Of `steps`, the ones `status` says are no longer running: not `running`, or gone. One `status`
+/// cannot answer for is left out.
+fn no_longer_running<E: std::fmt::Display>(
+    steps: &[i64],
+    mut status: impl FnMut(i64) -> Result<Option<amenbo_core::model::AutomationRunStepStatus>, E>,
+) -> Vec<i64> {
+    steps
+        .iter()
+        .copied()
+        .filter(|run_step| match status(*run_step) {
+            Ok(Some(status)) => status != amenbo_core::model::AutomationRunStepStatus::Running,
+            Ok(None) => true,
+            Err(e) => {
+                log::warn!("whether step {run_step} is still under way could not be read: {e}");
+                false
+            }
+        })
+        .collect()
+}
+
+fn tell_ended(ended: &[i64]) {
+    for (run_step, flag) in waited_on().iter() {
+        if ended.contains(run_step) {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
 /// The thread itself. It never returns: the app ending is what ends it.
 pub fn watch(app: tauri::AppHandle) {
     // Before the first look, and before anything else in this process can act on a run: what a
@@ -244,6 +338,7 @@ pub fn watch(app: tauri::AppHandle) {
     // app is answered from the store as it is now.
     let mut top_ups = None;
     loop {
+        tell_steps_that_ended();
         // A failure is not fatal and not a reason to stop looking: the store may be mid-swap, or a
         // run may have been deleted between the two reads. The next look is a second away.
         let pause = match advance(&app, &mut held, &mut asking, &mut refused, &mut top_ups) {
@@ -253,6 +348,9 @@ pub fn watch(app: tauri::AppHandle) {
                 WHILE_IDLE
             }
         };
+        // A thread waiting on a program is told its step ended no later than a second after: a look
+        // that failed does not make it wait out the idle sleep.
+        let pause = if waited_on().is_empty() { pause } else { pause.min(WHILE_GOING) };
         if sleep(pause) {
             held.clear();
             refused.clear();
@@ -739,6 +837,32 @@ fn give_up(run: i64) -> Result<(), crate::error::CmdError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_step_not_running_or_gone_is_no_longer_running_and_one_unread_is_left_running() {
+        use amenbo_core::model::AutomationRunStepStatus;
+        let ended = no_longer_running(&[1, 2, 3, 4], |run_step| match run_step {
+            1 => Ok(Some(AutomationRunStepStatus::Running)),
+            2 => Ok(Some(AutomationRunStepStatus::Done)),
+            3 => Ok(None),
+            _ => Err("busy"),
+        });
+        assert_eq!(ended, vec![2, 3]);
+    }
+
+    #[test]
+    fn a_step_told_it_ended_reads_so_and_is_taken_off_when_dropped() {
+        // Ids no other test puts down, since the list is shared by the whole process.
+        let told = StepWaitedOn::new(-9101);
+        let other = StepWaitedOn::new(-9102);
+        assert!(!told.ended());
+        tell_ended(&[-9101]);
+        assert!(told.ended());
+        assert!(!other.ended());
+        drop(told);
+        drop(other);
+        assert!(!waited_on().iter().any(|(run_step, _)| [-9101, -9102].contains(run_step)));
+    }
 
     fn asked(connection: u64, data_version: i64, launches: &[i64]) -> TopUpsAsked {
         TopUpsAsked { connection, data_version, launches: launches.to_vec() }

@@ -760,6 +760,13 @@ pub fn list(
     list_in_roles(conn, reach, params, &[])
 }
 
+#[cfg(test)]
+thread_local! {
+    /// **How many times [`list_in_roles`] was called on this thread** — what a test counts the searches a
+    /// read makes by.
+    pub(crate) static LISTED_IN_ROLES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// [`list`], of only the tasks worked under one of `roles` ([`Filter::roles`]) — of every task where
 /// `roles` is empty.
 pub(crate) fn list_in_roles(
@@ -770,6 +777,8 @@ pub(crate) fn list_in_roles(
 ) -> Result<TaskListResult> {
     use crate::store_engine::{self, TaskQuery};
 
+    #[cfg(test)]
+    LISTED_IN_ROLES.with(|n| n.set(n.get() + 1));
     let (today, now) = (time::today(), Timestamp::now());
     let mut filter = match &params.filter_expr {
         Some(e) => Filter::parse(e, today)?,

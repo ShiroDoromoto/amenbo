@@ -2566,10 +2566,16 @@ fn with_a_task<'s>(
         Some(order) => s.role_id.and_then(|id| order.iter().position(|&r| r == id)).unwrap_or(usize::MAX),
         None => 0,
     };
-    let mut next: Option<(&'s Seats, Timestamp)> = None;
+    let mut waiting: Vec<(&'s Seats, RoleWaits)> = Vec::with_capacity(seats.len());
     for &s in seats {
-        let Some(waits) = RoleWaits::at(conn, pic, s.role_id)? else { continue };
-        let Some(since) = waits.since(conn, project_id)? else { continue };
+        if let Some(waits) = RoleWaits::at(conn, pic, s.role_id)? {
+            waiting.push((s, waits));
+        }
+    }
+    let found = RoleWaits::since(conn, project_id, &waiting)?;
+    let mut next: Option<(&'s Seats, Timestamp)> = None;
+    for ((s, _), since) in waiting.into_iter().zip(found) {
+        let Some(since) = since else { continue };
         if next.is_some_and(|(best, at)| (place(best), at) <= (place(s), since)) || about_to_take(conn, s)? {
             continue;
         }
@@ -2631,21 +2637,54 @@ impl RoleWaits {
         Ok(Some(Self::Tasks { roles: role_id.into_iter().collect(), start }))
     }
 
-    /// **Since when something has waited** in `project_id` (`AMB-D-1145`) — for tasks, the earliest any
-    /// of them came to be takeable ([`crate::ops::automation_builtin::takeable_since`]); for pending
-    /// starts, when the oldest a round may take was written (`AMB-D-1260`). `None` where nothing waits
-    /// now.
-    fn since(&self, conn: &Connection, project_id: i64) -> Result<Option<Timestamp>> {
-        match self {
-            Self::Tasks { roles, start } => crate::ops::automation_builtin::takeable_since(
-                conn,
-                project_id,
-                roles,
-                start.builtin.as_deref(),
-                &start.cfg,
-            ),
-            Self::Starts { role_id } => Ok(takeable_starts(conn, *role_id)?.first().map(|p| p.created_at)),
+    /// **Since when something has waited** in `project_id` for each of `waiting`, a seat and what it
+    /// waits for (`AMB-D-1145`), in the order given — for tasks, the earliest any of them came to be
+    /// takeable ([`crate::ops::automation_builtin::takeable_since`]); for pending starts, when the oldest a
+    /// round may take was written (`AMB-D-1260`). `None` for a seat with nothing waiting now. The seats
+    /// that look for tasks with the same filter are read in one search, so a launch of many roles reads
+    /// its tasks once rather than once a role.
+    fn since(conn: &Connection, project_id: i64, waiting: &[(&Seats, Self)]) -> Result<Vec<Option<Timestamp>>> {
+        // What each seat's tasks are searched with: seats alike in it are read in the one search.
+        let looks: Vec<Option<(Option<&str>, Option<String>)>> = waiting
+            .iter()
+            .map(|(_, waits)| match waits {
+                Self::Tasks { start, .. } => Some((
+                    start.builtin.as_deref(),
+                    crate::ops::automation_builtin::looks_for(start.builtin.as_deref(), &start.cfg),
+                )),
+                Self::Starts { .. } => None,
+            })
+            .collect();
+        let mut since: Vec<Option<Timestamp>> = vec![None; waiting.len()];
+        let mut done = vec![false; waiting.len()];
+        for (i, (_, waits)) in waiting.iter().enumerate() {
+            if done[i] {
+                continue;
+            }
+            match waits {
+                Self::Tasks { start, .. } => {
+                    let alike: Vec<usize> =
+                        (i..waiting.len()).filter(|&j| !done[j] && looks[j] == looks[i]).collect();
+                    let seats: Vec<Option<i64>> = alike.iter().map(|&j| waiting[j].0.role_id).collect();
+                    let found = crate::ops::automation_builtin::takeable_since(
+                        conn,
+                        project_id,
+                        &seats,
+                        start.builtin.as_deref(),
+                        &start.cfg,
+                    )?;
+                    for (j, at) in alike.into_iter().zip(found) {
+                        since[j] = at;
+                        done[j] = true;
+                    }
+                }
+                Self::Starts { role_id } => {
+                    since[i] = takeable_starts(conn, *role_id)?.first().map(|p| p.created_at);
+                    done[i] = true;
+                }
+            }
         }
+        Ok(since)
     }
 
     /// **What is waiting** in `project_id` for `role_id`, the role a launch's pane draws ([`RoleWaiting`])
@@ -3400,7 +3439,7 @@ pub struct TopUpDue {
 pub fn top_ups_due(conn: &Connection, launches: &[i64]) -> Result<Vec<TopUpDue>> {
     let mut due = Vec::new();
     for &launch_id in launches {
-        if let Some(since) = tops_up(conn, launch_id)? {
+        if let Some((_, since)) = tops_up(conn, launch_id)? {
             due.push(TopUpDue { launch_id, since });
         }
     }
@@ -3420,8 +3459,9 @@ pub fn top_ups_due(conn: &Connection, launches: &[i64]) -> Result<Vec<TopUpDue>>
 /// the launch holds for each role ([`seats`]), so a headcount raised on the launch takes hold at once
 /// ([`launch_headcount_set`]). Nor while the automation has as many runs under way as the most that go at
 /// once (`AMB-D-1145`, [`RunTotal`]), whatever seats are free: nothing is written of it, and the next look
-/// asks again.
-fn tops_up(conn: &Connection, launch_id: i64) -> Result<Option<Timestamp>> {
+/// asks again. Answered with the role of the seat whose work goes next beside that time, so [`top_up`]
+/// seats its run there without asking the seats again.
+fn tops_up(conn: &Connection, launch_id: i64) -> Result<Option<(Option<i64>, Timestamp)>> {
     let Some(launch) = read::automation_launch(conn, launch_id)? else { return Ok(None) };
     if launch.status != AutomationLaunchStatus::Running {
         return Ok(None);
@@ -3437,12 +3477,12 @@ fn tops_up(conn: &Connection, launch_id: i64) -> Result<Option<Timestamp>> {
     let seats = seats_of(conn, automation.id, &pic)?;
     let free: Vec<&Seats> = seats.iter().filter(|s| s.free()).collect();
     let ranked = ranked(conn, automation.id, &pic)?;
-    Ok(with_a_task(conn, automation.project_id, &pic, ranked.as_deref(), &free)?.map(|(_, since)| since))
+    Ok(with_a_task(conn, automation.project_id, &pic, ranked.as_deref(), &free)?.map(|(s, since)| (s.role_id, since)))
 }
 
 /// **Start one more run in a running launch**, where a role has a free seat and work to take
 /// ([`tops_up`]) — a task, or a pending start of a role started by a trigger — the run sitting in the
-/// seat of the role whose work goes next ([`seat`]), `Some(run)` where it did, `None` where
+/// seat of the role whose work goes next ([`tops_up`]), `Some(run)` where it did, `None` where
 /// there was nothing to start, and nothing is written then. This is how one launch keeps its runs going
 /// side by side, how a run that ended makes room for the next, and how a trigger's start comes to a
 /// run (`AMB-D-1259`). The run takes its work where its round starts.
@@ -3451,12 +3491,10 @@ fn tops_up(conn: &Connection, launch_id: i64) -> Result<Option<Timestamp>> {
 /// handed to it, joining this launch, and started by whoever opened the launch: it is the same press. A
 /// launch its checks refuse is an error, and the transaction takes nothing with it.
 pub fn top_up(tx: &WriteTx<'_>, launch_id: i64, by: &Launcher<'_>) -> Result<Option<AutomationRun>> {
-    if tops_up(tx.conn(), launch_id)?.is_none() {
-        return Ok(None);
-    }
+    let Some((role_id, _)) = tops_up(tx.conn(), launch_id)? else { return Ok(None) };
     let launch = read::automation_launch(tx.conn(), launch_id)?.ok_or_else(|| not_found("launch", launch_id))?;
     let by = Launcher { by: launch.started_by_kind, ..*by };
-    launch_asking(tx, launch.automation_id, &by, &HandedAtLaunch::default(), Sit::Waiting, false, |_| true)?
+    launch_asking(tx, launch.automation_id, &by, &HandedAtLaunch::default(), Sit::Waiting(role_id), false, |_| true)?
         .run()
         .map(Some)
 }
@@ -4095,7 +4133,7 @@ pub(crate) fn over_run_limit(conn: &Connection, run: &AutomationRun) -> Result<b
 /// the run's own counts: with work waiting only below it, or nowhere, the run keeps its seat and takes
 /// its next. Asked as the run comes to where its round starts, once it has finished a round: such a run
 /// ends there without starting another ([`crate::ops::automation_step::Opened::LetGo`]), so the seat goes
-/// to whatever goes next ([`seat`]) instead of the run keeping it round after round. A run that has taken
+/// to whatever goes next ([`top_up`]) instead of the run keeping it round after round. A run that has taken
 /// no task and holds no pending start yet keeps its seat, and so does a run in the seats of no role,
 /// there being no other role to give it to. Nothing is recorded of it: work taken by
 /// another run before then leaves the run in its seat.
@@ -5366,10 +5404,10 @@ enum Sit {
     /// handed a task. A role started by a trigger is left to its pending starts (`AMB-D-1127`,
     /// [`Sit::Waiting`]).
     Free,
-    /// A free seat of any role, the one whose work waiting where its round starts goes next
-    /// ([`with_a_task`]) — a task, or a pending start of a role started by a trigger. What [`top_up`]
-    /// starts.
-    Waiting,
+    /// The free seat of this role, the one whose work waiting where its round starts goes next, as
+    /// [`tops_up`] found it in the same transaction ([`with_a_task`]) — a task, or a pending start of a
+    /// role started by a trigger. What [`top_up`] starts.
+    Waiting(Option<i64>),
     /// This seat, free or not, joining no launch — a test run's ([`rehearsal_seats`]).
     Rehearsal(Option<i64>),
 }
@@ -5471,7 +5509,7 @@ fn launch_asking(
         .iter()
         .filter(|s| match sit {
             Sit::Free => !started_by_trigger(&pic, s.role_id),
-            Sit::Waiting | Sit::Rehearsal(_) => true,
+            Sit::Waiting(_) | Sit::Rehearsal(_) => true,
         })
         .collect();
     let open: Vec<&Seats> = may_sit.iter().copied().filter(|s| !limited || s.free()).collect();
@@ -5529,9 +5567,9 @@ fn launch_asking(
         return Ok(Started::Waits(Box::new(automation)));
     }
     let role_id = match (sit, filed_under.and_then(|role| open.iter().find(|s| s.role_id == Some(role)))) {
-        (Sit::Rehearsal(role_id), _) => role_id,
-        (Sit::Free | Sit::Waiting, Some(s)) => s.role_id,
-        (Sit::Free | Sit::Waiting, None) => seat(tx.conn(), &automation, &pic, &open)?,
+        (Sit::Rehearsal(role_id) | Sit::Waiting(role_id), _) => role_id,
+        (Sit::Free, Some(s)) => s.role_id,
+        (Sit::Free, None) => seat(tx.conn(), &automation, &pic, &open)?,
     };
     let now = Timestamp::now();
     let run = AutomationRun {

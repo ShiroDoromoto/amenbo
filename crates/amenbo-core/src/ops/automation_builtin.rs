@@ -433,20 +433,22 @@ pub fn there_to_take(
     }
 }
 
-/// **Since when there has been something for the built-in `key` to take** in `project_id`, for a run
-/// starting rounds of `roles`, read from the answers `cfg` where it was placed — what a role waiting for
-/// a seat is weighed by (`AMB-D-1145`, [`crate::ops::automation_run::top_up`]). `None` where there is
-/// nothing to take now, and for a built-in that has nothing it could wait for.
+/// **Since when there has been something for the built-in `key` to take** in `project_id`, for each of
+/// `seats` — a run starting rounds of that role, or of no role in particular for `None` — read from the
+/// answers `cfg` where it was placed: what a role waiting for a seat is weighed by (`AMB-D-1145`,
+/// [`crate::ops::automation_run::top_up`]). The seats are read in one search, in the order given. `None`
+/// for a seat with nothing to take now, and for every seat of a built-in that has nothing it could wait
+/// for.
 pub fn takeable_since(
     conn: &Connection,
     project_id: i64,
-    roles: &[i64],
+    seats: &[Option<i64>],
     key: Option<&str>,
     cfg: &[RunDefCfg],
-) -> Result<Option<crate::time::Timestamp>> {
+) -> Result<Vec<Option<crate::time::Timestamp>>> {
     match waits(key) {
-        true => crate::ops::automation_builtin_take::takeable_since(conn, project_id, roles, cfg),
-        false => Ok(None),
+        true => crate::ops::automation_builtin_take::takeable_since(conn, project_id, seats, cfg),
+        false => Ok(vec![None; seats.len()]),
     }
 }
 

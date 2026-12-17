@@ -15,8 +15,9 @@ trap 'rm -rf "$work"' EXIT
 repo=example/repo
 
 mkdir "$work/bin"
-# gh: the open pull requests from $STUB/prs.json (a failed call when it is missing), and the required
-# checks of pull request N from $STUB/checks-N.json, exiting 1 when one of them failed, as gh does.
+# gh: the open pull requests from $STUB/prs.json (a failed call when it is missing), the required
+# checks of pull request N from $STUB/checks-N.json, exiting 1 when one of them failed, as gh does, and
+# the time of its head commit from $STUB/head-N (a failed call when it is missing).
 cat > "$work/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -31,6 +32,10 @@ case "$1 $2" in
         [ -f "$f" ] || { echo "no required checks reported on the 'dependabot/x' branch"; exit 1; }
         cat "$f"
         if jq -e 'any(.[]; .bucket == "fail" or .bucket == "cancel")' "$f" > /dev/null; then exit 1; fi
+        ;;
+    "pr view")
+        [ -f "$STUB/head-$3" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
+        cat "$STUB/head-$3"
         ;;
     *) echo "gh stand-in: no answer for: $*" >&2; exit 1 ;;
 esac
@@ -79,6 +84,11 @@ check() {
     mv "$f.next" "$f"
 }
 
+# head <number> <committedDate> — the time of that pull request's head commit.
+head() {
+    echo "$2" > "$STUB/head-$1"
+}
+
 # task <title> — a task not done.
 task() {
     jq --arg t "$1" '.tasks += [{ref: "AMB-T-1", title: $t}]' "$STUB/tasks.json" > "$STUB/tasks.next"
@@ -114,10 +124,11 @@ check 10 "ci / all green" pass "$long_ago"
 run
 expect_none
 
-new_case "red only a moment ago, or with no checks reported yet: start false"
+new_case "red only a moment ago, or with no checks reported on a new head: start false"
 pr 11
 check 11 "ci / all green" fail "$just_now"
 pr 12
+head 12 "$just_now"
 run
 expect_none
 grep -qF "amenbo" "$STUB/calls" && fail "the tasks were read with nothing to file"
@@ -130,7 +141,7 @@ check 22 "ci / all green" cancel "$long_ago"
 pr 23
 check 23 "ci / all green" pass "$long_ago"
 run
-expect_task "CI が落ちたまま止まっている Dependabot のプルリクエストを直す（#21、#22）" \
+expect_task "CI が落ちたか走らないまま止まっている Dependabot のプルリクエストを直す（#21、#22）" \
 "## #21
 
 - URL: https://github.com/example/repo/pull/21
@@ -146,9 +157,9 @@ pr 31
 check 31 "ci / all green" fail "$long_ago"
 pr 3
 check 3 "ci / all green" fail "$long_ago"
-task "CI が落ちたまま止まっている Dependabot のプルリクエストを直す（#31）"
+task "CI が落ちたか走らないまま止まっている Dependabot のプルリクエストを直す（#31）"
 run
-expect_task "CI が落ちたまま止まっている Dependabot のプルリクエストを直す（#3）" \
+expect_task "CI が落ちたか走らないまま止まっている Dependabot のプルリクエストを直す（#3）" \
 "## #3
 
 - URL: https://github.com/example/repo/pull/3
@@ -158,9 +169,33 @@ grep -qF -- "amenbo task list --filter done:false --json --actor ai" "$STUB/call
 new_case "every one red already named in a task not done: start false"
 pr 41
 check 41 "ci / all green" fail "$long_ago"
-task "CI が落ちたまま止まっている Dependabot のプルリクエストを直す（#40、#41）"
+task "CI が落ちたか走らないまま止まっている Dependabot のプルリクエストを直す（#40、#41）"
 run
 expect_none
+
+new_case "no checks reported on a head made long ago: filed with the head's time, beside one red"
+pr 51
+head 51 "$long_ago"
+pr 52
+check 52 "ci / all green" fail "$long_ago"
+run
+expect_task "CI が落ちたか走らないまま止まっている Dependabot のプルリクエストを直す（#51、#52）" \
+"## #51
+
+- URL: https://github.com/example/repo/pull/51
+- 必須チェックが一つも報告されていない。head のコミット時刻: ${long_ago}
+
+## #52
+
+- URL: https://github.com/example/repo/pull/52
+- 落ちたチェック: ci / all green（fail）、落ちた時刻: ${long_ago}、https://github.com/example/repo/actions/runs/9/job/1"
+
+new_case "the head of one with no checks cannot be read: exit code not 0, nothing written"
+pr 61
+run
+if [ "$code" = 0 ]; then fail "exit code 0"
+elif [ -e "$STUB/output.json" ]; then fail "output.json was written"
+else echo "ok   $name"; fi
 
 new_case "gh fails: exit code not 0, nothing written"
 rm "$STUB/prs.json"

@@ -2738,12 +2738,12 @@ pub enum AutomationCmd {
     /// check, what each step is handed and the whole prompt each agent would be started on — with no agent started,
     /// no built-in carried out and nothing kept. Each step leaves by its first way out, and by the next
     /// one each time it is reached again; what it would have handed on is a placeholder. The
-    /// `--title`, `--notes` and `--dim` given here are filed as a task under the first role before the
-    /// walk
+    /// `--title`, `--notes`, `--dim` and `--at` given here are filed as a task under the first role
+    /// before the walk
     TestRun {
         /// automation id
         id: i64,
-        /// the title of the task filed before the walk — required with --notes or --dim
+        /// the title of the task filed before the walk — required with --notes, --dim or --at
         #[arg(long, value_name = "TITLE")]
         title: Option<String>,
         /// that task's notes, as Markdown. Pass `-` to read them from stdin
@@ -2752,6 +2752,12 @@ pub enum AutomationCmd {
         /// classify that task as `<axis>=<value>`, by name (repeat for several axes)
         #[arg(long = "dim", value_name = "AXIS=VALUE")]
         dim: Vec<String>,
+        /// the folder that task is worked in — one of the project's linked folders, by its path or
+        /// just its folder name. Left out, it is the project's only linked folder, none when it has
+        /// none, and with several the task is refused until you name one; the folder this is typed in
+        /// is not taken for it
+        #[arg(long, value_name = "FOLDER")]
+        at: Option<String>,
     },
     /// Ask a run to pause. The action under way finishes first and the run pauses at the end of it,
     /// keeping the task it is working. A run waiting for room in an action that takes one run at a time
@@ -3075,19 +3081,27 @@ pub struct TriggerArgs {
     /// started by a trigger, which files no task
     #[arg(long, value_name = "PRIORITY")]
     pub priority: Option<String>,
+    /// the folder the task it files is worked in — one of the project's linked folders, by its path or
+    /// just its folder name, as `task add --at` takes it. Left out, the task gets the project's only
+    /// linked folder, none when it has none, and with several the trigger is refused until you name
+    /// one; the folder this is typed in is not taken for it. Rewriting a trigger with --trigger and no
+    /// --at takes its folder off. Refused on a trigger aimed at a role started by a trigger, which
+    /// files no task
+    #[arg(long, value_name = "FOLDER")]
+    pub at: Option<String>,
     /// take the --trigger trigger away; the automation's other triggers stay — confirms unless -y
-    #[arg(long, requires = "trigger", conflicts_with_all = ["id", "on", "off", "skip_next", "every", "when_idle", "if_tasks", "fewer_than", "if_tasks_role", "if_script", "script_args", "script_timeout_minutes", "title", "notes", "task_from_file", "task_from_script", "task_script_args", "task_script_timeout_minutes", "task_from_if_script", "data", "files", "key", "name", "role", "dim", "priority"])]
+    #[arg(long, requires = "trigger", conflicts_with_all = ["id", "on", "off", "skip_next", "every", "when_idle", "if_tasks", "fewer_than", "if_tasks_role", "if_script", "script_args", "script_timeout_minutes", "title", "notes", "task_from_file", "task_from_script", "task_script_args", "task_script_timeout_minutes", "task_from_if_script", "data", "files", "key", "name", "role", "dim", "priority", "at"])]
     pub rm: bool,
     /// have the --trigger trigger asked again
-    #[arg(long, requires = "trigger", conflicts_with_all = ["id", "off", "skip_next", "every", "when_idle", "if_tasks", "fewer_than", "if_tasks_role", "if_script", "script_args", "script_timeout_minutes", "title", "notes", "task_from_file", "task_from_script", "task_script_args", "task_script_timeout_minutes", "task_from_if_script", "data", "files", "key", "name", "role", "dim", "priority"])]
+    #[arg(long, requires = "trigger", conflicts_with_all = ["id", "off", "skip_next", "every", "when_idle", "if_tasks", "fewer_than", "if_tasks_role", "if_script", "script_args", "script_timeout_minutes", "title", "notes", "task_from_file", "task_from_script", "task_script_args", "task_script_timeout_minutes", "task_from_if_script", "data", "files", "key", "name", "role", "dim", "priority", "at"])]
     pub on: bool,
     /// have the --trigger trigger asked no more, kept as it is: it files nothing, and its next time
     /// stays where it was
-    #[arg(long, requires = "trigger", conflicts_with_all = ["id", "skip_next", "every", "when_idle", "if_tasks", "fewer_than", "if_tasks_role", "if_script", "script_args", "script_timeout_minutes", "title", "notes", "task_from_file", "task_from_script", "task_script_args", "task_script_timeout_minutes", "task_from_if_script", "data", "files", "key", "name", "role", "dim", "priority"])]
+    #[arg(long, requires = "trigger", conflicts_with_all = ["id", "skip_next", "every", "when_idle", "if_tasks", "fewer_than", "if_tasks_role", "if_script", "script_args", "script_timeout_minutes", "title", "notes", "task_from_file", "task_from_script", "task_script_args", "task_script_timeout_minutes", "task_from_if_script", "data", "files", "key", "name", "role", "dim", "priority", "at"])]
     pub off: bool,
     /// skip the next time of the --trigger trigger, one that fires every so many minutes with no
     /// --if-script: its next time moves on by one --every, and it stays on
-    #[arg(long = "skip-next", requires = "trigger", conflicts_with_all = ["id", "every", "when_idle", "if_tasks", "fewer_than", "if_tasks_role", "if_script", "script_args", "script_timeout_minutes", "title", "notes", "task_from_file", "task_from_script", "task_script_args", "task_script_timeout_minutes", "task_from_if_script", "data", "files", "key", "name", "role", "dim", "priority"])]
+    #[arg(long = "skip-next", requires = "trigger", conflicts_with_all = ["id", "every", "when_idle", "if_tasks", "fewer_than", "if_tasks_role", "if_script", "script_args", "script_timeout_minutes", "title", "notes", "task_from_file", "task_from_script", "task_script_args", "task_script_timeout_minutes", "task_from_if_script", "data", "files", "key", "name", "role", "dim", "priority", "at"])]
     pub skip_next: bool,
 }
 

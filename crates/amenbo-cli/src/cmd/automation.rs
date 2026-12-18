@@ -48,7 +48,7 @@ use crate::cli::*;
 use crate::cmd::arg::{body_arg, body_arg_opt};
 use crate::cmd::labels::task_label;
 use crate::cmd::guard::guard_ai_all_projects_triggers;
-use crate::cmd::place::{project_or_bound, resolve_dim_pairs};
+use crate::cmd::place::{project_or_bound, resolve_bound_folder, resolve_dim_pairs};
 use crate::cmd::task::resolve_task;
 use crate::output::{confirm, human, print_json, write_envelope, write_envelope_with, CliError, Flags};
 
@@ -647,6 +647,7 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
                 role,
                 dim,
                 priority,
+                at,
                 rm,
                 on,
                 off,
@@ -716,8 +717,9 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
                     key: key.unwrap_or_default(),
                 },
             };
-            let values = if dim.is_empty() {
-                Vec::new()
+            // Both are looked up in the automation's project, which is read only where one is given.
+            let (values, at_binding_id) = if dim.is_empty() && at.is_none() {
+                (Vec::new(), None)
             } else {
                 let automation_id = match trigger_id {
                     Some(trigger_id) => store
@@ -731,14 +733,14 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
                         .automation_id,
                     None => target,
                 };
-                let view = store.automation_detail(automation_id).map_err(CliError::from)?.ok_or_else(|| {
-                    CliError::from(amenbo_core::Error::not_found(format!("automation '{automation_id}' not found")))
-                })?;
-                resolve_dim_pairs(store, view.automation.project_id, &dim, ClassifiedSide::Task)?
+                let project_id = project_of(store, automation_id)?;
+                let values = resolve_dim_pairs(store, project_id, &dim, ClassifiedSide::Task)?;
+                let at = at.map(|folder| resolve_bound_folder(store, project_id, &folder)).transpose()?;
+                (values, at)
             };
             let priority = priority.as_deref().map(crate::cmd::arg::parse_priority).transpose()?;
             let name = name.unwrap_or_default();
-            let new = NewTrigger { name, role_id: role, when, condition, script, task, values, priority, at_binding_id: None };
+            let new = NewTrigger { name, role_id: role, when, condition, script, task, values, priority, at_binding_id };
             let (t, done) = match trigger_id {
                 Some(trigger_id) => (store.automation_trigger_update(trigger_id, new).map_err(CliError::from)?, "Rewrote a trigger of"),
                 None => (store.automation_trigger_add(target, new).map_err(CliError::from)?, "Added a trigger to"),
@@ -1444,6 +1446,7 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
             if flags.json {
                 print_json(&serde_json::to_value(&list).unwrap());
             } else {
+                let folders = store.bound_folders().map_err(CliError::from)?;
                 let about = match &list.projects[..] {
                     [one] if pid.is_some() || store.reach().project().is_some() => {
                         format!("project {} {}", one.project_id, one.project_name)
@@ -1464,7 +1467,7 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
                             automation = Some(row.automation_id);
                             human(flags, format!("  automation {}  {}", row.automation_id, row.automation_name));
                         }
-                        human(flags, format!("    {}", trigger_row_text(row)));
+                        human(flags, format!("    {}", trigger_row_text(row, folder_of(&folders, row.project_id, &row.trigger))));
                         for line in row_refusal_lines(&row.trigger) {
                             human(flags, line);
                         }
@@ -1634,11 +1637,16 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
                 }
             }
         }
-        AutomationCmd::TestRun { id, title, notes, dim } => {
+        AutomationCmd::TestRun { id, title, notes, dim, at } => {
             // Nothing is started, so the app need not be running, and nothing is kept, so there is no
             // file to ingest: a test run is handed text only.
             let notes = crate::cmd::arg::body_arg_opt(notes)?;
-            let handed = HandedAtLaunch { title, notes, classification: classification_of(&dim)?, ..Default::default() };
+            let at_binding_id = match at {
+                Some(folder) => Some(resolve_bound_folder(store, project_of(store, id)?, &folder)?),
+                None => None,
+            };
+            let classification = classification_of(&dim)?;
+            let handed = HandedAtLaunch { title, notes, classification, at_binding_id, ..Default::default() };
             let known = startable(store);
             let by = Launcher {
                 default_agent: None,
@@ -2158,18 +2166,49 @@ fn render_automation(
 
 /// One of an automation's triggers: its id, whether it is on, what it is called and does, the tasks it
 /// looks at and the program it asks first, the task it files (or the file or program that says it) —
-/// whether it hands on data and files, and its key — the role it files it under, the classification
-/// and priority it files it with (the store names the axes), when it is next asked (for an `idle`, a
-/// `tasks` or a `script`, the soonest it may be — and nothing, for one that is off, as it is asked no
-/// more), when it last filed a task, and when it last could not start one and why, where it has
-/// neither started one since nor had its script say no.
+/// whether it hands on data and files, and its key — the role it files it under, the folder
+/// chosen for it, the classification and priority it files it with (the store names the axes), when it
+/// is next asked (for an `idle`, a `tasks` or a `script`, the soonest it may be — and nothing, for one
+/// that is off, as it is asked no more), when it last filed a task, and when it last could not start
+/// one and why, where it has neither started one since nor had its script say no.
 fn trigger_line(store: &Store, trigger: &amenbo_core::model::AutomationTrigger) -> Result<String, CliError> {
     let values: Vec<(i64, i64)> = trigger.values.iter().map(|v| (v.dimension_id, v.value_id)).collect();
-    Ok(trigger_text(trigger, value_pairs(store, &values)?))
+    let filed_as = value_pairs(store, &values)?;
+    if trigger.at_binding_id.is_none() {
+        return Ok(trigger_text(trigger, filed_as, None));
+    }
+    let folders = store.bound_folders().map_err(CliError::from)?;
+    let folder = folder_of(&folders, project_of(store, trigger.automation_id)?, trigger);
+    Ok(trigger_text(trigger, filed_as, folder))
 }
 
-/// [`trigger_line`] once the trigger's classification is named, `axis=value` each.
-fn trigger_text(trigger: &amenbo_core::model::AutomationTrigger, mut filed_as: Vec<String>) -> String {
+/// The project an automation belongs to.
+fn project_of(store: &Store, automation_id: i64) -> Result<i64, CliError> {
+    let view = store.automation_detail(automation_id).map_err(CliError::from)?.ok_or_else(|| {
+        CliError::from(amenbo_core::Error::not_found(format!("automation '{automation_id}' not found")))
+    })?;
+    Ok(view.automation.project_id)
+}
+
+/// The path of the folder chosen for the task a trigger files (`AMB-D-1284`), out of `folders`. `None`
+/// where none is chosen, or the one chosen is no longer linked to the trigger's project, which files as
+/// none chosen.
+fn folder_of<'a>(
+    folders: &'a [amenbo_core::binding::BoundFolder],
+    project_id: i64,
+    trigger: &amenbo_core::model::AutomationTrigger,
+) -> Option<&'a str> {
+    let chosen = trigger.at_binding_id?;
+    folders.iter().find(|f| f.id == chosen && f.project_id == project_id).map(|f| f.dir.as_str())
+}
+
+/// [`trigger_line`] once the trigger's classification is named, `axis=value` each, and the folder
+/// chosen for its task is read as its path.
+fn trigger_text(
+    trigger: &amenbo_core::model::AutomationTrigger,
+    mut filed_as: Vec<String>,
+    folder: Option<&str>,
+) -> String {
     use amenbo_core::model::TriggerTask;
     let (when, next) = trigger_when(trigger);
     let task = match &trigger.task {
@@ -2202,6 +2241,7 @@ fn trigger_text(trigger: &amenbo_core::model::AutomationTrigger, mut filed_as: V
         name => format!(" as \"{name}\""),
     };
     let under = trigger.role_id.map(|role| format!(" under role {role}")).unwrap_or_default();
+    let worked_in = folder.map(|dir| format!(" in {dir}")).unwrap_or_default();
     if let Some(priority) = trigger.priority {
         filed_as.push(format!("priority {}", priority.as_str()));
     }
@@ -2220,7 +2260,7 @@ fn trigger_text(trigger: &amenbo_core::model::AutomationTrigger, mut filed_as: V
         None => String::new(),
     };
     format!(
-        "trigger {} {state}: starts a run on its own{called} {when}, filing {task}{under}{filed_as} — {next}; {last}{refused}",
+        "trigger {} {state}: starts a run on its own{called} {when}, filing {task}{under}{worked_in}{filed_as} — {next}; {last}{refused}",
         trigger.id
     )
 }
@@ -2324,8 +2364,9 @@ fn held_text(held: &TriggerHeld) -> Option<String> {
 
 /// One row of `automation trigger-list`: the trigger, its role, whether it is on, when it fires and
 /// when that is next — the start for one that starts on time, the next look at its condition for
-/// one that does not (`AMB-D-1276`) — then what holds it back and what it left waiting.
-fn trigger_row_text(row: &TriggerListRow) -> String {
+/// one that does not (`AMB-D-1276`) — then the folder chosen for the task it files, what holds it back
+/// and what it left waiting.
+fn trigger_row_text(row: &TriggerListRow, folder: Option<&str>) -> String {
     let trigger = &row.trigger;
     let called = match trigger.name.as_str() {
         "" => String::new(),
@@ -2344,6 +2385,9 @@ fn trigger_row_text(row: &TriggerListRow) -> String {
     if trigger.enabled {
         let at = trigger.next_at.to_rfc3339_z();
         said.push(if row.starts_on_time { format!("next start at {at}") } else { format!("next looked at {at}") });
+    }
+    if let Some(dir) = folder {
+        said.push(format!("its task is worked in {dir}"));
     }
     if let Some(held) = row.held.as_ref().and_then(held_text) {
         said.push(format!("held: {held}"));
@@ -3325,7 +3369,7 @@ mod tests {
             created_at: at,
             updated_at: at,
         };
-        assert!(super::trigger_text(&trigger, Vec::new()).ends_with("has filed none yet"));
+        assert!(super::trigger_text(&trigger, Vec::new(), None).ends_with("has filed none yet"));
         let why = Refused {
             code: "invalid_trigger_file_missing".into(),
             message: "the file '/tmp/next.md' is not there".into(),
@@ -3334,12 +3378,12 @@ mod tests {
         };
         let refused = AutomationTrigger { last_refused: Some(TriggerRefusal { at, why }), ..trigger };
         assert!(
-            super::trigger_text(&refused, Vec::new()).ends_with(&format!(
+            super::trigger_text(&refused, Vec::new(), None).ends_with(&format!(
                 "has filed none yet; could not start one at {}: the file '/tmp/next.md' is not there",
                 at.to_rfc3339_z()
             )),
             "{}",
-            super::trigger_text(&refused, Vec::new())
+            super::trigger_text(&refused, Vec::new(), None)
         );
         assert!(super::refused_tail(&refused).is_empty());
         assert!(super::row_refusal_lines(&refused).is_empty(), "the list says no more than it did");
@@ -3349,7 +3393,7 @@ mod tests {
         why.fields.insert("output_tail".into(), "looked\nnot logged in\n".into());
         let tail = ["      output (the end of it):", "      > looked", "      > not logged in"];
         assert_eq!(super::refused_tail(&printed), tail);
-        assert_eq!(super::trigger_text(&printed, Vec::new()), super::trigger_text(&refused, Vec::new()), "still one line");
+        assert_eq!(super::trigger_text(&printed, Vec::new(), None), super::trigger_text(&refused, Vec::new(), None), "still one line");
         let rows = super::row_refusal_lines(&printed);
         assert_eq!(
             rows[0],

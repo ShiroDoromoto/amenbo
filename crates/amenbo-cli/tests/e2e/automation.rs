@@ -1251,6 +1251,89 @@ fn a_trigger_hands_on_data_files_and_a_key_and_classifies_the_task_it_files() {
     }
 }
 
+/// **A trigger names the folder its task is worked in** (`AMB-D-1284`): `--at` takes one of the
+/// project's linked folders by its name or its path, and `show` and `trigger-list` read the path back.
+/// Left out, the one folder linked is let be as none chosen, and with two it is refused — typed inside
+/// one of them too, since the folder it is typed in is not taken for it. Written afresh with `--trigger`
+/// and no `--at`, the folder is taken off. A folder not linked is refused, as is one on a trigger aimed
+/// at a role started by a trigger, or beside `--rm`, `--on`, `--off` or `--skip-next`.
+#[test]
+fn a_trigger_names_the_folder_its_task_is_worked_in() {
+    let cli = Cli::new();
+    let first = amenbo_scratch::scratch("trigger-at-first");
+    let second = amenbo_scratch::scratch("trigger-at-second");
+    let name_of = |dir: &std::path::Path| dir.file_name().unwrap().to_string_lossy().to_string();
+    let (first_path, second_path) = (first.to_string_lossy().to_string(), second.to_string_lossy().to_string());
+    let (first_name, second_name) = (name_of(&first), name_of(&second));
+    let p = id_str(&cli.json(&["project", "add", "--name", "P", "--dir", &first_path, "--json"])["project"]["id"]);
+    let a = id_of(&cli.json(&["automation", "add", "--project", &p, "--name", "A", "--failures-to", "human", "--json"]), "automation");
+    a_start(&cli, &a, "take_task");
+    let add = ["automation", "trigger", a.as_str(), "--every", "60", "--title", "x"];
+    let with = |more: &[&'static str]| [&add[..], more].concat();
+
+    let one = cli.json(&with(&["--json"]));
+    assert!(one["automation_trigger"].get("at_binding_id").is_none(), "none chosen is kept as none: {one}");
+    let kept = id_of(&one, "automation_trigger");
+    cli.json(&["bind", "--project", &p, "--dir", &second_path, "--json"]);
+
+    let by_name = cli.json(&[&add[..], &["--at", &second_name, "--json"][..]].concat());
+    let chosen = by_name["automation_trigger"]["at_binding_id"].as_i64().expect("the folder's id");
+    let named = id_of(&by_name, "automation_trigger");
+    let by_path = cli.json(&["automation", "trigger", "--trigger", &kept, "--every", "60", "--title", "x", "--at", &second_path, "--json"]);
+    assert_eq!(by_path["automation_trigger"]["at_binding_id"].as_i64(), Some(chosen), "{by_path}");
+
+    // The path is read back, as the registry spells it.
+    let (text, _) = cli.run(&["automation", "show", &a]);
+    let line = text.lines().find(|l| l.contains(&format!("trigger {named} on"))).expect("the trigger's line");
+    assert!(line.contains("filing \"x\" in ") && line.contains(&format!("{second_name} — next at")), "{text}");
+    let (text, _) = cli.run(&["automation", "trigger-list", "--project", &p]);
+    let line = text.lines().find(|l| l.contains(&format!("trigger {named} on"))).expect("the trigger's row");
+    assert!(line.contains("its task is worked in ") && line.contains(&second_name), "{text}");
+    let listed = cli.json(&["automation", "trigger-list", "--project", &p, "--json"]);
+    let rows = listed["rows"].as_array().expect("rows");
+    assert!(rows.iter().all(|r| r["trigger"]["at_binding_id"].as_i64() == Some(chosen)), "{listed}");
+
+    // With two linked and none named: refused, wherever it is typed.
+    let (err, code) = cli.run_err(&with(&["--json"]));
+    assert_ne!(code, 0, "{err}");
+    assert!(err.contains("2 linked folders"), "{err}");
+    let inside = amenbo_scratch::command(env!("CARGO_BIN_EXE_amenbo"))
+        .env("AMENBO_HOME", &cli.home)
+        .env("AMENBO_UPDATE_CHECK", "0")
+        .current_dir(&second)
+        .args(with(&["--actor", "human", "--json"]))
+        .output()
+        .expect("failed to run the binary");
+    let err = String::from_utf8_lossy(&inside.stderr).to_string();
+    assert!(!inside.status.success() && err.contains("2 linked folders"), "the folder typed in is not taken: {err}");
+    let (err, code) = cli.run_err(&["automation", "trigger", "--trigger", &named, "--every", "60", "--title", "x", "--json"]);
+    assert_ne!(code, 0, "written afresh with no --at, none is chosen: {err}");
+    assert!(err.contains("2 linked folders"), "{err}");
+
+    let (err, code) = cli.run_err(&with(&["--at", "nowhere", "--json"]));
+    assert_ne!(code, 0, "{err}");
+    assert!(err.contains("nowhere") && err.contains(&first_name) && err.contains(&second_name), "{err}");
+    let started = id_of(
+        &cli.json(&["automation", "role-add", &a, "--name", "Bob", "--starts-by", "trigger", "--json"]),
+        "automation_role",
+    );
+    let (err, code) = cli.run_err(&[&add[..], &["--role", &started, "--at", &second_name, "--json"][..]].concat());
+    assert_ne!(code, 0, "{err}");
+    assert!(err.contains("files no task"), "{err}");
+    for flag in ["--rm", "--on", "--off", "--skip-next"] {
+        let (_, code) = cli.run_err(&["automation", "trigger", "--trigger", &named, flag, "--at", &second_name]);
+        assert_eq!(code, 2, "{flag} beside --at is refused");
+    }
+
+    // Back to one folder: written afresh with no --at, the folder is taken off.
+    cli.json(&["unbind", "--dir", &first_path, "--yes", "--json"]);
+    let off = cli.json(&["automation", "trigger", "--trigger", &named, "--every", "60", "--title", "x", "--json"]);
+    assert!(off["automation_trigger"].get("at_binding_id").is_none(), "{off}");
+    let (text, _) = cli.run(&["automation", "show", &a]);
+    let line = text.lines().find(|l| l.contains(&format!("trigger {named} on"))).expect("the trigger's line");
+    assert!(line.contains("filing \"x\" — next at"), "{text}");
+}
+
 /// The library answers as the one list an automation could place, and `--global` narrows it to the
 /// device's shelf rather than opening a second place to look.
 #[test]
@@ -2796,6 +2879,30 @@ fn a_launch_is_refused_until_the_automation_is_saved_and_a_test_run_tries_the_dr
     let (out, code) = cli.run(&["automation", "start", &a]);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("started from version 1"), "{out}");
+}
+
+/// **The task a test run is handed names its folder with `--at`** (`AMB-D-1284`), as a trigger's does:
+/// with two folders linked and none named it is refused, and `--at` with no `--title` is refused too,
+/// there being no task to work in it.
+#[test]
+fn a_test_run_files_its_task_in_the_folder_named() {
+    let cli = Cli::new();
+    let _app = cli.the_app_up();
+    let (a, _, _) = a_launchable(&cli);
+    let project = id_str(&cli.json(&["automation", "show", &a, "--json"])["automation"]["project_id"]);
+    // Beside the folder the project was raised with.
+    let second = amenbo_scratch::scratch("test-run-at-second");
+    cli.json(&["bind", "--project", &project, "--dir", &second.to_string_lossy(), "--json"]);
+    let name = second.file_name().unwrap().to_string_lossy().to_string();
+
+    let walked = cli.json(&["automation", "test-run", &a, "--title", "x", "--at", &name, "--json"]);
+    assert_eq!(walked["reads"].as_str(), Some("draft"), "{walked}");
+    let (err, code) = cli.run_err(&["automation", "test-run", &a, "--title", "x", "--json"]);
+    assert_ne!(code, 0, "{err}");
+    assert!(err.contains("2 linked folders"), "{err}");
+    let (err, code) = cli.run_err(&["automation", "test-run", &a, "--at", &name, "--json"]);
+    assert_ne!(code, 0, "{err}");
+    assert!(err.contains("needs a title"), "{err}");
 }
 
 /// Who carries a step out is chosen where its action is placed, ahead of its role's default and

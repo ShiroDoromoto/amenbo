@@ -1,6 +1,7 @@
 # shellcheck shell=bash
-# step-lib.sh — sourced helpers shared by the script steps: reading an input, leaving by a way out, and
-# opening a pull request, pushing a tag and watching the CI runs that follow. Not executable on its own.
+# step-lib.sh — sourced helpers shared by the script steps: reading an input, leaving by a way out,
+# opening a pull request, pushing a tag, and watching the CI runs that follow and re-running a red one.
+# Not executable on its own.
 #
 # A script step reads its inputs from the JSON file AMENBO_INPUT names and writes its way out to the
 # one AMENBO_OUTPUT names, as {"version":1,"exit":…,"outs":{…},"report":…}. The way out is decided by
@@ -102,6 +103,38 @@ failed_jobs() {
     gh run view "$1" -R "$repo" --json jobs \
         --jq '[.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | "\(.name) (\(.conclusion))"] | join(", ")' ||
         echo "（run $1 のジョブを読めませんでした）"
+}
+
+run_attempt() { gh run view "$1" -R "$repo" --json attempt --jq .attempt; }
+
+# Re-run the failed jobs of one run, and return once the run reads its new attempt. Until GitHub
+# registers the re-run, the run reads its previous attempt and that attempt's verdict.
+rerun_failed() {
+    local id="$1" before tries=0
+    before=$(run_attempt "$id") || die "run を読めませんでした：$(run_url "$id")"
+    gh run rerun "$id" -R "$repo" --failed || die "失敗したジョブを再実行できませんでした：$(run_url "$id")"
+    until [ "$(run_attempt "$id")" -gt "$before" ] 2>/dev/null; do
+        tries=$((tries + 1))
+        [ "$tries" -le 60 ] || die "10分待っても再実行が始まりませんでした：$(run_url "$id")"
+        sleep 10
+    done
+}
+
+# Whether a red run is red only because GitHub had no runner for it: every job that did not end green
+# or skipped was cancelled, and carries the annotation GitHub leaves on a job no runner took. The run's
+# own conclusion reads `failure` then, and a job cancelled by a person or by a newer run reads
+# `cancelled` too, so the annotation is what tells them apart. A failed read is not taken as a shortage.
+lacked_runner() {
+    local jobs job conclusion messages
+    jobs=$(gh run view "$1" -R "$repo" --json jobs \
+        --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | "\(.databaseId) \(.conclusion)"') ||
+        return 1
+    [ -n "$jobs" ] || return 1
+    while read -r job conclusion; do
+        [ "$conclusion" = cancelled ] || return 1
+        messages=$(gh api "repos/$repo/check-runs/$job/annotations" --jq '.[].message') || return 1
+        [[ "$messages" == *"was not acquired by Runner"* ]] || return 1
+    done <<< "$jobs"
 }
 
 # What a red run leaves to go on: its id and URL, the jobs that failed, and their failed log.

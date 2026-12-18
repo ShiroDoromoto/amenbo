@@ -26,19 +26,7 @@ id=$(input run)
 [[ "$id" =~ ^[0-9]+$ ]] || die "入力に run の id がありません：\"$id\""
 resolve_repo
 
-attempt() { gh run view "$id" -R "$repo" --json attempt --jq .attempt; }
-
-before=$(attempt) || die "run を読めませんでした：$(run_url "$id")"
-gh run rerun "$id" -R "$repo" --failed || die "失敗したジョブを再実行できませんでした：$(run_url "$id")"
-
-# Until GitHub registers the re-run, the run reads its previous attempt and that attempt's verdict.
-tries=0
-until [ "$(attempt)" -gt "$before" ] 2>/dev/null; do
-    tries=$((tries + 1))
-    [ "$tries" -le 60 ] || die "10分待っても再実行が始まりませんでした：$(run_url "$id")"
-    sleep 10
-done
-
+rerun_failed "$id"
 verdict=$(watch_run "$id")
 outs=$(jq -n --arg r "$id" '{run: $r}')
 if [ "$verdict" = green ]; then

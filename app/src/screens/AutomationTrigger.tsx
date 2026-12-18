@@ -25,10 +25,12 @@
 // role started by a task, or at none, the trigger files a task: 1 asks whether to file one, 2 is the
 // task's content, its title required, and 3 asks the classification and priority the task is filed
 // with (`AMB-D-1136`) — a row of values per axis, the required axes core finds empty named under them,
-// and the save held back until each has a value. Aimed at a role started by a trigger, it starts a run
-// of that role with no task: 1 asks whether to start one, 2 is what is handed on, every part of it
-// optional and a key besides (`AMB-D-1137`), and 3 says no classification goes with it. What is not
-// asked for the role picked is not sent, so switching the role back finds what was pressed still there.
+// and the save held back until each has a value — and, where the project has several linked folders,
+// the one the task is worked in (`AMB-D-1284`), the save held back until one is picked. Aimed at a
+// role started by a trigger, it starts a run of that role with no task: 1 asks whether to start one, 2
+// is what is handed on, every part of it optional and a key besides (`AMB-D-1137`), and 3 says no
+// classification, priority or folder goes with it. What is not asked for the role picked is not sent, so
+// switching the role back finds what was pressed still there.
 //
 // **Fixed content is a title, notes, data and files** (`AMB-D-1133`): the data JSON, the files by full
 // path one to a line, each read afresh whenever the trigger fires (`AMB-D-1134`, `AMB-D-1135`).
@@ -81,6 +83,7 @@ import {
   useTriggerAxesEmpty,
   useTriggerCount,
 } from "../core/automations";
+import { useBoundFolders } from "../core/boundFolders";
 import { confirmDialog } from "../core/dialog";
 import { dueLabel, errText, priorityLabel, t, tf } from "../core/i18n";
 import { asTyped } from "../core/keys";
@@ -98,6 +101,7 @@ import type {
   AutomationTriggerDto,
   AutomationTriggerInputDto,
   AutomationTriggerTriedDto,
+  BoundFolderDto,
 } from "../bindings/bindings";
 
 /** The four answers to 1 — whether to file a task, or start a run, now. */
@@ -192,6 +196,9 @@ export type TriggerForm = {
   values: number[];
   /** The priority of the task it files, sent only where it files one. */
   priority: TriggerPriority | null;
+  /** The folder the task it files is worked in, by the id of its binding, sent only where it files
+   *  one; `null` for none chosen. */
+  atBindingId: number | null;
 };
 
 const NO_SCRIPT: ScriptBoxes = { program: "", args: "", minutes: "" };
@@ -252,6 +259,7 @@ export function formOf(trigger: AutomationTriggerDto | undefined, roleId?: numbe
     roleId: trigger === undefined ? (roleId ?? null) : (trigger.roleId ?? null),
     values: trigger?.values ?? [],
     priority: trigger?.priority ?? null,
+    atBindingId: trigger?.atBindingId ?? null,
   };
 }
 
@@ -285,8 +293,8 @@ function fixedOf(form: TriggerForm, starts: boolean): AutomationTriggerInputDto[
 
 /**
  * What the save sends, `starts` saying whether the trigger starts a run of the role it is aimed at
- * ({@link startsRun}): one that does sends no classification and no priority, as it files no task.
- * Whether the numbers are in range is core's to say.
+ * ({@link startsRun}): one that does sends no classification, no priority and no folder, as it files
+ * no task. Whether the numbers are in range is core's to say.
  */
 export function inputOf(form: TriggerForm, starts = false): AutomationTriggerInputDto {
   const when: AutomationTriggerInputDto["when"] =
@@ -315,6 +323,7 @@ export function inputOf(form: TriggerForm, starts = false): AutomationTriggerInp
     task,
     ...(starts || form.values.length === 0 ? {} : { values: form.values }),
     ...(starts || form.priority === null ? {} : { priority: form.priority }),
+    ...(starts || form.atBindingId === null ? {} : { atBindingId: form.atBindingId }),
   };
 }
 
@@ -951,19 +960,25 @@ function KeyFrom({ task }: { task: Exclude<TaskKind, "fixed"> }) {
 }
 
 /**
- * **The classification and priority of the task the trigger files** (`AMB-D-1136`): a row of values
- * per axis, the required axes core finds empty named under them — the save waits until each has one —
- * and the priority, one of none, high, medium and low.
+ * **The classification, priority and folder of the task the trigger files** (`AMB-D-1136`,
+ * `AMB-D-1284`): a row of values per axis, the required axes core finds empty named under them — the
+ * save waits until each has one — the priority, one of none, high, medium and low, and the folder the
+ * task is worked in, asked only where the project has several, as writing a task asks it
+ * (`./TaskComposePane`). None is picked for the reader (`AMB-D-531`): until they pick one, the save
+ * waits, and why is said under it.
  */
 function TaskClass({
   automation,
   form,
   empty,
+  folders,
   put,
 }: {
   automation: AutomationDetailDto;
   form: TriggerForm;
   empty: readonly string[];
+  /** Every folder linked to the project. */
+  folders: readonly BoundFolderDto[];
   put: (patch: Partial<TriggerForm>) => void;
 }) {
   return (
@@ -988,6 +1003,30 @@ function TaskClass({
           </button>
         ))}
       </span>
+      {folders.length >= 2 && (
+        <>
+          <span className="trigcard__classname">{t("compose.folder")}</span>
+          <select
+            aria-label={t("compose.folder")}
+            value={form.atBindingId === null ? "" : String(form.atBindingId)}
+            onChange={(e) => put({ atBindingId: Number(e.target.value) })}
+          >
+            <option value="" disabled>
+              {t("compose.folderPick")}
+            </option>
+            {folders.map((one) => (
+              <option key={one.id} value={one.id}>
+                {one.path}
+              </option>
+            ))}
+          </select>
+          {form.atBindingId === null && (
+            <div className="autoside__why" role="status">
+              {t("auto.trigger.folderUnchosen")}
+            </div>
+          )}
+        </>
+      )}
     </div>
   );
 }
@@ -1011,7 +1050,7 @@ export function AutomationTrigger({
   onSaved?: () => void;
   onClose: () => void;
 }) {
-  const [form, setForm] = useState<TriggerForm>(() => formOf(trigger, roleId));
+  const [typed, setForm] = useState<TriggerForm>(() => formOf(trigger, roleId));
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
   /** What the last try said, and the form it tried — shown only while the card still holds that form. */
@@ -1021,10 +1060,16 @@ export function AutomationTrigger({
   const running = useRef<{ tag: number | null }>({ tag: null });
   const put = (patch: Partial<TriggerForm>) => setForm((now) => ({ ...now, ...patch }));
   const pathId = useId();
+  const folders = useBoundFolders(automation.projectId);
+  const unlinked =
+    typed.atBindingId !== null && folders.answered && !folders.all.some((one) => one.id === typed.atBindingId);
+  /** What the card holds: as typed, but with a folder since unlinked taken as none chosen. */
+  const form = unlinked ? { ...typed, atBindingId: null } : typed;
   const starts = startsRun(automation, form.roleId);
   const empty = useTriggerAxesEmpty(automation.id, form.values);
-  /** Required axes left empty hold the save back, where the trigger files a task (`AMB-D-1136`). */
-  const held = !starts && empty.length > 0;
+  /** Required axes left empty hold the save back, where the trigger files a task (`AMB-D-1136`), and
+   *  so does no folder picked of several (`AMB-D-1284`). */
+  const held = !starts && (empty.length > 0 || (folders.all.length >= 2 && form.atBindingId === null));
   const judging = form.when === "script" || form.asked;
   const role = automation.roles.find((one) => one.id === form.roleId);
 
@@ -1067,12 +1112,11 @@ export function AutomationTrigger({
 
   const tryNow = async () => {
     const tag = nextTryTag++;
-    const typed = form;
     running.current.tag = tag;
     setTrying(true);
     setRefused(null);
     try {
-      const answer = await tryAutomationTrigger(automation.id, inputOf(typed, starts), tag);
+      const answer = await tryAutomationTrigger(automation.id, inputOf(form, starts), tag);
       setTried(answer === null ? null : { form: typed, said: answer });
     } catch (e) {
       setTried(null);
@@ -1241,7 +1285,7 @@ export function AutomationTrigger({
                 {tf("auto.trigger.startsNote", { role: role?.name ?? "" })}
               </span>
             ) : (
-              <TaskClass automation={automation} form={form} empty={empty} put={put} />
+              <TaskClass automation={automation} form={form} empty={empty} folders={folders.all} put={put} />
             )}
           </Part>
 
@@ -1280,7 +1324,7 @@ export function AutomationTrigger({
             automation={automation}
             form={form}
             starts={starts}
-            tried={tried?.form === form ? tried.said : null}
+            tried={tried?.form === typed ? tried.said : null}
           />
         </div>
       </div>

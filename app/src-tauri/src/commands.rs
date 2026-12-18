@@ -3424,12 +3424,12 @@ pub fn project_delete(project_id: i64) -> Result<WriteAck, CmdError> {
 #[tauri::command]
 pub fn project_bound_folders(project_id: i64) -> Result<Vec<BoundFolderDto>, CmdError> {
     let store = open_store_read()?;
-    let registry = store.bindings();
-    Ok(registry
-        .dirs_for_project(project_id)
+    let mut folders = store.bound_folders_of(project_id)?;
+    folders.sort_by(|a, b| a.dir.cmp(&b.dir));
+    Ok(folders
         .into_iter()
-        .map(|dir| {
-            let path = std::path::Path::new(dir);
+        .map(|folder| {
+            let path = std::path::Path::new(&folder.dir);
             let exists = path.is_dir();
             let pointer = amenbo_core::binding::read_pointer(path);
             let mismatch = pointer
@@ -3446,7 +3446,7 @@ pub fn project_bound_folders(project_id: i64) -> Result<Vec<BoundFolderDto>, Cmd
             });
             let legacy = amenbo_core::binding::is_legacy_pointer(path);
             let pointer_missing = amenbo_core::binding::is_pointer_missing(path);
-            BoundFolderDto { path: dir.to_string(), exists, mismatch, legacy, pointer_missing, foreign }
+            BoundFolderDto { id: folder.id, path: folder.dir, exists, mismatch, legacy, pointer_missing, foreign }
         })
         .collect())
 }
@@ -7393,6 +7393,8 @@ pub(crate) mod tests {
         let listed = project_bound_folders(project_id).unwrap();
         assert_eq!(listed.len(), 1, "the reverse lookup shows exactly the bound folder");
         assert!(listed[0].exists, "an existing bound folder is flagged AI-ready (exists)");
+        let bound = Store::open().unwrap().bound_folders_of(project_id).unwrap();
+        assert_eq!(listed[0].id, bound[0].id, "it is named by its binding row's id");
 
         let sub = dir.join("sub");
         std::fs::create_dir_all(&sub).unwrap();

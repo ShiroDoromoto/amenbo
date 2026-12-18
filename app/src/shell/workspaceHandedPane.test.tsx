@@ -47,7 +47,7 @@ vi.mock("../core/boundFolders", () => ({
 }));
 
 const folder = (path: string): BoundFolderDto =>
-  ({ path, exists: true, mismatch: null, legacy: false, pointerMissing: false, foreign: null });
+  ({ id: 1, path, exists: true, mismatch: null, legacy: false, pointerMissing: false, foreign: null });
 
 vi.mock("../core/mutations", async (original) => ({
   ...(await original<Record<string, unknown>>()),

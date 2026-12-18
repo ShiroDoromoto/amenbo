@@ -241,10 +241,14 @@ pub struct ArchivedProjectDto {
 /// ([`ForeignStoreDto`], `AMB-D-685`): the pointer names another store, so a command run there stops
 /// before it reads anything. The row would otherwise look healthy, which is the whole reason it is
 /// carried here — and the fix is again the same relink, this build claiming the folder for itself.
+/// `id` is the binding row's own, which a re-point keeps (`AMB-D-648`): what a trigger names its
+/// task's folder by.
 #[derive(Serialize, TS)]
 #[ts(export, export_to = "../../src/bindings/bindings.ts")]
 #[serde(rename_all = "camelCase")]
 pub struct BoundFolderDto {
+    #[ts(type = "number")]
+    pub(crate) id: i64,
     pub(crate) path: String,
     pub(crate) exists: bool,
     pub(crate) mismatch: Option<SlugMismatchDto>,
@@ -4081,8 +4085,8 @@ impl From<AutomationScriptInputDto> for amenbo_core::ops::automation::NewScript 
 
 /// **An automation's trigger** — the wire form of [`amenbo_core::model::AutomationTrigger`]: whether
 /// to file a task now (`when`, with its `condition` and `script`), what the task says (`task`), the
-/// role it is worked under, and the classification and priority of the task it files. The words for
-/// each kind are the GUI's (`AMB-D-396`).
+/// role it is worked under, and the classification, priority and folder of the task it files. The words
+/// for each kind are the GUI's (`AMB-D-396`).
 #[derive(Serialize, TS)]
 #[ts(export, export_to = "../../src/bindings/bindings.ts")]
 #[serde(rename_all = "camelCase")]
@@ -4114,6 +4118,11 @@ pub struct AutomationTriggerDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "\"high\" | \"medium\" | \"low\"")]
     pub(crate) priority: Option<&'static str>,
+    /// **The folder the task it files is worked in** (`AMB-D-1284`), by the id of its binding
+    /// ([`BoundFolderDto`]). Absent where none is chosen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub(crate) at_binding_id: Option<i64>,
     /// When it is next asked whether to file a task, as an RFC3339 instant. Read only: it is counted
     /// from the write.
     pub(crate) next_at: String,
@@ -4195,6 +4204,7 @@ impl From<amenbo_core::model::AutomationTrigger> for AutomationTriggerDto {
             task: t.task.into(),
             values: t.values.iter().map(|v| v.value_id).collect(),
             priority: t.priority.map(|p| p.as_str()),
+            at_binding_id: t.at_binding_id,
             next_at: t.next_at.to_rfc3339_z(),
             last_filed_at: t.last_filed_at.map(|at| at.to_rfc3339_z()),
             last_refused: t.last_refused.map(Into::into),
@@ -4237,6 +4247,11 @@ pub struct AutomationTriggerInputDto {
     #[serde(default)]
     #[ts(optional, type = "\"high\" | \"medium\" | \"low\"")]
     pub(crate) priority: Option<amenbo_core::model::Priority>,
+    /// The folder the task it files is worked in, by the id of its binding. Left out for none, which
+    /// core refuses where the project has several.
+    #[serde(default)]
+    #[ts(optional, type = "number")]
+    pub(crate) at_binding_id: Option<i64>,
 }
 
 impl From<AutomationTriggerInputDto> for amenbo_core::ops::automation::NewTrigger {
@@ -4250,7 +4265,7 @@ impl From<AutomationTriggerInputDto> for amenbo_core::ops::automation::NewTrigge
             task: t.task.into(),
             values: t.values.unwrap_or_default(),
             priority: t.priority,
-            at_binding_id: None,
+            at_binding_id: t.at_binding_id,
         }
     }
 }

@@ -102,7 +102,7 @@ let root: Root;
 
 /** One folder with nothing wrong with it: it exists, it has a pointer, and nothing disagrees. */
 function folder(over: Partial<BoundFolderDto> = {}): BoundFolderDto {
-  return { path: "/w/one", exists: true, mismatch: null, legacy: false, pointerMissing: false, foreign: null, ...over };
+  return { id: 1, path: "/w/one", exists: true, mismatch: null, legacy: false, pointerMissing: false, foreign: null, ...over };
 }
 
 /** Render the screen and wait until the folder list has hydrated (`fetchBoundFolders`). */

@@ -28,8 +28,8 @@ vi.mock("../core/mutations", async (importOriginal) => {
     },
     fetchProjectRoles: async (): Promise<TaskRoleDto[]> => hoisted.roles,
     fetchBoundFolders: async (): Promise<BoundFolderDto[]> =>
-      hoisted.folders.map((path) => ({
-        path, exists: true, mismatch: null, legacy: false, pointerMissing: false, foreign: null,
+      hoisted.folders.map((path, at) => ({
+        id: at + 1, path, exists: true, mismatch: null, legacy: false, pointerMissing: false, foreign: null,
       })),
   };
 });

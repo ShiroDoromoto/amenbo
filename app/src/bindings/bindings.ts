@@ -1884,8 +1884,8 @@ roleId?: number, below: number, };
 /**
  * **An automation's trigger** — the wire form of [`amenbo_core::model::AutomationTrigger`]: whether
  * to file a task now (`when`, with its `condition` and `script`), what the task says (`task`), the
- * role it is worked under, and the classification and priority of the task it files. The words for
- * each kind are the GUI's (`AMB-D-396`).
+ * role it is worked under, and the classification, priority and folder of the task it files. The words
+ * for each kind are the GUI's (`AMB-D-396`).
  */
 export type AutomationTriggerDto = { 
 /**
@@ -1913,6 +1913,11 @@ values: Array<number>,
  * The priority of the task it files. Absent for none.
  */
 priority?: "high" | "medium" | "low", 
+/**
+ * **The folder the task it files is worked in** (`AMB-D-1284`), by the id of its binding
+ * ([`BoundFolderDto`]). Absent where none is chosen.
+ */
+atBindingId?: number, 
 /**
  * When it is next asked whether to file a task, as an RFC3339 instant. Read only: it is counted
  * from the write.
@@ -1974,7 +1979,12 @@ values?: Array<number>,
 /**
  * The priority of the task it files. Left out for none.
  */
-priority?: "high" | "medium" | "low", };
+priority?: "high" | "medium" | "low", 
+/**
+ * The folder the task it files is worked in, by the id of its binding. Left out for none, which
+ * core refuses where the project has several.
+ */
+atBindingId?: number, };
 
 /**
  * **Every trigger as the "triggers" tab lists it** — the wire form of
@@ -2249,8 +2259,10 @@ bytes: number, };
  * ([`ForeignStoreDto`], `AMB-D-685`): the pointer names another store, so a command run there stops
  * before it reads anything. The row would otherwise look healthy, which is the whole reason it is
  * carried here — and the fix is again the same relink, this build claiming the folder for itself.
+ * `id` is the binding row's own, which a re-point keeps (`AMB-D-648`): what a trigger names its
+ * task's folder by.
  */
-export type BoundFolderDto = { path: string, exists: boolean, mismatch: SlugMismatchDto | null, legacy: boolean, pointerMissing: boolean, foreign: ForeignStoreDto | null, };
+export type BoundFolderDto = { id: number, path: string, exists: boolean, mismatch: SlugMismatchDto | null, legacy: boolean, pointerMissing: boolean, foreign: ForeignStoreDto | null, };
 
 /**
  * The payload of the `data-progress` event: the camelCase DTO of core's

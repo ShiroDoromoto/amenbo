@@ -41,7 +41,7 @@ vi.mock("../mock/adapter", () => ({
 }));
 
 const folder = (path: string): BoundFolderDto =>
-  ({ path, exists: true, mismatch: null, legacy: false, pointerMissing: false, foreign: null });
+  ({ id: 1, path, exists: true, mismatch: null, legacy: false, pointerMissing: false, foreign: null });
 
 // The read, held where the test can move it: what it says and whether it has said it are the two
 // halves this is about (`../core/boundFolders`).

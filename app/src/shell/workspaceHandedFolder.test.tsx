@@ -45,7 +45,7 @@ vi.mock("../core/boundFolders", () => ({
 }));
 
 const folder = (path: string): BoundFolderDto =>
-  ({ path, exists: true, mismatch: null, legacy: false, pointerMissing: false, foreign: null });
+  ({ id: 1, path, exists: true, mismatch: null, legacy: false, pointerMissing: false, foreign: null });
 
 // The bindings the face checks the handed pair against — the one thing standing between a folder and
 // a pane under a project it does not belong to.

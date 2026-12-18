@@ -28,7 +28,7 @@ import { invalidateScopes } from "./query";
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const folder = (path: string, exists: boolean): BoundFolderDto =>
-  ({ path, exists, mismatch: null, legacy: false, pointerMissing: false, foreign: null });
+  ({ id: 1, path, exists, mismatch: null, legacy: false, pointerMissing: false, foreign: null });
 
 // The answers are cached by project across tests, so each test asks about a project no other one has.
 let nextProject = 100;

@@ -174,7 +174,7 @@ async function put(answer: WakeDto, project: number | null = null): Promise<HTML
 
 /** A folder this project is bound to, as the host lists it. */
 function folder(path: string, exists = true): BoundFolderDto {
-  return { path, exists, mismatch: null, legacy: false, pointerMissing: false, foreign: null };
+  return { id: 1, path, exists, mismatch: null, legacy: false, pointerMissing: false, foreign: null };
 }
 
 /** Press the invitation's button and let what it starts run out. */

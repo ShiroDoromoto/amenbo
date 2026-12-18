@@ -2546,12 +2546,16 @@ body.dragging-row .priolist__row { cursor: grabbing; }
 /* How the role picked starts, after the list: the role screen's own words, as a chip. */
 .trigcard__starts { flex: none; font-size: var(--fs-xs); border-radius: 999px; border-color: transparent; background: var(--c-sunken-pic) var(--c-sunken); }
 .trigcard__starts--trigger { background: var(--c-accent-weak); color: var(--c-accent-text); }
-/* The classification and priority of the task the trigger files, in a sunken box under the role. */
+/* The classification, priority and folder of the task the trigger files, in a sunken box under the role. */
 .trigcard__class {
   display: flex; flex-direction: column; align-items: flex-start; gap: var(--s-2); padding: var(--s-3);
   background: var(--c-sunken-pic) var(--c-sunken); border-radius: var(--r-md);
 }
 .trigcard__class > .autostep__rows, .trigcard__class > .autoside__why { align-self: stretch; }
+/* A folder's path can be longer than the card. The box stops at the card either way, but WebKit on
+   macOS 26 counts the text cut off inside a select as overflow, and all of `.main` scrolled across
+   for it. */
+.trigcard__class > select { max-width: 100%; overflow: hidden; }
 .trigcard__classname { font-size: var(--fs-xs); font-weight: var(--fw-bold); color: var(--c-text-muted); }
 .trigcard__mach {
   display: flex; align-items: flex-start; gap: 8px; padding: var(--s-2) var(--s-3); font-size: var(--fs-xs); color: var(--c-text-muted);

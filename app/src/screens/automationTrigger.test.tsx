@@ -18,11 +18,13 @@
 // something is typed again, the button held while it runs and the try stopped when the card closes;
 // **fixed content carries data and files**, and **the role's way of starting decides what is asked** —
 // a task filed gets a classification and a priority, the save held back while a required axis is
-// empty, and a run started gets a key, its own words in every part, and no classification.
+// empty, and a run started gets a key, its own words in every part, and no classification;
+// and **the folder the task is worked in is asked only where the project has several**, none picked for
+// the reader, the save held back until one is.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AutomationDetailDto, AutomationTriggerDto, DimensionDto } from "../bindings/bindings";
+import type { AutomationDetailDto, AutomationTriggerDto, BoundFolderDto, DimensionDto } from "../bindings/bindings";
 
 const hoisted = vi.hoisted(() => ({
   add: vi.fn(),
@@ -36,6 +38,9 @@ const hoisted = vi.hoisted(() => ({
   axes: vi.fn(),
   /** The project's axes, as the snapshot holds them. */
   dimensions: [] as DimensionDto[],
+  /** The folders linked to the project, and whether the read of them has come back. */
+  folders: [] as BoundFolderDto[],
+  answered: true,
 }));
 
 vi.mock("../core/automations", () => ({
@@ -47,6 +52,9 @@ vi.mock("../core/automations", () => ({
   tryAutomationTrigger: hoisted.try,
   stopTriggerTry: hoisted.stop,
   useTriggerAxesEmpty: hoisted.axes,
+}));
+vi.mock("../core/boundFolders", () => ({
+  useBoundFolders: () => ({ all: hoisted.folders, live: hoisted.folders, answered: hoisted.answered }),
 }));
 vi.mock("../core/dialog", () => ({ confirmDialog: hoisted.confirm }));
 vi.mock("../core/snapshot", async (importOriginal) => ({
@@ -202,6 +210,8 @@ beforeEach(() => {
   hoisted.axes.mockReset();
   hoisted.axes.mockReturnValue([]);
   hoisted.dimensions = [];
+  hoisted.folders = [];
+  hoisted.answered = true;
 });
 
 afterEach(() => {
@@ -912,6 +922,92 @@ describe("a trigger that files a task: its classification and priority", () => {
     expect(page().querySelector("[data-role=starts]")).toBeNull();
     await pick(t("auto.trigger.role"), "1");
     expect(page().querySelector("[data-role=starts]")?.textContent).toBe(t("auto.build.roleStartsTask"));
+  });
+});
+
+describe("a trigger that files a task: the folder it is worked in", () => {
+  const folder = (id: number, path: string, exists = true): BoundFolderDto =>
+    ({ id, path, exists, mismatch: null, legacy: false, pointerMissing: false, foreign: null });
+  const two = [folder(5, "/work/app"), folder(6, "/work/site")];
+  const folders = () => selectNamed(t("compose.folder"));
+  const why = () => page().querySelector("[data-part=class] [role=status]")?.textContent;
+  const saveButton = () => buttonNamed(t("auto.trigger.save"));
+  const placed: AutomationTriggerDto = { ...written, atBindingId: 6 };
+
+  it("asks nothing with no linked folder or one, and sends none", async () => {
+    for (const linked of [[], [two[0]!]]) {
+      hoisted.folders = linked;
+      hoisted.update.mockClear();
+      await draw(detail(written), written);
+      expect(folders()).toBeNull();
+      expect(why()).toBeUndefined();
+      await press(saveButton());
+      expect(hoisted.update.mock.calls[0]?.[1]).not.toHaveProperty("atBindingId");
+      await act(async () => root.render(null));
+    }
+  });
+
+  it("offers every folder of several, gone ones included, and holds the save back until one is picked", async () => {
+    hoisted.folders = [two[0]!, folder(6, "/work/site", false)];
+    await draw(detail(written), written);
+    expect([...folders()!.options].map((one) => one.textContent)).toEqual([
+      t("compose.folderPick"),
+      "/work/app",
+      "/work/site",
+    ]);
+    expect(folders()?.value).toBe("");
+    expect(why()).toBe(t("auto.trigger.folderUnchosen"));
+    expect(saveButton()?.disabled).toBe(true);
+    await pick(t("compose.folder"), "6");
+    expect(why()).toBeUndefined();
+    await press(saveButton());
+    expect(hoisted.update.mock.calls[0]?.[1]).toMatchObject({ atBindingId: 6 });
+  });
+
+  it("opens on the folder written, and sends it back unchanged", async () => {
+    hoisted.folders = two;
+    await draw(detail(placed), placed);
+    expect(folders()?.value).toBe("6");
+    await press(saveButton());
+    expect(hoisted.update.mock.calls[0]?.[1]).toMatchObject({ atBindingId: 6 });
+  });
+
+  it("takes a folder since unlinked as none chosen", async () => {
+    hoisted.folders = [two[0]!, folder(7, "/work/docs")];
+    await draw(detail(placed), placed);
+    expect(folders()?.value).toBe("");
+    expect(why()).toBe(t("auto.trigger.folderUnchosen"));
+    expect(saveButton()?.disabled).toBe(true);
+  });
+
+  it("keeps the folder written until the project's folders are read", async () => {
+    hoisted.answered = false;
+    await draw(detail(placed), placed);
+    expect(folders()).toBeNull();
+    await press(saveButton());
+    expect(hoisted.update.mock.calls[0]?.[1]).toMatchObject({ atBindingId: 6 });
+  });
+
+  it("tries with the folder picked, and what it said stands until something is typed", async () => {
+    hoisted.folders = two;
+    hoisted.try.mockResolvedValue({ kind: "program_said_no" });
+    await draw(detail(written), written);
+    await press(buttonNamed(t("auto.trigger.try")));
+    expect(previewTitle()).toBe(t("auto.trigger.triedSaidNo"));
+    await pick(t("compose.folder"), "5");
+    expect(previewTitle()).not.toBe(t("auto.trigger.triedSaidNo"));
+    await press(buttonNamed(t("auto.trigger.try")));
+    expect(hoisted.try.mock.calls[1]?.[1]).toMatchObject({ atBindingId: 5 });
+  });
+
+  it("neither asks nor sends it toward a role started by a trigger", async () => {
+    hoisted.folders = two;
+    await draw(detail(placed), placed);
+    await pick(t("auto.trigger.role"), "3");
+    expect(folders()).toBeNull();
+    expect(saveButton()?.disabled).toBe(false);
+    await press(saveButton());
+    expect(hoisted.update.mock.calls[0]?.[1]).not.toHaveProperty("atBindingId");
   });
 });
 

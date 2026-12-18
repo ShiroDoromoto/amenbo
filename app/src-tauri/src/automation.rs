@@ -5628,6 +5628,8 @@ mod tests {
         });
         assert_eq!(classified["values"], serde_json::json!([12]), "the classification goes out by value ids");
         assert_eq!(classified["priority"], "medium");
+        let placed = json(AutomationTrigger { at_binding_id: Some(5), ..base.clone() });
+        assert_eq!(placed["atBindingId"], 5, "the folder goes out by its binding's id");
         let handed = json(AutomationTrigger {
             task: TriggerTask::Fixed {
                 title: String::new(),
@@ -5872,10 +5874,55 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    /// **The folder of the task a trigger files is written with it**: in a project with two linked
+    /// folders, saving with none chosen is core's refusal, under its own code, and saving with one
+    /// writes it, read back on the detail.
+    #[test]
+    fn the_folder_of_a_triggers_task_is_written_and_refused_unchosen_of_several() {
+        let _env = env_guard();
+        let tmp = amenbo_scratch::scratch("automation-trigger-folder");
+        std::env::set_var("AMENBO_HOME", &tmp);
+        let (automation_id, folder) = {
+            let mut store = amenbo_core::Store::open().unwrap();
+            let project = store
+                .project_add(amenbo_core::ops::project::NewProject {
+                    name: "TriggerFolder".into(),
+                    view: amenbo_core::model::View::List,
+                    notes: String::new(),
+                    color: None,
+                })
+                .unwrap();
+            let mut registry = store.bindings();
+            registry.record_project_ref(project.id, "/work/app");
+            registry.record_project_ref(project.id, "/work/site");
+            store.save_bindings(&registry).unwrap();
+            let folder = store.bound_folders_of(project.id).unwrap()[1].id;
+            let id = store.automation_add(project.id, NewAutomation { name: "Dev".into(), ..Default::default() }).unwrap().id;
+            (id, folder)
+        };
+        let input = |at: Option<i64>| {
+            serde_json::from_value::<AutomationTriggerInputDto>(serde_json::json!({
+                "when": { "kind": "idle" },
+                "task": { "kind": "fixed", "title": "見る", "notes": "" },
+                "atBindingId": at,
+            }))
+            .expect("reads")
+        };
+        match automation_trigger_add(automation_id, input(None)) {
+            Ok(_) => panic!("none chosen of several must be refused"),
+            Err(e) => assert_eq!(e.code, "invalid_trigger_folder_unchosen"),
+        }
+        automation_trigger_add(automation_id, input(Some(folder))).unwrap();
+        let trigger = &automation_detail(automation_id).unwrap().expect("the automation").triggers[0];
+        assert_eq!(trigger.at_binding_id, Some(folder));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
     /// **A trigger as a screen writes it reads into core's** ([`amenbo_core::ops::automation::NewTrigger`]):
-    /// every kind of `when` and `task`, the classification and priority of the task it files, and what
-    /// the screen leaves out — the name, the role, the condition, the script, a script's timeout, a
-    /// fixed one's data, files and key, the classification and the priority — read as none.
+    /// every kind of `when` and `task`, the classification, priority and folder of the task it files, and
+    /// what the screen leaves out — the name, the role, the condition, the script, a script's timeout, a
+    /// fixed one's data, files and key, the classification, the priority and the folder — read as none.
     #[test]
     fn a_trigger_written_by_a_screen_reads_into_cores() {
         use amenbo_core::model::{TriggerCondition, TriggerWhen};
@@ -5908,10 +5955,12 @@ mod tests {
             "task": { "kind": "script", "script": { "program": "/bin/write" } },
             "values": [12, 15],
             "priority": "high",
+            "atBindingId": 5,
         }));
         assert_eq!((full.name.as_str(), full.role_id, full.when), ("整える", Some(4), TriggerWhen::Script));
         assert_eq!(full.values, vec![12, 15], "the classification is read by value ids");
         assert_eq!(full.priority, Some(amenbo_core::model::Priority::High));
+        assert_eq!(full.at_binding_id, Some(5), "the folder is read by its binding's id");
         assert_eq!(full.condition, Some(TriggerCondition { filter: "status:todo".into(), role_id: None, below: 2 }));
         assert_eq!(
             full.script,

@@ -2221,6 +2221,8 @@ export const pl: Translation = {
     invalid_make_task_value_closed: "„Klasyfikacja” wskazuje wartość „{value}”, która jest zamknięta",
     invalid_make_task_required_empty: "Zadanie nie miałoby wartości na {axes}, czego wymaga ten projekt",
     invalid_trigger_axis_empty: "Wymagana oś «{axis}» nie ma wartości",
+    invalid_trigger_folder_unchosen: "Nie wybrano folderu roboczego, a liczba folderów powiązanych z tym projektem to {count} — wybierz, w którym wykonywane jest zadanie",
+    invalid_trigger_folder_unknown: "Wybrany folder roboczy nie jest jednym z folderów powiązanych z tym projektem",
     invalid_make_task_task_not_a_number: "„Istniejące zadania, od których zależy” czyta jeden numer zadania w wierszu, a „{line}” nim nie jest",
     invalid_make_task_decision_not_a_number: "„Decyzje do powiązania” czyta jeden numer decyzji w wierszu, a „{line}” nim nie jest",
     invalid_make_task_task_not_in_project: "„Istniejące zadania, od których zależy” wskazuje {line}, które nie należy do tego projektu",

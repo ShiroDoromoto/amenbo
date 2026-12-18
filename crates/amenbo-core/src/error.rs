@@ -464,6 +464,10 @@ pub enum ErrorCode {
     // The task a trigger files would carry no value on an axis its project requires — refused at the
     // trigger's save, and at its start. Carries the axis's name.
     InvalidTriggerAxisEmpty,
+    // The folder the task a trigger or a test run files is worked in (`AMB-D-1284`): none chosen while
+    // the project has several linked, carrying how many, and one chosen that is not the project's.
+    InvalidTriggerFolderUnchosen,
+    InvalidTriggerFolderUnknown,
     InvalidMakeTaskTaskNotANumber,
     InvalidMakeTaskDecisionNotANumber,
     InvalidMakeTaskTaskNotInProject,
@@ -622,6 +626,8 @@ impl ErrorCode {
             ErrorCode::InvalidMakeTaskValueClosed => "invalid_make_task_value_closed",
             ErrorCode::InvalidMakeTaskRequiredEmpty => "invalid_make_task_required_empty",
             ErrorCode::InvalidTriggerAxisEmpty => "invalid_trigger_axis_empty",
+            ErrorCode::InvalidTriggerFolderUnchosen => "invalid_trigger_folder_unchosen",
+            ErrorCode::InvalidTriggerFolderUnknown => "invalid_trigger_folder_unknown",
             ErrorCode::InvalidMakeTaskTaskNotANumber => "invalid_make_task_task_not_a_number",
             ErrorCode::InvalidMakeTaskDecisionNotANumber => "invalid_make_task_decision_not_a_number",
             ErrorCode::InvalidMakeTaskTaskNotInProject => "invalid_make_task_task_not_in_project",
@@ -768,6 +774,8 @@ impl ErrorCode {
         ErrorCode::InvalidMakeTaskValueClosed,
         ErrorCode::InvalidMakeTaskRequiredEmpty,
         ErrorCode::InvalidTriggerAxisEmpty,
+        ErrorCode::InvalidTriggerFolderUnchosen,
+        ErrorCode::InvalidTriggerFolderUnknown,
         ErrorCode::InvalidMakeTaskTaskNotANumber,
         ErrorCode::InvalidMakeTaskDecisionNotANumber,
         ErrorCode::InvalidMakeTaskTaskNotInProject,
@@ -1045,6 +1053,8 @@ mod tests {
             "invalid_make_task_value_closed",
             "invalid_make_task_required_empty",
             "invalid_trigger_axis_empty",
+            "invalid_trigger_folder_unchosen",
+            "invalid_trigger_folder_unknown",
             "invalid_make_task_task_not_a_number",
             "invalid_make_task_decision_not_a_number",
             "invalid_make_task_task_not_in_project",

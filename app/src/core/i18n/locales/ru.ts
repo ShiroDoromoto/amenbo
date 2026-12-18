@@ -2221,6 +2221,8 @@ export const ru: Translation = {
     invalid_make_task_value_closed: "«Классификация» называет значение «{value}», которое закрыто",
     invalid_make_task_required_empty: "У задачи не было бы значения по {axes}, а этот проект его требует",
     invalid_trigger_axis_empty: "У обязательной оси «{axis}» нет значения",
+    invalid_trigger_folder_unchosen: "Рабочая папка не выбрана, а число папок, связанных с этим проектом, — {count}. Выберите, в какой выполняется задача",
+    invalid_trigger_folder_unknown: "Выбранная рабочая папка не входит в папки, связанные с этим проектом",
     invalid_make_task_task_not_a_number: "«Существующие задачи, от которых она зависит» читает один номер задачи на строку, а «{line}» — не номер",
     invalid_make_task_decision_not_a_number: "«Решения для связи» читает один номер решения на строку, а «{line}» — не номер",
     invalid_make_task_task_not_in_project: "«Существующие задачи, от которых она зависит» называет {line}, которой нет в этом проекте",

@@ -4250,6 +4250,7 @@ impl From<AutomationTriggerInputDto> for amenbo_core::ops::automation::NewTrigge
             task: t.task.into(),
             values: t.values.unwrap_or_default(),
             priority: t.priority,
+            at_binding_id: None,
         }
     }
 }

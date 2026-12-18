@@ -58,7 +58,7 @@ use crate::model::{
     MIN_TRIGGER_EVERY_MINUTES,
 };
 use crate::ops::automation_builtin_split::{refuse_unmatched, SPLIT_BY_VALUE, UNMATCHED};
-use crate::ops::{automation_builtin, automation_run, emit_create, emit_update, place, Position};
+use crate::ops::{automation_builtin, automation_builtin_make, automation_run, emit_create, emit_update, place, Position};
 use crate::store_engine::{read, record, WriteTx};
 use crate::time::Timestamp;
 
@@ -1788,6 +1788,8 @@ pub struct NewTrigger {
     pub values: Vec<i64>,
     /// [`AutomationTrigger::priority`] — `None` for none.
     pub priority: Option<Priority>,
+    /// [`AutomationTrigger::at_binding_id`] — `None` for none chosen.
+    pub at_binding_id: Option<i64>,
 }
 
 /// **What a trigger is written to hand on** ([`NewTrigger::task`]) — a [`TriggerTask`] as it is
@@ -1831,11 +1833,13 @@ pub enum NewTriggerTask {
 /// condition counts the tasks worked under it. Taking triggers away from an automation that has none
 /// writes nothing.
 ///
-/// The classification and the priority of the task it files are refused on a trigger aimed at a role
-/// started by a trigger, which files none. Where it files one, the classification is checked as the
-/// one a failed round's task is filed with is ([`checked_trigger_values`]), and an axis the project
-/// requires left with no value is refused ([`trigger_axes_empty`], `AMB-D-1136`) — the time axis's value
-/// for today counting as given, since the task is filed under it then.
+/// The classification, the priority and the folder of the task it files are refused on a trigger aimed
+/// at a role started by a trigger, which files none. Where it files one, the classification is checked
+/// as the one a failed round's task is filed with is ([`checked_trigger_values`]), and an axis the
+/// project requires left with no value is refused ([`trigger_axes_empty`], `AMB-D-1136`) — the time
+/// axis's value for today counting as given, since the task is filed under it then. Its folder is
+/// refused where it is not one linked to the project, and where none is chosen while the project has
+/// several linked ([`automation_builtin_make::filing_folder`], `AMB-D-1284`).
 pub fn trigger_set(tx: &WriteTx<'_>, id: i64, trigger: Option<NewTrigger>) -> Result<Automation> {
     let before = live_automation(tx, id)?;
     if before.triggers.is_empty() && trigger.is_none() {
@@ -1875,7 +1879,7 @@ pub fn trigger_add(tx: &WriteTx<'_>, automation_id: i64, new: NewTrigger) -> Res
 }
 
 /// **Write one trigger afresh** — what it is called, its role, when it files a task, what it looks at
-/// and asks first, what the task says, and its classification and priority — checked as [`trigger_set`]
+/// and asks first, what the task says, and its classification, priority and folder — checked as [`trigger_set`]
 /// says, a closed value it already names let stay. It keeps its id, its place among the automation's
 /// triggers, whether it is enabled, when it last filed a task and when it last could not start one, and
 /// why ([`AutomationTrigger::last_refused`]). When it is next asked is counted afresh from now, as
@@ -1996,6 +2000,16 @@ pub fn trigger_skip_next(tx: &WriteTx<'_>, id: i64, now: Timestamp) -> Result<Au
     Ok(after)
 }
 
+/// **Take the folder its task is worked in off one trigger** ([`AutomationTrigger::at_binding_id`]),
+/// the folder having been unlinked (`AMB-D-1284`). Nothing else of it moves, and nothing is asked of it:
+/// with several folders still linked it stands with none chosen, and its start is refused
+/// ([`automation_run::fire`]).
+pub fn trigger_clear_folder(tx: &WriteTx<'_>, id: i64) -> Result<()> {
+    let before = live_trigger(tx, id)?;
+    let after = AutomationTrigger { at_binding_id: None, updated_at: Timestamp::now(), ..before.clone() };
+    emit_update(tx, record::automation_trigger(&before), record::automation_trigger(&after))
+}
+
 /// The trigger with this id, or not found.
 fn live_trigger(tx: &WriteTx<'_>, id: i64) -> Result<AutomationTrigger> {
     read::automation_trigger(tx.conn(), id)?.ok_or_else(|| not_found("automation trigger", id))
@@ -2114,16 +2128,16 @@ fn checked_trigger(
     sibs: &[(i64, String)],
     held: &[AutomationTriggerValue],
 ) -> Result<AutomationTrigger> {
-    let NewTrigger { name, role_id, when, condition, script, task, values, priority } = new;
+    let NewTrigger { name, role_id, when, condition, script, task, values, priority, at_binding_id } = new;
     checked_trigger_role(conn, automation.id, role_id)?;
     let files_a_task = match role_id {
         Some(role_id) => role_in(conn, role_id)?.starts_by != RoleStart::Trigger,
         None => true,
     };
-    if !files_a_task && (!values.is_empty() || priority.is_some()) {
+    if !files_a_task && (!values.is_empty() || priority.is_some() || at_binding_id.is_some()) {
         return Err(Error::invalid(
             "a trigger aimed at a role started by a trigger files no task, so it gives the task no \
-             classification and no priority",
+             classification, no priority and no working folder",
         ));
     }
     let id = read::next_id(conn, "automation_trigger")?;
@@ -2143,6 +2157,8 @@ fn checked_trigger(
         if let Some(axis) = trigger_axes_empty(conn, automation.project_id, &given)?.into_iter().next() {
             return Err(trigger_axis_empty(&axis));
         }
+        // Only asked: the trigger keeps what was chosen, and none chosen is settled each time it files.
+        automation_builtin_make::filing_folder(conn, automation.project_id, at_binding_id)?;
     }
     match when {
         TriggerWhen::Every { minutes } if minutes < MIN_TRIGGER_EVERY_MINUTES => {
@@ -2231,6 +2247,7 @@ fn checked_trigger(
         task,
         values,
         priority,
+        at_binding_id,
         next_at: when.after(now),
         last_filed_at: None,
         last_refused: None,
@@ -7148,6 +7165,7 @@ mod tests {
             },
             values: Vec::new(),
             priority: None,
+            at_binding_id: None,
         };
         with_tx(|tx| {
             let automation = mk_automation(tx);
@@ -7205,6 +7223,53 @@ mod tests {
                 let refused = trigger_add(tx, automation.id, wrong);
                 assert!(matches!(refused, Err(Error::Invalid(_))), "{why} is refused: {refused:?}");
             }
+        });
+    }
+
+    /// **The folder the task a trigger files is worked in is written with it** (`AMB-D-1284`) — one
+    /// linked to the project, refused where it is not. None chosen is let be while the project has no
+    /// folder or one, and is kept as none; with several it is refused, saying how many, by every way a
+    /// trigger is written. Aimed at a role started by a trigger, which files no task, a folder is refused
+    /// and none is needed.
+    #[test]
+    fn a_trigger_writes_the_folder_of_its_task() {
+        use crate::ops::test_support::link_folders;
+        let at = |at_binding_id: Option<i64>| NewTrigger { at_binding_id, ..hourly_trigger("受信箱を見る") };
+        let unchosen = |refused: Error, why: &str| {
+            assert_eq!(refused.error_code(), ErrorCode::InvalidTriggerFolderUnchosen, "{why}: {refused}");
+            let named: Vec<(&str, &str)> = refused.fields().expect("its values").iter().collect();
+            assert_eq!(named, vec![("count", "2")], "{why}");
+        };
+        with_tx(|tx| {
+            let automation = mk_automation(tx);
+            let project = automation.project_id;
+            trigger_add(tx, automation.id, at(None)).expect("no folder to choose from");
+            link_folders(tx, project, &["/work/here"]);
+            let trigger = trigger_add(tx, automation.id, at(None)).expect("the one folder");
+            assert_eq!(trigger.at_binding_id, None, "none chosen is kept as none");
+
+            let folders = link_folders(tx, project, &["/work/here", "/work/there"]);
+            unchosen(trigger_add(tx, automation.id, at(None)).expect_err("several"), "add");
+            unchosen(trigger_update(tx, trigger.id, at(None)).expect_err("several"), "update");
+            unchosen(trigger_drafted(tx.conn(), automation.id, at(None)).expect_err("several"), "drafted");
+            unchosen(trigger_set(tx, automation.id, Some(at(None))).expect_err("several"), "set");
+
+            let chosen = trigger_update(tx, trigger.id, at(Some(folders[1]))).expect("one chosen");
+            assert_eq!(chosen.at_binding_id, Some(folders[1]));
+            assert_eq!(read::automation_trigger(tx.conn(), trigger.id).expect("read").expect("kept"), chosen);
+            let unknown = trigger_update(tx, trigger.id, at(Some(folders[1] + 1000))).expect_err("not linked");
+            assert_eq!(unknown.error_code(), ErrorCode::InvalidTriggerFolderUnknown, "{unknown}");
+
+            let by_trigger = role_add(
+                tx,
+                automation.id,
+                NewRole { name: "起票係".into(), starts_by: Some(RoleStart::Trigger), ..NewRole::default() },
+            )
+            .expect("a role started by a trigger");
+            let aimed = |at_binding_id| NewTrigger { role_id: Some(by_trigger.id), ..at(at_binding_id) };
+            let refused = trigger_add(tx, automation.id, aimed(Some(folders[0])));
+            assert!(matches!(refused, Err(Error::Invalid(_))), "no task is filed: {refused:?}");
+            trigger_add(tx, automation.id, aimed(None)).expect("no folder for a task that is not filed");
         });
     }
 
@@ -7371,6 +7436,7 @@ mod tests {
             task: NewTriggerTask::Fixed { title: title.into(), notes: "メモ".into(), data: String::new(), files: Vec::new(), key: String::new() },
             values: Vec::new(),
             priority: None,
+            at_binding_id: None,
         };
         with_tx(|tx| {
             let automation = mk_automation(tx);
@@ -7514,6 +7580,7 @@ mod tests {
             task: NewTriggerTask::Fixed { title: title.into(), notes: String::new(), data: String::new(), files: Vec::new(), key: String::new() },
             values: Vec::new(),
             priority: None,
+            at_binding_id: None,
         }
     }
 
@@ -12032,6 +12099,7 @@ mod pending_starts {
                 },
                 values: Vec::new(),
                 priority: None,
+                at_binding_id: None,
             },
         )
         .expect("a trigger aimed at it");

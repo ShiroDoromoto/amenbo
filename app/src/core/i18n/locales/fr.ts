@@ -2213,6 +2213,8 @@ export const fr: Translation = {
     invalid_make_task_value_closed: "« Classement » nomme la valeur « {value} », qui est fermée",
     invalid_make_task_required_empty: "La tâche n’aurait aucune valeur sur {axes}, que ce projet exige",
     invalid_trigger_axis_empty: "L’axe obligatoire « {axis} » n’a pas de valeur",
+    invalid_trigger_folder_unchosen: "Aucun dossier de travail n’est choisi, et ce projet a {count} dossiers liés — choisissez celui où la tâche est traitée",
+    invalid_trigger_folder_unknown: "Le dossier de travail choisi n’est pas l’un des dossiers liés à ce projet",
     invalid_make_task_task_not_a_number: "« Tâches existantes dont elle dépend » lit un numéro de tâche par ligne, et « {line} » n’en est pas un",
     invalid_make_task_decision_not_a_number: "« Décisions à lier » lit un numéro de décision par ligne, et « {line} » n’en est pas un",
     invalid_make_task_task_not_in_project: "« Tâches existantes dont elle dépend » nomme {line}, qui n’est pas dans ce projet",

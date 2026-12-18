@@ -2125,6 +2125,13 @@ pub struct AutomationTrigger {
     /// on a trigger that files a task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<Priority>,
+    /// **The folder the task it files is worked in** (`AMB-D-1284`) — one of the folders linked to the
+    /// automation's project, by the id of its binding row as [`Task::at_binding_id`] is, and as
+    /// [`Self::values`] only on a trigger that files a task. `None` where none is chosen: the task then
+    /// names the project's one linked folder, or none where it has none, and with several the save and
+    /// the start are refused. Unlinking the folder takes it off again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_binding_id: Option<i64>,
     /// When it is next asked whether to file a task (for an `idle`, a `tasks` or a `script`, the soonest
     /// it may start): set when the trigger is written, and moved on each time it starts — and, for an
     /// `every`, each time its script says no (`AMB-D-1278`). Only for one that starts on time

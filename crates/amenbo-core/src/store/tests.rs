@@ -1568,7 +1568,7 @@ fn a_tasks_folder_is_read_from_what_its_own_project_offers() {
         "a folder its project does not offer is no place of this task's"
     );
     assert_eq!(
-        s.forget_gone_task_folders(mine).unwrap(),
+        s.forget_gone_folders(mine).unwrap(),
         0,
         "and the column is left standing — the folder is still bound, just not here"
     );
@@ -1584,14 +1584,59 @@ fn a_tasks_folder_is_read_from_what_its_own_project_offers() {
     assert!(reg.forget_project_ref(mine, "/work/mine"));
     s.save_bindings(&reg).unwrap();
     assert!(s.task_detail(t.id).unwrap().at.is_none(), "an unbound folder is nobody's place");
-    assert_eq!(s.forget_gone_task_folders(mine).unwrap(), 1, "and the task loses what it named");
+    assert_eq!(s.forget_gone_folders(mine).unwrap(), 1, "and the task loses what it named");
     assert_eq!(
         crate::store_engine::read::task(s.engine.conn(), t.id).unwrap().unwrap().at_binding_id,
         None,
         "cleared on the row itself, not merely hidden by the read"
     );
-    assert_eq!(s.forget_gone_task_folders(mine).unwrap(), 0, "nothing left to clear");
+    assert_eq!(s.forget_gone_folders(mine).unwrap(), 0, "nothing left to clear");
 
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// **Unlinking the folder a trigger files its task in takes it off the trigger** (`AMB-D-1284`), and
+/// nothing else of the trigger moves; a trigger naming a folder still linked keeps it.
+#[test]
+fn unlinking_a_folder_takes_it_off_the_triggers_that_named_it() {
+    use crate::model::{AutomationTrigger, TriggerWhen};
+    use crate::ops::automation::{NewAutomation, NewTrigger, NewTriggerTask};
+
+    let (mut s, dir) = fresh_store("trigger-folder");
+    let p = s.project_add(project("PJ")).unwrap().id;
+    let automation = s
+        .automation_add(p, NewAutomation { name: "回す".into(), failures_to: Some(crate::model::FailuresTo::Human), ..Default::default() })
+        .unwrap();
+    let mut reg = s.bindings();
+    for folder in ["/work/a", "/work/b", "/work/c"] {
+        reg.record_project_ref(p, folder);
+    }
+    s.save_bindings(&reg).unwrap();
+    let folder = |s: &Store, dir: &str| s.bound_folders_of(p).unwrap().into_iter().find(|f| f.dir == dir).unwrap().id;
+    let (a, b) = (folder(&s, "/work/a"), folder(&s, "/work/b"));
+    let new = |at: i64| NewTrigger {
+        name: "毎朝".into(),
+        role_id: None,
+        when: TriggerWhen::Every { minutes: 60 },
+        condition: None,
+        script: None,
+        task: NewTriggerTask::Fixed { title: "読む".into(), notes: String::new(), data: String::new(), files: Vec::new(), key: String::new() },
+        values: Vec::new(),
+        priority: None,
+        at_binding_id: Some(at),
+    };
+    let gone = s.automation_trigger_add(automation.id, new(a)).unwrap();
+    let stays = s.automation_trigger_add(automation.id, new(b)).unwrap();
+    let kept = |s: &Store, id: i64| crate::store_engine::read::automation_trigger(s.engine.conn(), id).unwrap().expect("there");
+
+    let mut reg = s.bindings();
+    assert!(reg.forget_project_ref(p, "/work/a"));
+    s.save_bindings(&reg).unwrap();
+    assert_eq!(s.forget_gone_folders(p).unwrap(), 1, "the one trigger that named it");
+    let cleared = kept(&s, gone.id);
+    assert_eq!(cleared, AutomationTrigger { at_binding_id: None, updated_at: cleared.updated_at, ..gone.clone() });
+    assert_eq!(kept(&s, stays.id), stays);
+    assert_eq!(s.forget_gone_folders(p).unwrap(), 0, "nothing left to clear");
     fs::remove_dir_all(&dir).ok();
 }
 
@@ -1834,6 +1879,7 @@ fn a_trigger_that_could_not_start_keeps_when_and_why() {
                 task: NewTriggerTask::File { path: path.clone() },
                 values: Vec::new(),
                 priority: None,
+                at_binding_id: None,
             },
         )
         .unwrap();
@@ -1898,6 +1944,7 @@ fn a_script_saying_no_writes_only_where_there_is_a_failure_to_clear() {
                 task: NewTriggerTask::Fixed { title: "読む".into(), notes: String::new(), data: String::new(), files: Vec::new(), key: String::new() },
                 values: Vec::new(),
                 priority: None,
+                at_binding_id: None,
             },
         )
         .unwrap();

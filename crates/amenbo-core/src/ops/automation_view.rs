@@ -915,6 +915,7 @@ mod tests {
                 task: NewTriggerTask::Fixed { title: "在庫を見る".into(), notes: String::new(), data: String::new(), files: Vec::new(), key: String::new() },
                 values: Vec::new(),
                 priority: None,
+                at_binding_id: None,
             };
             trigger_set(tx, automation.id, Some(daily)).unwrap();
             let read = crate::store_engine::read::automation(tx.conn(), automation.id).unwrap().unwrap();

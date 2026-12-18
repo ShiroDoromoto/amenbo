@@ -496,6 +496,7 @@ mod tests {
                     },
                     values: Vec::new(),
                     priority: None,
+                    at_binding_id: None,
                 },
             )
             .unwrap();

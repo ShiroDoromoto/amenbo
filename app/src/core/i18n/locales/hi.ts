@@ -2195,6 +2195,8 @@ export const hi: Translation = {
     invalid_make_task_value_closed: "“वर्गीकरण” मान “{value}” बताता है, जो बंद है",
     invalid_make_task_required_empty: "कार्य का {axes} पर कोई मान नहीं होगा, जो यह प्रोजेक्ट ज़रूरी मानता है",
     invalid_trigger_axis_empty: "ज़रूरी अक्ष «{axis}» का कोई मान नहीं है",
+    invalid_trigger_folder_unchosen: "कोई कार्य फ़ोल्डर नहीं चुना गया है, और इस प्रोजेक्ट से {count} फ़ोल्डर जुड़े हैं — चुनें कि कार्य किस फ़ोल्डर में होगा",
+    invalid_trigger_folder_unknown: "चुना गया कार्य फ़ोल्डर इस प्रोजेक्ट से जुड़े फ़ोल्डरों में से नहीं है",
     invalid_make_task_task_not_a_number: "“मौजूदा कार्य जिन पर यह निर्भर है” हर पंक्ति में एक कार्य संख्या पढ़ता है, और “{line}” संख्या नहीं है",
     invalid_make_task_decision_not_a_number: "“जोड़ने के लिए निर्णय” हर पंक्ति में एक निर्णय संख्या पढ़ता है, और “{line}” संख्या नहीं है",
     invalid_make_task_task_not_in_project: "“मौजूदा कार्य जिन पर यह निर्भर है” {line} बताता है, जो इस प्रोजेक्ट में नहीं है",

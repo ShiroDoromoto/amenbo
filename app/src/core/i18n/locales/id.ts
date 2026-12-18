@@ -2196,6 +2196,8 @@ export const id: Translation = {
     invalid_make_task_value_closed: "“Klasifikasi” menyebut nilai “{value}”, yang sudah ditutup",
     invalid_make_task_required_empty: "Tugas tidak akan punya nilai pada {axes}, yang diwajibkan proyek ini",
     invalid_trigger_axis_empty: "Sumbu wajib «{axis}» tidak punya nilai",
+    invalid_trigger_folder_unchosen: "Folder kerja belum dipilih, dan proyek ini punya {count} folder tertaut — pilih folder tempat tugas dikerjakan",
+    invalid_trigger_folder_unknown: "Folder kerja yang dipilih bukan salah satu folder tertaut proyek ini",
     invalid_make_task_task_not_a_number: "“Tugas yang sudah ada yang menjadi tempatnya bergantung” membaca satu nomor tugas per baris, dan “{line}” bukan nomor",
     invalid_make_task_decision_not_a_number: "“Keputusan yang ditautkan” membaca satu nomor keputusan per baris, dan “{line}” bukan nomor",
     invalid_make_task_task_not_in_project: "“Tugas yang sudah ada yang menjadi tempatnya bergantung” menyebut {line}, yang tidak ada di proyek ini",

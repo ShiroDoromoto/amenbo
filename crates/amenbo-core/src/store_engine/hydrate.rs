@@ -613,6 +613,7 @@ pub(super) fn automation_trigger_row(r: &Row) -> rusqlite::Result<AutomationTrig
         task,
         values: Vec::new(),
         priority: enum_opt(r, C.task_priority, Priority::parse)?,
+        at_binding_id: get(r, C.at_binding_id)?,
         next_at: ts(r, C.next_at)?,
         last_filed_at: ts_opt(r, C.last_filed_at)?,
         last_refused: match (ts_opt(r, C.refused_at)?, get(r, C.refused_why)?) {

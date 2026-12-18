@@ -378,7 +378,7 @@ fn wrap(tcp: TcpStream, host: &str) -> Result<Wire> {
     // The provider is named rather than taken from the process default: the default is whichever one
     // the build happens to have compiled, and a second one arriving with some later dependency turns a
     // silent choice into a panic at the first send.
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()
         .map_err(|e| Error::Io(std::io::Error::other(format!("TLS could not be set up: {e}"))))?
         .with_root_certificates(roots)

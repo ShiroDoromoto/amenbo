@@ -108,11 +108,12 @@ toml = "1"
 # The SMTP conversation a mail notification goes out on (`notify_smtp`). Rust's standard
 # library has no counterpart to the `net/smtp` the Go plugin this was ported from leaned on, so the
 # conversation is written here and only the encryption under it is borrowed. All three of these are
-# already in the tree — `ureq` reaches HTTPS through the same rustls and the same `ring` — so what is
-# added is a name in this file rather than a crate in the lock. `webpki-roots` is named beside it
-# because a submission server's certificate is checked against the same roots the updater already
-# trusts; the server's name comes through rustls's own re-export, so the types crate is not named here.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+# already in the workspace's tree — its `ureq` reaches HTTPS through the same rustls and the same
+# `aws-lc-rs` — so what is added is a name in this file rather than a crate in its lock.
+# `webpki-roots` is named beside it because a submission server's certificate is checked against the
+# same roots the updater already trusts; the server's name comes through rustls's own re-export, so
+# the types crate is not named here.
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12", "logging"] }
 webpki-roots = "1"
 # `canonicalize`, in the spelling the reader has (`binding::canonical_dir`). On Windows the std call
 # answers in the verbatim `\\?\C:\…` form, which is Win32's internal one and appears nowhere a person

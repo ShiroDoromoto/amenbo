@@ -3521,10 +3521,10 @@ pub fn project_unbind_folder(dir: String) -> Result<WriteAck, CmdError> {
     }
     if forgot > 0 {
         store.save_bindings(&registry)?;
-        // The folder is gone, so the tasks that named it lose their place (`AMB-D-648`) — the same move
-        // the CLI's `unbind` makes, and best-effort for the same reason.
+        // The folder is gone, so the tasks and triggers that named it lose it (`AMB-D-648`,
+        // `AMB-D-1284`) — the same move the CLI's `unbind` makes, and best-effort for the same reason.
         for project_id in owners {
-            let _ = store.forget_gone_task_folders(project_id);
+            let _ = store.forget_gone_folders(project_id);
         }
     }
     Ok(WriteAck::new(&["projects"]))

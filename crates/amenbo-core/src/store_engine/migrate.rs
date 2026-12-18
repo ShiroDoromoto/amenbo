@@ -1911,7 +1911,28 @@ pub const STEPS: &[Step] = &[
              CREATE INDEX IF NOT EXISTS decision_task_link_by_task ON decision_task_link(task_id);",
         ),
     },
+    Step {
+        to: 176,
+        name: "add automation_trigger.at_binding_id, the folder the task a trigger files is worked in",
+        // `AMB-D-1284`. **Unseeded.** No trigger chose a folder before this, and which of a project's
+        // folders it means is not this step's to pick: one whose project has several linked files nothing
+        // until somebody chooses. No task is touched.
+        apply: Apply::Custom(let_a_trigger_name_the_folder_of_its_task),
+    },
 ];
+
+/// v176: `automation_trigger.at_binding_id`, the folder the task a trigger files is worked in
+/// (`AMB-D-1284`). NULL on every row already there.
+///
+/// **Appended only where missing**, v68's guard and for v53's reason. Nullable with no default but NULL,
+/// so `ALTER TABLE` adds it as it stands.
+fn let_a_trigger_name_the_folder_of_its_task(ctx: &Ctx<'_>) -> Result<()> {
+    let tx = ctx.tx;
+    if !column_names(tx, "automation_trigger")?.iter().any(|c| c == "at_binding_id") {
+        tx.execute_batch("ALTER TABLE automation_trigger ADD COLUMN at_binding_id BIGINT;")?;
+    }
+    Ok(())
+}
 
 /// v173: `automation_trigger.met_while_held_at`, when a look last found a trigger would have started but
 /// for the triggers held (`AMB-D-1275`). NULL on every row already there.
@@ -17746,6 +17767,35 @@ mod tests {
         assert!(!steps.contains("TEMP B-TREE"), "and come back in order off the index: {steps}");
         let links = plan("SELECT decision_id FROM decision_task_link WHERE task_id = 1");
         assert!(links.contains("decision_task_link_by_task"), "a task's decisions are sought by the task: {links}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// v176: a trigger written at v175 chose no folder, whatever its project has linked, and one written
+    /// then keeps the one chosen.
+    #[test]
+    fn a_trigger_written_before_v176_chose_no_folder() {
+        let dir = scratch("trigger-folder");
+        let engine = store_at(&dir, 175);
+        let at = "2026-12-18T05:31:00Z";
+        engine
+            .conn()
+            .execute_batch(&format!(
+                r#"INSERT INTO project (id, name) VALUES (1, 'A');
+                 INSERT INTO binding_project_dir (id, project_id, dir) VALUES (7, 1, '/work/here');
+                 INSERT INTO automation (id, project_id, name, created_at, updated_at) VALUES (1, 1, 'auto', '{at}', '{at}');
+                 INSERT INTO automation_trigger (id, automation_id, enabled, name, when_kind, every_minutes, task_kind,
+                                                 task_path, next_at, order_key, created_at, updated_at)
+                 VALUES (1, 1, 1, '毎朝', 'every', 60, 'file', '/tmp/next.md', '{at}', 'm', '{at}', '{at}');"#
+            ))
+            .unwrap();
+
+        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+
+        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        let read = || crate::store_engine::read::automation_trigger(engine.conn(), 1).unwrap().expect("the trigger");
+        assert_eq!(read().at_binding_id, None, "no trigger chose a folder before");
+        engine.conn().execute("UPDATE automation_trigger SET at_binding_id = 7 WHERE id = 1", []).unwrap();
+        assert_eq!(read().at_binding_id, Some(7));
         std::fs::remove_dir_all(&dir).ok();
     }
 

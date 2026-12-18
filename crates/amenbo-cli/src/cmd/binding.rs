@@ -586,10 +586,11 @@ pub(crate) fn unbind_cmd(flags: &Flags, dir: Option<String>) -> Result<i32, CliE
         if forgot > 0 {
             store.save_bindings(&registry).map_err(CliError::from)?;
             // The folder is gone, so no task can be worked in it any more: whichever of this project's
-            // tasks named it lose their place (`AMB-D-648`). Best-effort — the unbind itself has landed,
-            // and a task still naming a folder nothing answers for already reads as naming none.
+            // tasks and triggers named it lose it (`AMB-D-648`, `AMB-D-1284`). Best-effort — the unbind
+            // itself has landed, and one still naming a folder nothing answers for is already taken as
+            // naming none.
             if let Some(pid) = project_id {
-                let _ = store.forget_gone_task_folders(pid);
+                let _ = store.forget_gone_folders(pid);
             }
         }
         // Counted after the forgetting, so it is what is left rather than what there was.

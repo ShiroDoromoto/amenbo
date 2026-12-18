@@ -2213,6 +2213,8 @@ export const it: Translation = {
     invalid_make_task_value_closed: "«Classificazione» indica il valore «{value}», che è chiuso",
     invalid_make_task_required_empty: "L’attività non avrebbe alcun valore su {axes}, che questo progetto richiede",
     invalid_trigger_axis_empty: "L’asse obbligatorio «{axis}» non ha un valore",
+    invalid_trigger_folder_unchosen: "Nessuna cartella di lavoro è scelta e questo progetto ha {count} cartelle collegate: scegli in quale si lavora l’attività",
+    invalid_trigger_folder_unknown: "La cartella di lavoro scelta non è una delle cartelle collegate a questo progetto",
     invalid_make_task_task_not_a_number: "«Attività esistenti da cui dipende» legge un numero di attività per riga, e «{line}» non lo è",
     invalid_make_task_decision_not_a_number: "«Decisioni da collegare» legge un numero di decisione per riga, e «{line}» non lo è",
     invalid_make_task_task_not_in_project: "«Attività esistenti da cui dipende» indica {line}, che non è in questo progetto",

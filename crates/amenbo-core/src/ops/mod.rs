@@ -615,6 +615,16 @@ pub(crate) mod test_support {
         mk_task_in(tx, title, None)
     }
 
+    /// Have `dirs` be the folders linked to `project_id`, and no others of any project's, answering their
+    /// binding rows' ids in the order given.
+    pub(crate) fn link_folders(tx: &WriteTx<'_>, project_id: i64, dirs: &[&str]) -> Vec<i64> {
+        let mut reg = crate::binding::Registry::default();
+        reg.project_dirs.entry(project_id).or_default().extend(dirs.iter().map(|dir| dir.to_string()));
+        crate::overview::write_bindings(tx, &reg).expect("link the folders");
+        let held = crate::overview::bound_folders(tx.conn()).expect("folders");
+        dirs.iter().map(|dir| held.iter().find(|f| f.dir == *dir).expect("linked").id).collect()
+    }
+
     /// Create one task in the given project (`None` for the inbox) and return its id. **Both stages of the
     /// creation** run here (`AMB-D-554`), so what the fixture hands back is a task there is nothing left to
     /// write on — which is what every test that reserves it, lists it or ends it is asking for. A test about

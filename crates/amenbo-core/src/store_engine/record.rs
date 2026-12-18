@@ -681,6 +681,7 @@ pub fn automation_trigger(t: &AutomationTrigger) -> Record {
                     },
                 ),
                 ("met_while_held_at", tsov(&t.met_while_held_at)),
+                ("at_binding_id", kv_opt(&t.at_binding_id)),
             ],
             &t.created_at,
             &t.updated_at,

@@ -652,13 +652,12 @@ pub struct Launcher<'a> {
 /// A test run is then started like any other, in a seat of that role ([`file_handed`]); a trigger's task
 /// waits for a run to take it once there is room ([`fire`], [`top_up`]).
 ///
-/// A trigger hands the title, notes, data and files it says, with the classification and the priority
-/// written on it, the role the task is worked under and its own name for the line the task's timeline
-/// gets ([`fire`], `AMB-D-1136`). A test run hands the title, the notes and the
-/// classification it was given ([`crate::ops::automation_rehearse::rehearse`]). A person launching a run
-/// hands nothing: they file a task with a role and attach its files to it, and the launch only opens
-/// the run ([`start`]). Anything handed for a task with no title is refused: a task cannot be filed
-/// without one.
+/// A trigger hands the title, notes, data and files it says, with the classification, the priority and
+/// the folder written on it, the role the task is worked under and its own name for the line the task's
+/// timeline gets ([`fire`], `AMB-D-1136`). A test run hands the title, the notes and the classification
+/// it was given ([`crate::ops::automation_rehearse::rehearse`]). A person launching a run hands nothing:
+/// they file a task with a role and attach its files to it, and the launch only opens the run
+/// ([`start`]). Anything handed for a task with no title is refused: a task cannot be filed without one.
 ///
 /// Nothing handed is the default, and a launch that hands nothing files nothing.
 #[derive(Clone, Debug, Default)]
@@ -677,6 +676,9 @@ pub struct HandedAtLaunch {
     pub values: Vec<i64>,
     /// Its priority, `None` for none.
     pub priority: Option<Priority>,
+    /// The folder it is worked in, as the id of one of the project's linked folders — `None` for none
+    /// chosen ([`crate::ops::automation_builtin_make::filing_folder`], `AMB-D-1284`).
+    pub at_binding_id: Option<i64>,
     /// Data as JSON, put at the end of its notes in a code block ([`notes_with_data`]). Blank is the same
     /// as none.
     pub data: Option<String>,
@@ -703,14 +705,15 @@ impl HandedAtLaunch {
         self.data.as_deref().map(str::trim).filter(|d| !d.is_empty())
     }
 
-    /// What was handed for a task to be filed from: a title, notes, a classification, a priority, data
-    /// or files.
+    /// What was handed for a task to be filed from: a title, notes, a classification, a priority, a
+    /// folder, data or files.
     fn for_a_task(&self) -> bool {
         self.title().is_some()
             || self.notes().is_some()
             || !self.classification.is_empty()
             || !self.values.is_empty()
             || self.priority.is_some()
+            || self.at_binding_id.is_some()
             || self.data().is_some()
             || !self.files.is_empty()
     }
@@ -3029,11 +3032,14 @@ pub enum Fired {
 ///    and given to the AI, with a line in its timeline naming the trigger
 ///    ([`crate::activity_log::event::task_filed_by_trigger`]). It carries what the trigger hands on
 ///    (`AMB-D-1136`): the data at the end of its notes in a JSON code block, the files attached to it,
-///    and the classification and priority written on the trigger. An axis the project requires that the
-///    classification leaves with no value is an error ([`crate::ops::automation::trigger_axis_empty`]),
-///    and so files nothing; the key its program wrote is not used (`AMB-D-1142`). Either way, in the
-///    same write, the launch standing is joined, or opened by `by` where none is ([`join_launch`]), so the
-///    look tops it up once there is room.
+///    and the classification, priority and folder written on the trigger — a folder no longer linked to
+///    the project counting as none chosen. With none chosen it is worked in the project's one linked
+///    folder, and several linked is an error ([`crate::ops::automation_builtin_make::filing_folder`],
+///    `AMB-D-1284`), and so files nothing. An axis the project requires that the classification leaves
+///    with no value is an error ([`crate::ops::automation::trigger_axis_empty`]), and so files nothing;
+///    the key its program wrote is not used (`AMB-D-1142`). Either way, in the same write, the launch
+///    standing is joined, or opened by `by` where none is ([`join_launch`]), so the look tops it up once
+///    there is room.
 ///
 /// **A time it decides no here leaves nothing**: no task, no pending start, and `next_at` where it was, so
 /// the next look asks again — so a trigger whose time came while the triggers were held starts once, on the
@@ -3129,6 +3135,11 @@ pub fn fire(
                 classification: Vec::new(),
                 values: trigger.values.iter().map(|v| v.value_id).collect(),
                 priority: trigger.priority,
+                at_binding_id: crate::ops::automation_builtin_make::still_linked(
+                    tx.conn(),
+                    automation.project_id,
+                    trigger.at_binding_id,
+                )?,
                 data: data.clone(),
                 files: files.to_vec(),
                 role_id: trigger.role_id,
@@ -5622,17 +5633,19 @@ struct Filed {
 /// with no run after it ([`fire`]).
 ///
 /// The task is filed in the automation's project, under the role handed — the automation's first role
-/// where none was — and worked in the project's one linked folder where it has exactly one. It is given
-/// to the AI, since it is handed to the automation to be worked, and the built-in that takes a task
-/// looks for the AI's by default. A classification handed by name is checked as the built-in that files
-/// a task checks it ([`crate::ops::automation_builtin_make::launch_values`]); a trigger's, handed by value
-/// ids, is carried, a value closed since included, after every axis the project requires is found given
-/// ([`trigger_values`]). It takes the priority handed, its notes end with the data handed in
-/// a JSON code block ([`notes_with_data`]), and the files handed are attached to it. A trigger's name
-/// goes on a line in its timeline ([`crate::activity_log::event::task_filed_by_trigger`]). Its creation
-/// is finished here, so it can be taken at once.
+/// where none was — and worked in the folder handed, or with none handed in the project's one linked
+/// folder ([`crate::ops::automation_builtin_make::filing_folder`]). It is given to the AI, since it is
+/// handed to the automation to be worked, and the built-in that takes a task looks for the AI's by
+/// default. A classification handed by name is checked as the built-in that files a task checks it
+/// ([`crate::ops::automation_builtin_make::launch_values`]); a trigger's, handed by value ids, is
+/// carried, a value closed since included, after every axis the project requires is found given
+/// ([`trigger_values`]). It takes the priority handed, its notes end with the data handed in a JSON code
+/// block ([`notes_with_data`]), and the files handed are attached to it. A trigger's name goes on a line
+/// in its timeline ([`crate::activity_log::event::task_filed_by_trigger`]). Its creation is finished
+/// here, so it can be taken at once.
 ///
-/// Refused where something was handed for a task with no title.
+/// Refused where something was handed for a task with no title, and where no folder was handed and the
+/// project has several linked (`AMB-D-1284`).
 fn file_handed(
     tx: &WriteTx<'_>,
     automation: &Automation,
@@ -5672,7 +5685,7 @@ fn file_handed(
             priority: handed.priority,
             notes: notes_with_data(handed.notes().unwrap_or_default(), handed.data()),
             created_by_kind: Some(filed_by),
-            at_binding_id: crate::ops::automation_builtin_make::sole_folder(conn, project_id)?,
+            at_binding_id: crate::ops::automation_builtin_make::filing_folder(conn, project_id, handed.at_binding_id)?,
             made_in: None,
             role_id,
             made_in_run_step_id: None,
@@ -10734,6 +10747,7 @@ mod tests {
             task: automation::NewTriggerTask::Fixed { title: "在庫を見る".into(), notes: String::new(), data: String::new(), files: Vec::new(), key: String::new() },
             values: Vec::new(),
             priority: None,
+            at_binding_id: None,
         };
         automation::trigger_set(tx, automation.id, Some(trigger)).expect("trigger").triggers.remove(0)
     }
@@ -10910,6 +10924,7 @@ mod tests {
                 task: automation::NewTriggerTask::Fixed { title: "在庫を足す".into(), notes: String::new(), data: String::new(), files: Vec::new(), key: String::new() },
                 values: Vec::new(),
                 priority: None,
+                at_binding_id: None,
             };
             let short = trigger_add(tx, automation.id, short).expect("one with a condition");
             crate::ops::test_support::save_draft(tx, automation.id);
@@ -11012,6 +11027,7 @@ mod tests {
                 task: automation::NewTriggerTask::Fixed { title: "言葉を見る".into(), notes: String::new(), data: String::new(), files: Vec::new(), key: String::new() },
                 values: Vec::new(),
                 priority: None,
+                at_binding_id: None,
             };
             let idle = trigger_add(tx, automation.id, idle).expect("an idle");
             trigger_set_enabled(tx, idle.id, false).expect("switch it off");
@@ -11033,6 +11049,7 @@ mod tests {
                 task: automation::NewTriggerTask::Fixed { title: "記事を書く".into(), notes: String::new(), data: String::new(), files: Vec::new(), key: String::new() },
                 values: Vec::new(),
                 priority: None,
+                at_binding_id: None,
             };
             let filer = trigger_add(tx, unsaved.id, filer).expect("a trigger of it");
 
@@ -11235,6 +11252,7 @@ mod tests {
                     },
                     values: Vec::new(),
                     priority: None,
+                    at_binding_id: None,
                 };
                 automation::trigger_set(tx, automation.id, Some(new)).expect("trigger").triggers.remove(0)
             };
@@ -11335,6 +11353,7 @@ mod tests {
                 },
                 values: Vec::new(),
                 priority: None,
+                at_binding_id: None,
             };
             let trigger = automation::trigger_set(tx, automation.id, Some(new)).expect("trigger").triggers.remove(0);
             let blobs = crate::blob::BlobStore::at(dir.join("blobs"));
@@ -11407,6 +11426,7 @@ mod tests {
                 task: automation::NewTriggerTask::File { path: task.to_string_lossy().into_owned() },
                 values: Vec::new(),
                 priority: None,
+                at_binding_id: None,
             };
             let trigger = automation::trigger_set(tx, automation.id, Some(new)).expect("trigger").triggers.remove(0);
             let blobs = crate::blob::BlobStore::at(dir.join("blobs"));
@@ -11483,6 +11503,7 @@ mod tests {
                 task: automation::NewTriggerTask::Asked,
                 values: Vec::new(),
                 priority: None,
+                at_binding_id: None,
             };
             let startable = claude();
             let by = here(&startable);
@@ -11604,6 +11625,7 @@ mod tests {
                     task,
                     values: vec![sound.id],
                     priority: Some(Priority::Medium),
+                    at_binding_id: None,
                 };
                 let trigger = automation::trigger_set(tx, automation.id, Some(new)).expect("trigger").triggers.remove(0);
                 let from_file = read_trigger_file(&trigger.task).expect("read");
@@ -11687,6 +11709,7 @@ mod tests {
                 },
                 values,
                 priority: None,
+                at_binding_id: None,
             };
             let trigger =
                 automation::trigger_set(tx, automation.id, Some(new(Vec::new()))).expect("trigger").triggers.remove(0);
@@ -11729,6 +11752,70 @@ mod tests {
         });
     }
 
+    /// **The task a trigger files is worked in the folder chosen on the trigger** (`AMB-D-1284`). With none
+    /// chosen — or the one chosen no longer linked — it is worked in the project's one folder, or in none
+    /// where it has none; with several it files nothing, saying how many, and its `next_at` stays.
+    #[test]
+    fn a_trigger_files_its_task_in_the_folder_chosen_on_it() {
+        use crate::model::TriggerWhen;
+        use crate::ops::test_support::link_folders;
+        with_tx(|tx| {
+            let (automation, _, _) = launchable(tx);
+            let project = automation.project_id;
+            let new = |at_binding_id| automation::NewTrigger {
+                name: "毎朝".into(),
+                role_id: None,
+                when: TriggerWhen::Every { minutes: 60 },
+                condition: None,
+                script: None,
+                task: automation::NewTriggerTask::Fixed {
+                    title: "受信箱を見る".into(),
+                    notes: String::new(),
+                    data: String::new(),
+                    files: Vec::new(),
+                    key: String::new(),
+                },
+                values: Vec::new(),
+                priority: None,
+                at_binding_id,
+            };
+            let startable = claude();
+            let by = here(&startable);
+            let trigger = automation::trigger_set(tx, automation.id, Some(new(None))).expect("trigger").triggers.remove(0);
+            let kept = |tx: &WriteTx<'_>| read::automation_trigger(tx.conn(), trigger.id).expect("read").expect("there");
+            let filed_in = |tx: &WriteTx<'_>| {
+                match fire(tx, trigger.id, &by, kept(tx).next_at, None, None, &[]).expect("fire") {
+                    Some(Fired::Task { task_id }) => {
+                        read::task(tx.conn(), task_id).expect("read").expect("the task").at_binding_id
+                    }
+                    other => panic!("a task is filed: {other:?}"),
+                }
+            };
+
+            assert_eq!(filed_in(tx), None, "no folder linked");
+            let one = link_folders(tx, project, &["/work/here"]);
+            assert_eq!(filed_in(tx), Some(one[0]), "the one folder linked");
+
+            let two = link_folders(tx, project, &["/work/here", "/work/there"]);
+            let before = (kept(tx), read::task_ids_in_project(tx.conn(), project).expect("read"));
+            let refused = fire(tx, trigger.id, &by, before.0.next_at, None, None, &[]).expect_err("which one is not said");
+            assert_eq!(refused.error_code(), ErrorCode::InvalidTriggerFolderUnchosen, "{refused}");
+            let named: Vec<(&str, &str)> = refused.fields().expect("its values").iter().collect();
+            assert_eq!(named, vec![("count", "2")]);
+            let after = (kept(tx), read::task_ids_in_project(tx.conn(), project).expect("read"));
+            assert_eq!(after, before, "nothing filed, and not moved on");
+            super::refused(tx, trigger.id, &refused, before.0.next_at).expect("keep why");
+            let why = kept(tx).last_refused.expect("why it could not start").why;
+            assert_eq!(why.code, "invalid_trigger_folder_unchosen");
+
+            automation::trigger_update(tx, trigger.id, new(Some(two[1]))).expect("choose one");
+            assert_eq!(filed_in(tx), Some(two[1]), "the folder chosen");
+            let left = link_folders(tx, project, &["/work/here"]);
+            assert_eq!(kept(tx).at_binding_id, Some(two[1]), "still naming the folder unlinked");
+            assert_eq!(filed_in(tx), Some(left[0]), "taken as none chosen");
+        });
+    }
+
     /// **Trying a trigger shows what its script would hand on** — the title, notes, data, key and the
     /// names of the files it leaves. Where the trigger files a task, the key is left out (`AMB-D-1142`),
     /// and an answer with no title says nothing.
@@ -11751,6 +11838,7 @@ mod tests {
                 task: automation::NewTriggerTask::Asked,
                 values: Vec::new(),
                 priority: None,
+                at_binding_id: None,
             };
             let watch = sh(concat!(
                 r#"printf '# 123' > "$(dirname "$AMENBO_OUTPUT")/issue.md"; "#,

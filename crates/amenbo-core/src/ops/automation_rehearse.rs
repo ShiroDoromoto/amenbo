@@ -802,4 +802,69 @@ mod tests {
             );
         });
     }
+
+    /// **What a test run is handed is filed in the folder it names** (`AMB-D-1284`), as a trigger's task
+    /// is: with none named it is the project's one folder, and with several it is refused, as is a folder
+    /// not linked to the project. A folder named with no title is refused too, nothing being filed
+    /// without one.
+    #[test]
+    fn what_a_test_run_is_handed_is_filed_in_the_folder_it_names() {
+        use crate::error::ErrorCode;
+        use crate::ops::test_support::link_folders;
+        let built = |tx: &WriteTx<'_>| {
+            let project = mk_project(tx, "amenbo");
+            let automation = automation::add(
+                tx,
+                project,
+                NewAutomation { name: "look".into(), failures_to: Some(crate::model::FailuresTo::Human), ..Default::default() },
+            )
+            .expect("automation");
+            let take = automation::placement_add(tx, automation.id, action(tx, "take_task").expect("take").id)
+                .expect("place take");
+            let (_, work) = mk_placed(tx, &automation, "work", "work on it", "claude");
+            automation::edge_add(tx, AutomationPictureOwner::Automation, take.id, Some(TAKEN), EdgeTarget::Go(work.id), None)
+                .expect("take → work");
+            mk_closed_after(tx, &automation, work.id, None);
+            start_at(tx, automation.id, take.id);
+            automation
+        };
+        let handed = |title: &str, at_binding_id| HandedAtLaunch {
+            title: Some(title.into()),
+            at_binding_id,
+            ..Default::default()
+        };
+        // The transaction is not thrown away here, so the task filed is there to read.
+        let filed_in = |tx: &WriteTx<'_>, automation: &Automation| {
+            read::task_ids_in_project(tx.conn(), automation.project_id)
+                .expect("read")
+                .into_iter()
+                .filter_map(|id| read::task(tx.conn(), id).expect("read"))
+                .find(|task| task.title == "受信箱を見る")
+                .expect("what was handed is filed")
+                .at_binding_id
+        };
+        with_tx(|tx| {
+            let automation = built(tx);
+            let one = link_folders(tx, automation.project_id, &["/work/here"]);
+            walk(tx, &automation, &handed("受信箱を見る", None));
+            assert_eq!(filed_in(tx, &automation), Some(one[0]), "the one folder linked");
+        });
+        with_tx(|tx| {
+            let automation = built(tx);
+            let two = link_folders(tx, automation.project_id, &["/work/here", "/work/there"]);
+            walk(tx, &automation, &handed("受信箱を見る", Some(two[1])));
+            assert_eq!(filed_in(tx, &automation), Some(two[1]), "the folder named");
+        });
+        with_tx(|tx| {
+            let automation = built(tx);
+            let two = link_folders(tx, automation.project_id, &["/work/here", "/work/there"]);
+            let claude = ["claude".to_string()];
+            let by = Launcher { default_agent: None, startable: Some(&claude), models: nothing_asked(), workspace_open: None, by: None };
+            let refused = |handed| rehearse(tx, automation.id, &by, &handed).expect_err("refused");
+            assert_eq!(refused(handed("受信箱を見る", None)).error_code(), ErrorCode::InvalidTriggerFolderUnchosen);
+            let unknown = Some(two[1] + 1000);
+            assert_eq!(refused(handed("受信箱を見る", unknown)).error_code(), ErrorCode::InvalidTriggerFolderUnknown);
+            assert!(refused(handed("", Some(two[1]))).to_string().contains("needs a title"));
+        });
+    }
 }

@@ -3625,6 +3625,20 @@ pub fn tasks_with_a_gone_folder(conn: &Connection, project_id: i64) -> Result<Ve
     Ok(rows)
 }
 
+/// The triggers of one project's automations that name a **folder that is not there any more**
+/// (`AMB-D-1284`), ascending — [`tasks_with_a_gone_folder`]'s question, asked of the folder a trigger
+/// files its task in.
+pub fn triggers_with_a_gone_folder(conn: &Connection, project_id: i64) -> Result<Vec<i64>> {
+    const T: col::automation_trigger::Cols = col::automation_trigger::ALL;
+    const A: col::automation::Cols = col::automation::of("a");
+    const B: col::binding_project_dir::Cols = col::binding_project_dir::of("b");
+    let of_project = Exists::over(A.table)
+        .filter(same(A.id, T.automation_id).and(Pred::eq(A.project_id, project_id)))
+        .pred();
+    let still_bound = Exists::over(B.table).filter(same(B.id, T.at_binding_id)).pred();
+    select_ids(conn, T.id, Some(&Pred::is_not_null(T.at_binding_id).and(of_project).and(!still_bound)))
+}
+
 /// Open blockers: live dependency → a blocker that has not ended, in dependency-`id` order, with title. `ready` is
 /// this being empty (and no unsettled premise) — the same predicate the `ready:` filter applies.
 fn open_blockers(conn: &Connection, task_id: i64) -> Result<Vec<(i64, String)>> {

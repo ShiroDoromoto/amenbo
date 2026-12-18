@@ -2213,6 +2213,8 @@ export const ptBR: Translation = {
     invalid_make_task_value_closed: "“Classificação” indica o valor “{value}”, que está fechado",
     invalid_make_task_required_empty: "A tarefa não teria valor em {axes}, que este projeto exige",
     invalid_trigger_axis_empty: "O eixo obrigatório «{axis}» não tem valor",
+    invalid_trigger_folder_unchosen: "Nenhuma pasta de trabalho foi escolhida, e este projeto tem {count} pastas vinculadas — escolha em qual a tarefa é feita",
+    invalid_trigger_folder_unknown: "A pasta de trabalho escolhida não é uma das pastas vinculadas a este projeto",
     invalid_make_task_task_not_a_number: "“Tarefas existentes de que depende” lê um número de tarefa por linha, e “{line}” não é um",
     invalid_make_task_decision_not_a_number: "“Decisões a vincular” lê um número de decisão por linha, e “{line}” não é um",
     invalid_make_task_task_not_in_project: "“Tarefas existentes de que depende” indica {line}, que não está neste projeto",

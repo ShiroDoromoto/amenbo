@@ -1368,6 +1368,10 @@ datasets! {
         // hold's `held_at`, so a hold begun again counts afresh. NULL where no look has found so; a start
         // clears it.
         met_while_held_at: ts_opt,
+        // The folder the task it files is worked in (`AMB-D-1284`) — a `binding_project_dir` row of its
+        // project's by its `id`, NULL for none chosen, and only where it files a task. No `REFERENCES`,
+        // for the reason `task.at_binding_id` has none.
+        at_binding_id: col(INT_OPT),
     }
 
     // **The classification a failed round's task is filed with**: one value per axis, each one of the

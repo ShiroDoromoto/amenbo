@@ -2196,6 +2196,8 @@ export const zhHant: Translation = {
     invalid_make_task_value_closed: "「分類」指定的值「{value}」已關閉",
     invalid_make_task_required_empty: "任務在此專案必填的 {axes} 上沒有值",
     invalid_trigger_axis_empty: "必填的軸「{axis}」沒有值",
+    invalid_trigger_folder_unchosen: "未選擇工作資料夾，而此專案連結了 {count} 個資料夾，請選擇在哪個資料夾中處理此任務",
+    invalid_trigger_folder_unknown: "所選的工作資料夾不是此專案連結的資料夾",
     invalid_make_task_task_not_a_number: "「依賴的既有任務」每行讀取一個任務編號，而「{line}」不是編號",
     invalid_make_task_decision_not_a_number: "「要關聯的決定」每行讀取一個決定編號，而「{line}」不是編號",
     invalid_make_task_task_not_in_project: "「依賴的既有任務」指定的 {line} 不屬於此專案",

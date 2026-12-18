@@ -2221,6 +2221,8 @@ export const uk: Translation = {
     invalid_make_task_value_closed: "«Класифікація» називає значення «{value}», яке закрите",
     invalid_make_task_required_empty: "Завдання не мало б значення за {axes}, а цей проєкт цього вимагає",
     invalid_trigger_axis_empty: "Обов’язкова вісь «{axis}» не має значення",
+    invalid_trigger_folder_unchosen: "Робочу папку не вибрано, а кількість папок, пов’язаних із цим проєктом, — {count}. Виберіть, у якій виконується завдання",
+    invalid_trigger_folder_unknown: "Вибрана робоча папка не належить до папок, пов’язаних із цим проєктом",
     invalid_make_task_task_not_a_number: "«Наявні завдання, від яких воно залежить» читає один номер завдання на рядок, а «{line}» — не номер",
     invalid_make_task_decision_not_a_number: "«Рішення для зв’язку» читає один номер рішення на рядок, а «{line}» — не номер",
     invalid_make_task_task_not_in_project: "«Наявні завдання, від яких воно залежить» називає {line}, якого немає в цьому проєкті",

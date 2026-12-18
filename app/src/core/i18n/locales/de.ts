@@ -2202,6 +2202,8 @@ export const de: Translation = {
     invalid_make_task_value_closed: "„Klassifizierung“ nennt den Wert „{value}“, der geschlossen ist",
     invalid_make_task_required_empty: "Die Aufgabe hätte keinen Wert auf {axes}, was dieses Projekt verlangt",
     invalid_trigger_axis_empty: "Die Pflichtachse „{axis}“ hat keinen Wert",
+    invalid_trigger_folder_unchosen: "Es ist kein Arbeitsordner gewählt, und dieses Projekt hat {count} verknüpfte Ordner – wähle, in welchem die Aufgabe bearbeitet wird",
+    invalid_trigger_folder_unknown: "Der gewählte Arbeitsordner ist keiner der verknüpften Ordner dieses Projekts",
     invalid_make_task_task_not_a_number: "„Bestehende Aufgaben, von denen sie abhängt“ liest eine Aufgabennummer pro Zeile, und „{line}“ ist keine",
     invalid_make_task_decision_not_a_number: "„Zu verknüpfende Entscheidungen“ liest eine Entscheidungsnummer pro Zeile, und „{line}“ ist keine",
     invalid_make_task_task_not_in_project: "„Bestehende Aufgaben, von denen sie abhängt“ nennt {line}, das nicht in diesem Projekt ist",

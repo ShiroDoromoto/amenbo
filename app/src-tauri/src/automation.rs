@@ -5591,6 +5591,7 @@ mod tests {
             task: TriggerTask::Fixed { title: "見る".into(), notes: "メモ".into(), data: None, files: Vec::new(), key: None },
             values: Vec::new(),
             priority: None,
+            at_binding_id: None,
             next_at,
             last_filed_at: None,
             last_refused: None,
@@ -5895,6 +5896,7 @@ mod tests {
                 task: NewTriggerTask::Fixed { title: "見る".into(), notes: String::new(), data: String::new(), files: Vec::new(), key: String::new() },
                 values: Vec::new(),
                 priority: None,
+                at_binding_id: None,
             },
         );
         let full = read(serde_json::json!({

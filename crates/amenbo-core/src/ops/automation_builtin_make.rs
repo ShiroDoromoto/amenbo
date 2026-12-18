@@ -696,13 +696,49 @@ pub(crate) fn launch_values(
     Ok(values)
 }
 
-/// **The folder a task filed at launch is worked in** — `project_id`'s one linked folder, or none where
-/// it has none or several: there is nowhere it was filed from to choose by (`AMB-D-1012`).
-pub(crate) fn sole_folder(conn: &rusqlite::Connection, project_id: i64) -> Result<Option<i64>> {
-    Ok(match linked_folders(conn, project_id)?.as_slice() {
-        [one] => Some(one.id),
-        _ => None,
-    })
+/// **The folder a task filed at launch is worked in** (`AMB-D-1284`) — `chosen`, the id of one of
+/// `project_id`'s linked folders, refused where it is not one. Where none is chosen it is the project's
+/// one linked folder, or none where it has none, and refused where it has several: there is nowhere it
+/// was filed from to choose by (`AMB-D-1012`). A trigger's save asks it too.
+pub(crate) fn filing_folder(
+    conn: &rusqlite::Connection,
+    project_id: i64,
+    chosen: Option<i64>,
+) -> Result<Option<i64>> {
+    let folders = linked_folders(conn, project_id)?;
+    if let Some(id) = chosen {
+        return match folders.iter().any(|f| f.id == id) {
+            true => Ok(Some(id)),
+            false => Err(Error::Invalid(
+                Msg::new("the working folder chosen for the task is not one of this project's linked folders")
+                    .coded(ErrorCode::InvalidTriggerFolderUnknown),
+            )),
+        };
+    }
+    match folders.as_slice() {
+        [] => Ok(None),
+        [one] => Ok(Some(one.id)),
+        several => Err(Error::Invalid(
+            Msg::new(format!(
+                "no working folder is chosen for the task, and this project has {} linked folders — choose \
+                 which one it is worked in",
+                several.len()
+            ))
+            .coded(ErrorCode::InvalidTriggerFolderUnchosen)
+            .with("count", several.len()),
+        )),
+    }
+}
+
+/// **`chosen`, where it is still one of `project_id`'s linked folders** — `None` where it is not, as a
+/// task naming a folder its project does not have reads as naming none (`AMB-D-648`).
+pub(crate) fn still_linked(
+    conn: &rusqlite::Connection,
+    project_id: i64,
+    chosen: Option<i64>,
+) -> Result<Option<i64>> {
+    let Some(id) = chosen else { return Ok(None) };
+    Ok(linked_folders(conn, project_id)?.iter().any(|f| f.id == id).then_some(id))
 }
 
 /// **The lines of its settings that name what `project_id` does not have**, as they are answered where
@@ -1747,6 +1783,7 @@ mod tests {
                 task: automation::NewTriggerTask::Fixed { title: "受信箱を見る".into(), notes: "what to do".into(), data: String::new(), files: Vec::new(), key: String::new() },
                 values: Vec::new(),
                 priority: None,
+                at_binding_id: None,
             };
             let trigger_id = automation::trigger_set(tx, automation.id, Some(trigger)).expect("trigger").triggers[0].id;
             let next_at = |tx: &WriteTx<'_>| {
@@ -1808,6 +1845,7 @@ mod tests {
                 task: automation::NewTriggerTask::Fixed { title: "受信箱を見る".into(), notes: String::new(), data: String::new(), files: Vec::new(), key: String::new() },
                 values: Vec::new(),
                 priority: None,
+                at_binding_id: None,
             };
             let trigger_id = automation::trigger_set(tx, automation.id, Some(trigger)).expect("trigger").triggers[0].id;
             let due = read::automation_trigger(tx.conn(), trigger_id).expect("read").expect("there").next_at;
@@ -1862,6 +1900,7 @@ mod tests {
                 },
                 values: Vec::new(),
                 priority: None,
+                at_binding_id: None,
             };
             // Written before the axis is required: a trigger naming no value of a required axis is
             // refused at its save.
@@ -1919,6 +1958,7 @@ mod tests {
                 task: automation::NewTriggerTask::Fixed { title: "受信箱を見る".into(), notes: String::new(), data: String::new(), files: Vec::new(), key: String::new() },
                 values: Vec::new(),
                 priority: None,
+                at_binding_id: None,
             };
             let first = automation::trigger_set(tx, automation.id, Some(trigger)).expect("trigger").triggers.remove(0);
             let second = AutomationTrigger {
@@ -1984,6 +2024,7 @@ mod tests {
                 task: automation::NewTriggerTask::Fixed { title: "受信箱を見る".into(), notes: String::new(), data: String::new(), files: Vec::new(), key: String::new() },
                 values: Vec::new(),
                 priority: None,
+                at_binding_id: None,
             };
 
             let other = automation::add(
@@ -2049,6 +2090,7 @@ mod tests {
                 task: automation::NewTriggerTask::Fixed { title: "手が空いたら見る".into(), notes: String::new(), data: String::new(), files: Vec::new(), key: String::new() },
                 values: Vec::new(),
                 priority: None,
+                at_binding_id: None,
             };
             let written = Timestamp::now();
             let trigger_id = automation::trigger_set(tx, automation.id, Some(trigger)).expect("trigger").triggers[0].id;
@@ -2107,6 +2149,7 @@ mod tests {
                 task: automation::NewTriggerTask::Fixed { title: "足りなければ起こす".into(), notes: String::new(), data: String::new(), files: Vec::new(), key: String::new() },
                 values: Vec::new(),
                 priority: None,
+                at_binding_id: None,
             };
             let trigger_id = automation::trigger_set(tx, automation.id, Some(trigger.clone())).expect("trigger").triggers[0].id;
             let next_at = |tx: &WriteTx<'_>| {
@@ -2191,6 +2234,7 @@ mod tests {
                 task: automation::NewTriggerTask::Fixed { title: "調査を起票する".into(), notes: String::new(), data: String::new(), files: Vec::new(), key: String::new() },
                 values: Vec::new(),
                 priority: None,
+                at_binding_id: None,
             };
 
             let other = automation::add(
@@ -2280,6 +2324,7 @@ mod tests {
                 task: automation::NewTriggerTask::Fixed { title: "調査を起票する".into(), notes: "3 件まで".into(), data: String::new(), files: Vec::new(), key: String::new() },
                 values: Vec::new(),
                 priority: None,
+                at_binding_id: None,
             };
             let written = automation::trigger_set(tx, automation.id, Some(trigger)).expect("trigger").triggers[0].clone();
             mk_task_in(tx, "待っている", Some(project));
@@ -2344,6 +2389,7 @@ mod tests {
                 task,
                 values: Vec::new(),
                 priority: None,
+                at_binding_id: None,
             };
             let fixed = || automation::NewTriggerTask::Fixed { title: "調査を起票する".into(), notes: "3 件まで".into(), data: String::new(), files: Vec::new(), key: String::new() };
             mk_task_in(tx, "待っている", Some(project));
@@ -2434,6 +2480,7 @@ mod tests {
                 task: automation::NewTriggerTask::Fixed { title: "判定で起こす".into(), notes: String::new(), data: String::new(), files: Vec::new(), key: String::new() },
                 values: Vec::new(),
                 priority: None,
+                at_binding_id: None,
             };
             let trigger_id = automation::trigger_set(tx, automation.id, Some(trigger)).expect("trigger").triggers[0].id;
             let next_at = |tx: &WriteTx<'_>| {
@@ -2482,6 +2529,7 @@ mod tests {
                 task: automation::NewTriggerTask::Fixed { title: "判定で起こす".into(), notes: String::new(), data: String::new(), files: Vec::new(), key: String::new() },
                 values: Vec::new(),
                 priority: None,
+                at_binding_id: None,
             };
             let hourly = TriggerWhen::Every { minutes: 60 };
             let add = |when: TriggerWhen| automation::trigger_add(tx, automation.id, typed(when, "amenbo-no-such-judge")).expect("trigger");
@@ -2556,6 +2604,7 @@ mod tests {
                 task: automation::NewTriggerTask::Fixed { title: "判定で起こす".into(), notes: String::new(), data: String::new(), files: Vec::new(), key: String::new() },
                 values: Vec::new(),
                 priority: None,
+                at_binding_id: None,
             };
             let hourly = TriggerWhen::Every { minutes: 60 };
             let kept = |id: i64| read::automation_trigger(tx.conn(), id).expect("read").expect("there");
@@ -2633,6 +2682,7 @@ mod tests {
                 task: automation::NewTriggerTask::File { path: shown.clone() },
                 values: Vec::new(),
                 priority: None,
+                at_binding_id: None,
             };
             let trigger_id = automation::trigger_set(tx, automation.id, Some(trigger)).expect("trigger").triggers[0].id;
             let kept = |tx: &WriteTx<'_>| {
@@ -2703,6 +2753,7 @@ mod tests {
                 }),
                 values: Vec::new(),
                 priority: None,
+                at_binding_id: None,
             };
             let trigger_id = automation::trigger_set(tx, automation.id, Some(trigger)).expect("trigger").triggers[0].id;
             let next_at = |tx: &WriteTx<'_>| {
@@ -2757,6 +2808,7 @@ mod tests {
                 task: automation::NewTriggerTask::Fixed { title: "見る".into(), notes: String::new(), data: String::new(), files: Vec::new(), key: String::new() },
                 values: Vec::new(),
                 priority: None,
+                at_binding_id: None,
             };
             let trigger_id = automation::trigger_set(tx, automation.id, Some(trigger)).expect("trigger").triggers[0].id;
             automation::stop(tx, automation.id, true).expect("stop");
@@ -2800,6 +2852,7 @@ mod tests {
                 task: automation::NewTriggerTask::Fixed { title: "見る".into(), notes: String::new(), data: String::new(), files: Vec::new(), key: String::new() },
                 values: Vec::new(),
                 priority: None,
+                at_binding_id: None,
             };
             let trigger_id = automation::trigger_set(tx, automation.id, Some(trigger)).expect("trigger").triggers[0].id;
             let before = read::automation(tx.conn(), automation.id).expect("read").expect("there");

@@ -738,7 +738,7 @@ pub(crate) fn automation(store: &mut Store, flags: &Flags, sub: AutomationCmd) -
             };
             let priority = priority.as_deref().map(crate::cmd::arg::parse_priority).transpose()?;
             let name = name.unwrap_or_default();
-            let new = NewTrigger { name, role_id: role, when, condition, script, task, values, priority };
+            let new = NewTrigger { name, role_id: role, when, condition, script, task, values, priority, at_binding_id: None };
             let (t, done) = match trigger_id {
                 Some(trigger_id) => (store.automation_trigger_update(trigger_id, new).map_err(CliError::from)?, "Rewrote a trigger of"),
                 None => (store.automation_trigger_add(target, new).map_err(CliError::from)?, "Added a trigger to"),
@@ -3316,6 +3316,7 @@ mod tests {
             task: TriggerTask::File { path: "/tmp/next.md".into() },
             values: Vec::new(),
             priority: None,
+            at_binding_id: None,
             next_at: at,
             last_filed_at: None,
             last_refused: None,

@@ -50,7 +50,7 @@
     "@babel/core": "^8.1.5",
     "@babel/eslint-parser": "^8.1.5",
     "@eslint/js": "^10.0.1",
-    "@tauri-apps/cli": "^2.13.0",
+    "@tauri-apps/cli": "^2.13.1",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",

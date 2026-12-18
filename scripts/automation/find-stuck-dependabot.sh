@@ -21,6 +21,9 @@
 # notes holding only what GitHub answered: the number, the URL, and each failed check's name, state,
 # finish time and link, or for one with no check reported, the time of its head commit.
 #
+# A trigger's script is not started in the project's folder, and `amenbo` answers an AI only in a folder
+# linked to a project, so the tasks are read from the checkout this script is in.
+#
 # The exit code says only whether it ran to the end. A `gh` or `amenbo` call that failed, or arguments
 # it cannot use, end it with exit code 1 and output.json not written, the reason on stderr.
 set -euo pipefail
@@ -67,7 +70,7 @@ while IFS=$'\t' read -r number url; do
 done < <(jq -r '.[] | [.number, .url] | @tsv' <<< "$prs")
 
 if [ "$(jq length <<< "$stuck")" -gt 0 ]; then
-    open=$(amenbo task list --filter "done:false" --json --actor ai | jq -c '[.tasks[].title]') ||
+    open=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && amenbo task list --filter "done:false" --json --actor ai | jq -c '[.tasks[].title]') ||
         fail "未完了のタスクを読めませんでした"
     stuck=$(jq -c --argjson titles "$open" \
         '[.[] | . as $pr | select(any($titles[]; test("#\($pr.number)([^0-9]|$)")) | not)]' <<< "$stuck")

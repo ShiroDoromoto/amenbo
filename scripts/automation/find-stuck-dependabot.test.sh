@@ -13,6 +13,8 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 repo=example/repo
+LINKED=$(cd "$here/../.." && pwd -P)
+export LINKED
 
 mkdir "$work/bin"
 # gh: the open pull requests from $STUB/prs.json (a failed call when it is missing), the required
@@ -40,13 +42,17 @@ case "$1 $2" in
     *) echo "gh stand-in: no answer for: $*" >&2; exit 1 ;;
 esac
 EOF
-# amenbo: the tasks not done from $STUB/tasks.json.
+# amenbo: the tasks not done from $STUB/tasks.json, refused outside the checkout, as amenbo refuses a
+# folder not linked to a project.
 cat > "$work/bin/amenbo" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 echo "amenbo $*" >> "$STUB/calls"
 case "$1 $2" in
-    "task list") cat "$STUB/tasks.json" ;;
+    "task list")
+        [ "$(pwd -P)" = "$LINKED" ] || { echo "no_pointer: $(pwd -P)" >&2; exit 1; }
+        cat "$STUB/tasks.json"
+        ;;
     *) echo "amenbo stand-in: no answer for: $*" >&2; exit 1 ;;
 esac
 EOF
@@ -95,11 +101,12 @@ task() {
     mv "$STUB/tasks.next" "$STUB/tasks.json"
 }
 
-# run — the script, as a trigger runs it, with the repository and 60 minutes as its arguments.
+# run — the script, as a trigger runs it: from a folder that is not the checkout, with the repository
+# and 60 minutes as its arguments.
 run() {
     code=0
-    PATH="$work/bin:$PATH" AMENBO_OUTPUT="$STUB/output.json" \
-        "$here/find-stuck-dependabot.sh" "$repo" 60 > /dev/null 2> "$STUB/err" || code=$?
+    (cd "$STUB" && PATH="$work/bin:$PATH" AMENBO_OUTPUT="$STUB/output.json" \
+        "$here/find-stuck-dependabot.sh" "$repo" 60 > /dev/null 2> "$STUB/err") || code=$?
 }
 
 # expect_none — ran to the end and said not to start.

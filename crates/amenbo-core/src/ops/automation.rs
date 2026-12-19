@@ -2713,10 +2713,32 @@ pub(crate) struct Picture {
     cfgs: Vec<AutomationCfg>,
     placement_steps: Vec<AutomationPlacementStep>,
     edges: Vec<AutomationEdge>,
+    /// Where in `edges` the line from each way out is ([`edges_by_exit`]).
+    edge_at: BTreeMap<(i64, i64), usize>,
     wires: Vec<AutomationWire>,
     roles: Vec<AutomationRole>,
     run_limit: Option<u32>,
     prioritized: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// **How many times [`edges_by_exit`] went through a picture's lines on this thread** — what a test
+    /// counts the passes over every line by.
+    pub(crate) static EDGES_INDEXED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// **Where the line from each way out is in `edges`**, by (placement, way out) — gone through once when a
+/// picture is put together, so that following its lines looks each one up ([`Picture::edge_for_exit`]).
+/// Of two lines from one way out, the first is kept.
+fn edges_by_exit(edges: &[AutomationEdge]) -> BTreeMap<(i64, i64), usize> {
+    #[cfg(test)]
+    EDGES_INDEXED.with(|n| n.set(n.get() + 1));
+    let mut at = BTreeMap::new();
+    for (i, edge) in edges.iter().enumerate() {
+        at.entry((edge.from_id, edge.exit_id)).or_insert(i);
+    }
+    at
 }
 
 /// The roles a version holds, as the JSON it keeps them in. A version saved before roles existed and
@@ -2735,11 +2757,13 @@ impl Picture {
             cfgs.extend(read::automation_cfgs_of(conn, AutomationCfgOwner::Placement, placement.id)?);
             placement_steps.extend(read::automation_placement_steps_of(conn, placement.id)?);
         }
+        let edges = read::automation_edges_of(conn, AutomationPictureOwner::Automation, automation.id)?;
         Ok(Picture {
             placements,
             cfgs,
             placement_steps,
-            edges: read::automation_edges_of(conn, AutomationPictureOwner::Automation, automation.id)?,
+            edge_at: edges_by_exit(&edges),
+            edges,
             wires: read::automation_wires_of(conn, AutomationPictureOwner::Automation, automation.id)?,
             roles: read::automation_roles_of(conn, automation.id)?,
             run_limit: automation.run_limit,
@@ -2749,11 +2773,13 @@ impl Picture {
 
     /// The picture as one saved version holds it, every row under the id it was saved with (`AMB-D-961`).
     pub(crate) fn saved(version: &AutomationVersion) -> Result<Picture> {
+        let edges: Vec<AutomationEdge> = serde_json::from_str(&version.edges).map_err(Error::from)?;
         Ok(Picture {
             placements: serde_json::from_str(&version.placements).map_err(Error::from)?,
             cfgs: serde_json::from_str(&version.cfgs).map_err(Error::from)?,
             placement_steps: serde_json::from_str(&version.placement_steps).map_err(Error::from)?,
-            edges: serde_json::from_str(&version.edges).map_err(Error::from)?,
+            edge_at: edges_by_exit(&edges),
+            edges,
             wires: serde_json::from_str(&version.wires).map_err(Error::from)?,
             roles: serde_json::from_str(saved_roles(version)).map_err(Error::from)?,
             run_limit: version.run_limit,
@@ -2803,7 +2829,7 @@ impl Picture {
 
     /// What is set to happen after one placement leaves through one way out.
     pub(crate) fn edge_for_exit(&self, from_id: i64, exit_id: i64) -> Option<&AutomationEdge> {
-        self.edges.iter().find(|e| e.from_id == from_id && e.exit_id == exit_id)
+        self.edge_at.get(&(from_id, exit_id)).map(|&at| &self.edges[at])
     }
 
     /// Every wire feeding one placement's input.

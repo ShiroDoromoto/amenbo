@@ -1360,7 +1360,8 @@ fn check_picture(
             });
         }
     }
-    let live = reachable(&routed, pic, &by_id, &defs);
+    let ways = WaysOn::of(pic, &routed, &defs);
+    let live = reachable(&ways);
     let roles = roles_by_placement(pic, &by_id, &defs);
 
     for placement in placements {
@@ -1376,6 +1377,9 @@ fn check_picture(
         // follow that one.
         let never_taken = never_taken(conn, pic, placement, def)?;
         let settings = answers(pic, placement, def);
+        // What a run reaches before this placement: walked at most once, for all of its inputs and those
+        // of the steps inside it, and never kept for another placement, which is walked around instead.
+        let mut before = None;
         for exit in def.action_exits() {
             if never_taken.is_some() && Some(exit.name.as_str()) == never_taken {
                 continue;
@@ -1414,7 +1418,7 @@ fn check_picture(
             }
         }
         for port in def.action_inputs() {
-            if port.required && !fed(pic, placement, port.id, &routed, &live, &by_id, &defs)? {
+            if port.required && !fed(pic, placement, port.id, &live, &ways, &defs, &mut before) {
                 unmet.push(Unmet::UnwiredInput {
                     step: name.clone(),
                     port: port.name,
@@ -1493,7 +1497,7 @@ fn check_picture(
             unmet.push(Unmet::ActionEmpty { action: name.clone(), placement: Some(placement.id) });
             continue;
         }
-        let fed_here = |port| fed(pic, placement, port, &routed, &live, &by_id, &defs);
+        let fed_here = |port| Ok(fed(pic, placement, port, &live, &ways, &defs, &mut before));
         push_new(&mut unmet, inside(def, Some(placement.id), &steps, fed_here)?);
         if builtin.is_none() {
             push_new(&mut unmet, unfilled_exit_outputs(def, &name, Some(placement.id), &steps));
@@ -1546,7 +1550,7 @@ fn check_picture(
             push_new(&mut unmet, found);
         }
     }
-    push_new(&mut unmet, leaves_task_open(conn, pic, &live, &by_id, &defs)?);
+    push_new(&mut unmet, leaves_task_open(conn, pic, &routed, &live, &by_id, &defs)?);
     Ok(unmet)
 }
 
@@ -1626,15 +1630,15 @@ fn unrunnable(program: &str, step: &str, placement: i64) -> Option<Unmet> {
 fn leaves_task_open(
     conn: &Connection,
     pic: &Picture,
+    routed: &[i64],
     live: &BTreeSet<i64>,
     by_id: &BTreeMap<i64, &AutomationPlacement>,
     defs: &Defs,
 ) -> Result<Vec<Unmet>> {
-    let routed = role_entries(pic, by_id);
     let mut unmet = Vec::new();
     for &start in live {
         let Some(placement) = by_id.get(&start) else { continue };
-        if takes_a_task_off_start(conn, &routed, placement)? {
+        if takes_a_task_off_start(conn, routed, placement)? {
             continue;
         }
         let def = &defs[&placement.id];
@@ -1653,7 +1657,7 @@ fn leaves_task_open(
             // The way out that hands on the task taken goes on to where each role starts (`by_role`),
             // unless the built-in itself stands where a role starts; any other goes where its line is
             // drawn to.
-            let tos: Vec<&AutomationPlacement> = if goes_by_role(&routed, from.id, &defs[&from.id], exit.id) {
+            let tos: Vec<&AutomationPlacement> = if goes_by_role(routed, from.id, &defs[&from.id], exit.id) {
                 routed.iter().filter_map(|id| by_id.get(id).copied()).collect()
             } else {
                 let Some(edge) = pic.edge_for_exit(from.id, exit.id) else {
@@ -1684,7 +1688,7 @@ fn leaves_task_open(
                 }
             };
             for to in tos {
-                if lets_go_of_the_task(conn, to.action_id)? || takes_a_task_off_start(conn, &routed, to)? {
+                if lets_go_of_the_task(conn, to.action_id)? || takes_a_task_off_start(conn, routed, to)? {
                     continue;
                 }
                 if takes_a_task(conn, pic, to, &defs[&to.id])? {
@@ -1990,44 +1994,65 @@ fn steps_reached(def: &ActionDef, steps: &[AutomationStep], avoiding: Option<i64
     seen
 }
 
+/// **Where a run goes on to from each placement**, put together once for every walk one check takes over
+/// the picture ([`reachable`], [`reachable_without`]).
+struct WaysOn<'a> {
+    /// Where runs start ([`role_entries`]).
+    starts: &'a [i64],
+    /// The placements each one's ways out lead to, by placement id.
+    next: BTreeMap<i64, Vec<i64>>,
+}
+
+impl<'a> WaysOn<'a> {
+    /// Along the edges that go on to another placement, and, from a way out that hands on the task taken,
+    /// on to where each role starts ([`goes_by_role`]). A way out with no line leads nowhere.
+    fn of(pic: &Picture, starts: &'a [i64], defs: &Defs) -> WaysOn<'a> {
+        let mut next = BTreeMap::new();
+        for (&id, def) in defs {
+            let mut tos = Vec::new();
+            for exit in def.action_exits() {
+                if goes_by_role(starts, id, def, exit.id) {
+                    tos.extend_from_slice(starts);
+                } else {
+                    tos.extend(pic.edge_for_exit(id, exit.id).and_then(|e| e.to_id));
+                }
+            }
+            next.insert(id, tos);
+        }
+        WaysOn { starts, next }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// **How many times [`reachable_without`] walked a picture on this thread** — what a test counts the
+    /// walks one check takes by.
+    static PICTURE_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The placements a run could actually reach, walked from where runs start — where each role starts
-/// ([`role_entries`]), a run starting where its seat's role does ([`start_of`]) — along the edges that go on to another placement, and, from a way out that
-/// hands on the task taken, on to where each role starts. A placement nothing reaches is not checked: it
-/// cannot stop a run, and refusing to launch over one would make an automation undeletable-in-practice
-/// while its author was still drawing it.
-fn reachable(
-    starts: &[i64],
-    pic: &Picture,
-    by_id: &BTreeMap<i64, &AutomationPlacement>,
-    defs: &Defs,
-) -> BTreeSet<i64> {
-    reachable_without(starts, pic, by_id, defs, None)
+/// ([`role_entries`]), a run starting where its seat's role does ([`start_of`]) — along [`WaysOn`]. A
+/// placement nothing reaches is not checked: it cannot stop a run, and refusing to launch over one would
+/// make an automation undeletable-in-practice while its author was still drawing it.
+fn reachable(ways: &WaysOn<'_>) -> BTreeSet<i64> {
+    reachable_without(ways, None)
 }
 
 /// [`reachable`], walked without passing through `avoiding` — **what a run can reach before it first
 /// comes to that placement**. The placement itself is not among them.
-fn reachable_without(
-    starts: &[i64],
-    pic: &Picture,
-    by_id: &BTreeMap<i64, &AutomationPlacement>,
-    defs: &Defs,
-    avoiding: Option<i64>,
-) -> BTreeSet<i64> {
-    let routed = role_entries(pic, by_id);
+fn reachable_without(ways: &WaysOn<'_>, avoiding: Option<i64>) -> BTreeSet<i64> {
+    #[cfg(test)]
+    PICTURE_WALKS.with(|n| n.set(n.get() + 1));
     let mut seen = BTreeSet::new();
-    let mut todo = starts.to_vec();
+    let mut todo = ways.starts.to_vec();
     while let Some(id) = todo.pop() {
-        if Some(id) == avoiding || !by_id.contains_key(&id) || !seen.insert(id) {
+        if Some(id) == avoiding {
             continue;
         }
-        for exit in defs[&id].action_exits() {
-            if goes_by_role(&routed, id, &defs[&id], exit.id) {
-                todo.extend(routed.iter().copied());
-                continue;
-            }
-            if let Some(next) = pic.edge_for_exit(id, exit.id).and_then(|e| e.to_id) {
-                todo.push(next);
-            }
+        // A line can lead to a placement that is not on the picture, which no run reaches.
+        let Some(next) = ways.next.get(&id) else { continue };
+        if seen.insert(id) {
+            todo.extend_from_slice(next);
         }
     }
     seen
@@ -2175,23 +2200,25 @@ fn takes_a_task_off_start(conn: &Connection, routed: &[i64], placement: &Automat
 
 /// Whether anything actually reaches one input — the action's input port `port_id`, on this placement.
 /// A wire counts only where **both** halves hold: its far end is declared — that placement's way out
-/// really hands on the port it keys — and that placement is reachable from where runs start (`starts`,
+/// really hands on the port it keys — and that placement is reachable from where runs start (`live`,
 /// [`reachable`]) **without passing through this one**. A wire from a placement no run reaches would
 /// never carry anything, and one from this placement's own way out, or from a placement only reached
 /// after it, carries nothing the first time a run arrives — either way it feeds no input.
 ///
 /// Nothing feeds where a run starts: what a launch is handed is filed as a task before the run starts
 /// ([`HandedAtLaunch`]), so a placement standing there has nothing reaching its inputs the first time.
+///
+/// `before` is what a run reaches before this placement ([`reachable_without`]), walked by the first of
+/// its inputs that needs it and read by the rest. It is this placement's alone.
 fn fed(
     pic: &Picture,
     placement: &AutomationPlacement,
     port_id: i64,
-    starts: &[i64],
     live: &BTreeSet<i64>,
-    by_id: &BTreeMap<i64, &AutomationPlacement>,
+    ways: &WaysOn<'_>,
     defs: &Defs,
-) -> Result<bool> {
-    let mut before = None;
+    before: &mut Option<BTreeSet<i64>>,
+) -> bool {
     for wire in pic.wires_to_port(placement.id, port_id) {
         if !live.contains(&wire.from_id) {
             continue;
@@ -2199,22 +2226,18 @@ fn fed(
         // Only a placement a run can come to before this one hands anything on to its first visit
         // (`AMB-T-5641`): the placement's own way out, or one of a placement only reached through it,
         // leaves the input empty the first time the run arrives, and the run fails there on no_input.
-        if before.is_none() {
-            before = Some(reachable_without(starts, pic, by_id, defs, Some(placement.id)));
-        }
-        if !before.as_ref().is_some_and(|b| b.contains(&wire.from_id)) {
+        if !before.get_or_insert_with(|| reachable_without(ways, Some(placement.id))).contains(&wire.from_id) {
             continue;
         }
-        let Some(from) = by_id.get(&wire.from_id) else { continue };
-        let far = &defs[&from.id];
+        let Some(far) = defs.get(&wire.from_id) else { continue };
         let Some(exit) = declared_exit(far, wire.from_exit_id, AutomationOwner::Action, far.action_id) else {
             continue;
         };
         if far.outs_of(exit.id).iter().any(|p| p.id == wire.from_port_id) {
-            return Ok(true);
+            return true;
         }
     }
-    Ok(false)
+    false
 }
 
 /// **The way out a placement never leaves by**, as it is set there
@@ -8163,6 +8186,62 @@ mod tests {
                 "the only wire into it comes back from its own way out",
             );
         });
+    }
+
+    /// **One check walks the picture once for each placement something is wired into, however many inputs
+    /// it has** — two on the action and the same two on the step inside, here — and once more for what a
+    /// run reaches at all. The lines are gone through when the picture is read and not again by the check.
+    #[test]
+    fn a_check_walks_the_picture_once_for_each_placement_wired_into() {
+        use crate::ops::automation::EDGES_INDEXED;
+        let on = AutomationPictureOwner::Automation;
+        let value = AutomationPortKind::Value;
+        let ports = ["下書き", "メモ"];
+        for size in [50, 100, 200] {
+            with_tx(|tx| {
+                let automation = mk_automation(tx, "続けて直す");
+                let taking = takes_first(tx, &automation);
+                start_at(tx, automation.id, taking.id);
+                let (writes, first) = mk_placed(tx, &automation, "書く", "write it", "claude");
+                let (works, second) = mk_placed(tx, &automation, "直す", "fix it", "claude");
+                for port in ports {
+                    mk_out(tx, &writes, None, port, value, false);
+                    mk_in(tx, &works, port, value, true);
+                    mk_out(tx, &works, None, port, value, false);
+                }
+                automation::edge_add(tx, on, taking.id, Some(TAKEN), EdgeTarget::Go(first.id), None)
+                    .expect("take → write");
+                // The take, the write and the close are the three nothing is wired into.
+                let wired_into = size - 3;
+                let mut chain = vec![second.id];
+                while chain.len() < wired_into {
+                    let again = automation::placement_add(tx, automation.id, works.id).expect("place it again");
+                    automation::placement_step_set(tx, again.id, only_step(tx, &works).id, "claude", None)
+                        .expect("choose who carries it out");
+                    chain.push(again.id);
+                }
+                let mut from = first.id;
+                for &to in &chain {
+                    automation::edge_add(tx, on, from, None, EdgeTarget::Go(to), None).expect("on to the next");
+                    for port in ports {
+                        automation::wire_add(tx, on, from, None, port, to, port).expect("wire");
+                    }
+                    from = to;
+                }
+                crate::ops::test_support::mk_closed_after(tx, &automation, from, None);
+
+                EDGES_INDEXED.with(|n| n.set(0));
+                let pic = Picture::read(tx.conn(), &automation).expect("read the picture");
+                assert_eq!(pic.placements.len(), size);
+                assert_eq!(EDGES_INDEXED.with(|n| n.get()), 1, "the lines are gone through once");
+                PICTURE_WALKS.with(|n| n.set(0));
+                let unmet = check_picture(tx.conn(), &automation, &pic, Some(&claude()), nothing_asked(), None)
+                    .expect("check");
+                assert_eq!(unmet, vec![], "every input is fed by the placement before it");
+                assert_eq!(PICTURE_WALKS.with(|n| n.get()), wired_into + 1, "{size} placements");
+                assert_eq!(EDGES_INDEXED.with(|n| n.get()), 1, "and not again by the check");
+            });
+        }
     }
 
     #[test]

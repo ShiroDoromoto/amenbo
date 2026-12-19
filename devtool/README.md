@@ -509,9 +509,9 @@ It replaces no test that talks to the real world: a fake answers what it was tol
 to answer, so it can only confirm what we already believe. The `#[ignore]`d tests
 against the real API stay.
 
-### `devtool vm up | rm | status`
+### `devtool vm up | stop | rm | status`
 
-Raises the throwaway macOS VM the GUI is verified in, and throws it away.
+Raises the throwaway macOS VM the GUI is verified in, stops it, and throws it away.
 
 ```sh
 devtool vm up          # prints the address on stdout
@@ -530,6 +530,11 @@ existing tools work inside unchanged.
   VM, and it does not throw away the one a session has been working in.
 - **`rm` is the only thing that throws it away**, and nothing here decides on its
   own that a session is over.
+- **`stop` shuts it down from inside and keeps it**; the next command that needs the
+  VM starts it again. It leaves the VM running, with exit code 3, while somebody is
+  using it: a command on this machine holds the screen, a pre-distribution road is
+  walking, or a dev GUI is in there whose task still has a worktree. A VM that is
+  not running is not an error.
 - The VM is started `--no-graphics`: no window on the host, and a virtual display
   in the guest all the same. `system_profiler SPDisplaysDataType` answers empty in
   there and the display is nonetheless real — do not read that answer as "no

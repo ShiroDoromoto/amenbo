@@ -717,6 +717,45 @@ func vmReclaim(ip string, paths []string) error {
 	return nil
 }
 
+// vmDevGUIInstances lists the per-task instances in the guest, each marked live when a worktree on
+// this machine still claims it. It fails rather than guess when git cannot say which worktrees stand.
+func vmDevGUIInstances(ip string) ([]taskDevGUIInstance, error) {
+	root, _, err := paths("0") // the id is unused: this only needs the main repo root
+	if err != nil {
+		return nil, err
+	}
+	checkouts, err := worktreeCheckouts(root)
+	if err != nil {
+		return nil, fmt.Errorf("git worktree list: %w — without it a live instance cannot be told from an orphan, and this refuses to guess", err)
+	}
+	var liveIDs []string
+	for _, c := range checkouts {
+		if id := taskIDFromCheckout(c); id != "" {
+			liveIDs = append(liveIDs, id)
+		}
+	}
+	bundles, err := vmListDir(ip, macAppsDir)
+	if err != nil {
+		return nil, err
+	}
+	stores, err := vmListDir(ip, appSupportDir(vmGuestHome))
+	if err != nil {
+		return nil, err
+	}
+	return instancesFrom(bundles, stores, vmGuestHome, macAppsDir, liveIDs), nil
+}
+
+// liveInstanceIDs is the task ids of the instances a worktree still claims.
+func liveInstanceIDs(instances []taskDevGUIInstance) []string {
+	var ids []string
+	for _, inst := range instances {
+		if inst.live {
+			ids = append(ids, inst.id)
+		}
+	}
+	return ids
+}
+
 // vmDevGUISweep reports every per-task instance **in the guest** and, with `apply`, reclaims the
 // ones no worktree claims any more.
 //
@@ -726,34 +765,14 @@ func vmReclaim(ip string, paths []string) error {
 // with — and a sweep that cannot tell live from orphan refuses rather than guess, so it would
 // simply never run.
 func vmDevGUISweep(apply bool) error {
-	root, _, err := paths("0") // the id is unused: this only needs the main repo root
-	if err != nil {
-		return err
-	}
-	checkouts, err := worktreeCheckouts(root)
-	if err != nil {
-		return fmt.Errorf("git worktree list: %w — without it a live instance cannot be told from an orphan, and this refuses to guess", err)
-	}
-	var liveIDs []string
-	for _, c := range checkouts {
-		if id := taskIDFromCheckout(c); id != "" {
-			liveIDs = append(liveIDs, id)
-		}
-	}
 	ip, err := vmIP()
 	if err != nil {
 		return err
 	}
-	bundles, err := vmListDir(ip, macAppsDir)
+	instances, err := vmDevGUIInstances(ip)
 	if err != nil {
 		return err
 	}
-	stores, err := vmListDir(ip, appSupportDir(vmGuestHome))
-	if err != nil {
-		return err
-	}
-
-	instances := instancesFrom(bundles, stores, vmGuestHome, macAppsDir, liveIDs)
 	if len(instances) == 0 {
 		logf("  no per-task dev GUI in %s", vmCloneName)
 		return nil

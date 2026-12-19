@@ -3,6 +3,7 @@ package main
 import (
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -107,7 +108,7 @@ var vmDisplaySource string
 //go:embed vminput.swift
 var vmInputSource string
 
-// vmCmd dispatches the `vm` subcommands: the two that raise the clone and throw it away, the two
+// vmCmd dispatches the `vm` subcommands: the three that raise the clone, stop it and throw it away, the two
 // that reach into it, and the two that report — on the golden, and on the clone.
 func vmCmd(args []string) {
 	if len(args) == 0 {
@@ -140,6 +141,17 @@ func vmCmd(args []string) {
 		fs.Parse(args[1:])
 		noArgs(fs)
 		fail(vmRm())
+	case "stop":
+		fs := flag.NewFlagSet("vm stop", flag.ExitOnError)
+		fs.Parse(args[1:])
+		noArgs(fs)
+		err := vmStop()
+		var inUse *vmInUseError
+		if errors.As(err, &inUse) {
+			logf("devtool: %v", err)
+			os.Exit(vmInUseExit)
+		}
+		fail(err)
 	case "status":
 		fs := flag.NewFlagSet("vm status", flag.ExitOnError)
 		fs.Parse(args[1:])
@@ -533,6 +545,69 @@ func vmRm() error {
 		return err
 	}
 	logf("✓ threw away %s — `devtool vm up` cuts a fresh one from %s", vmCloneName, vmGoldenName)
+	return nil
+}
+
+// vmInUseExit is how `vm stop` ends when it left the clone running because somebody is in it. A code
+// of its own, so a script can tell that from a stop that failed without reading the sentence.
+const vmInUseExit = 3
+
+// vmInUseError is a refusal because somebody else is using the clone, as against something failing.
+type vmInUseError struct{ reason string }
+
+func (e *vmInUseError) Error() string { return e.reason }
+
+// vmStop shuts the clone down and keeps it: the next command that needs it starts it again
+// (vmEnsureUp). A clone that is not running, or not there, is already what was asked for.
+//
+// It refuses while the clone is in use, which is any of three things: a command on this machine
+// holding the screen, a pre-distribution road walking in the guest, or a dev GUI in there whose task
+// still has a worktree. The last is what a session between two commands looks like — nothing of it is
+// running, and the instance it placed is the only sign of it. An instance no worktree claims is a
+// leftover (`devgui sweep --vm`), and holds nothing up.
+//
+// The screen is held until the guest is down, so nothing is placed in a machine on its way out.
+func vmStop() error {
+	if err := requireTart(); err != nil {
+		return err
+	}
+	vms, err := tartVMs()
+	if err != nil {
+		return err
+	}
+	if clone, ok := findVM(vms, vmCloneName); !ok || !clone.Running {
+		logf("  vm      : %s is not running — nothing to stop", vmCloneName)
+		return nil
+	}
+	release, err := vmTakeScreen("`devtool vm stop`")
+	if err != nil {
+		return err
+	}
+	defer release()
+	ip, err := vmIP()
+	if err != nil {
+		return err
+	}
+	// Asked before the two checks below: the road is asked after with a `pgrep` whose failure reads as
+	// "no road", and an unreachable guest fails it just the same.
+	if _, err := sshRun(ip, "true"); err != nil {
+		return fmt.Errorf("%s is running but does not answer, so who is using it cannot be told: %w", vmCloneName, err)
+	}
+	if vmRoadWalking(ip) {
+		return &vmInUseError{fmt.Sprintf("a pre-distribution road is walking in %s (`devtool vm verify stop` ends it)", vmCloneName)}
+	}
+	instances, err := vmDevGUIInstances(ip)
+	if err != nil {
+		return err
+	}
+	if ids := liveInstanceIDs(instances); len(ids) > 0 {
+		return &vmInUseError{fmt.Sprintf("%s holds the dev GUI of task %s, whose worktree is still there (`devtool devgui rm <id> --vm` takes one out)", vmCloneName, strings.Join(ids, ", "))}
+	}
+	logf("  vm      : shutting %s down from inside", vmCloneName)
+	if err := vmShutDown(ip, vmCloneName); err != nil {
+		return err
+	}
+	logf("✓ stopped %s — `devtool vm up` starts it again", vmCloneName)
 	return nil
 }
 
@@ -976,7 +1051,7 @@ func vmGoldenPrepare() error {
 	}
 	logf("  golden  : shutting %s down from inside — a clone is cut from the disk, not from the session", vmGoldenName)
 	if err := vmShutDown(ip, vmGoldenName); err != nil {
-		return err
+		return fmt.Errorf("%w — anything cut from it now is cut from a half-written image", err)
 	}
 	logf("✓ %s prepared — `devtool vm up` cuts a clone that comes up with it", vmGoldenName)
 	return nil
@@ -1034,7 +1109,7 @@ func vmShutDown(ip, name string) error {
 		vm, ok := findVM(vms, name)
 		return ok && !vm.Running
 	}); err != nil {
-		return fmt.Errorf("%s is still up 120s after being asked to shut down — anything cut from it now is cut from a half-written image", name)
+		return fmt.Errorf("%s is still up 120s after being asked to shut down", name)
 	}
 	return nil
 }

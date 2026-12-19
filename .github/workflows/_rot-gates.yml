@@ -128,8 +128,9 @@ jobs:
 
       # install-devgui-vm.sh and clean-devgui-vm.sh push a task branch, take a CI build of it and delete
       # the branch again, and a misread there installs another task's build or deletes a branch on its
-      # way to main. Their cases run against a stand-in `gh`, `devtool` and a local origin.
-      - name: Test install-devgui-vm.sh and clean-devgui-vm.sh
+      # way to main. stop-vm.sh must never stop a release on the VM. Their cases run against a stand-in
+      # `gh`, `devtool` and a local origin.
+      - name: Test install-devgui-vm.sh, clean-devgui-vm.sh and stop-vm.sh
         run: scripts/automation/devgui-vm.test.sh
 
   cargo-audit:

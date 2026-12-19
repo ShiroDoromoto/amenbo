@@ -84,7 +84,7 @@ func takeScreenLock(path, label string) (func(), error) {
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		holder := screenLockHolder(path)
 		f.Close()
-		return nil, fmt.Errorf("%s has the screen in %s — wait for it, or stop it, and run this again", holder, vmCloneName)
+		return nil, &vmInUseError{fmt.Sprintf("%s has the screen in %s — wait for it, or stop it, and run this again", holder, vmCloneName)}
 	}
 	return markScreenLock(f, label), nil
 }

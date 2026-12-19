@@ -258,7 +258,7 @@ for ended in "0 止まっています" "3 使用中なので" "1 止められま
     echo "${ended%% *}" > "$STUB/vm-stop"
     step stop-vm.sh
     called "devtool vm stop" || fail "devtool vm stop was not run"
-    jq -r .report "$STUB/output.json" | grep -qF "${ended#* }" || fail "the report does not say ${ended#* }"
+    grep -qF "${ended#* }" <<< "$(jq -r .report "$STUB/output.json")" || fail "the report does not say ${ended#* }"
     expect 完了
 done
 

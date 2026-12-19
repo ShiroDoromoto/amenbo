@@ -114,6 +114,12 @@ jobs:
       - name: Test run-full-ci.sh and push-tag.sh
         run: scripts/automation/release-gates.test.sh
 
+      # collect-version-evidence.sh and bump-version.sh settle a release's version with nobody asked, and a
+      # misread there ships one under the wrong number. Their cases run against a stand-in `gh` and a local
+      # origin.
+      - name: Test collect-version-evidence.sh and bump-version.sh
+        run: scripts/automation/version.test.sh
+
       # open-pr.sh pushes a task branch again after its earlier pull request was merged and the branch
       # deleted, which a stale remote-tracking ref once turned down. Its cases run against a stand-in `gh` and
       # a local origin.

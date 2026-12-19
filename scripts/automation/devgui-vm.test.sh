@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# devgui-vm.test.sh — exercise install-devgui-vm.sh and clean-devgui-vm.sh, the steps that put a task's
-# dev GUI in the verification VM and take it out again, without reaching GitHub or the VM.
+# devgui-vm.test.sh — exercise install-devgui-vm.sh, clean-devgui-vm.sh and stop-vm.sh, the steps that put
+# a task's dev GUI in the verification VM, take it out again and stop the VM, without reaching GitHub or the VM.
 #
 # Each case builds a worktree of its own on a task branch, with a bare repository beside it as origin,
-# so `git` is the real one and nothing leaves the machine. The two scripts and step-lib.sh are copied
+# so `git` is the real one and nothing leaves the machine. The scripts and step-lib.sh are copied
 # into a checkout of their own, with a stand-in watch-ci.sh, and stand-in `gh`, `devtool` and `make`
 # come first on PATH. They answer from files in $STUB and write every call they get to $STUB/calls,
 # which is what a case reads.
@@ -71,7 +71,8 @@ case "$1 $2" in
     *) echo "gh stand-in: no answer for: $*" >&2; exit 1 ;;
 esac
 EOF
-# devtool: `devgui rm --vm` answers as $STUB/vm says (`down` for a VM not running).
+# devtool: `devgui rm --vm` answers as $STUB/vm says (`down` for a VM not running), and `vm stop` ends with
+# the exit code in $STUB/vm-stop.
 cat > "$work/bin/devtool" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -79,6 +80,10 @@ echo "devtool $*" >> "$STUB/calls"
 if [ "$1 $2" = "devgui rm" ] && [ "$(cat "$STUB/vm" 2>/dev/null)" = down ]; then
     echo "devtool: amenbo-vm is not running — \`devtool vm up\` raises it" >&2
     exit 1
+fi
+if [ "$1 $2" = "vm stop" ]; then
+    echo "devtool: what vm stop said" >&2
+    exit "$(cat "$STUB/vm-stop")"
 fi
 EOF
 cat > "$work/bin/make" <<'EOF'
@@ -97,7 +102,7 @@ new_case() {
     STUB=$(mktemp -d "$work/case.XXXXXX")
     export STUB
     mkdir -p "$STUB/tools/scripts/automation"
-    cp "$here/install-devgui-vm.sh" "$here/clean-devgui-vm.sh" "$here/step-lib.sh" "$STUB/tools/scripts/automation/"
+    cp "$here/install-devgui-vm.sh" "$here/clean-devgui-vm.sh" "$here/stop-vm.sh" "$here/step-lib.sh" "$STUB/tools/scripts/automation/"
     cat > "$STUB/tools/scripts/watch-ci.sh" <<'EOF'
 #!/usr/bin/env bash
 echo "watch-ci $*" >> "$STUB/calls"
@@ -246,5 +251,15 @@ echo OPEN > "$STUB/pr-state"
 step clean-devgui-vm.sh --delete-branch
 [ -n "$(on_origin)" ] || fail "$branch was deleted"
 expect "*"
+
+# Each way `vm stop` can end leaves by the same way out, and only the report tells them apart.
+for ended in "0 止まっています" "3 使用中なので" "1 止められませんでした"; do
+    new_case "stop: vm stop ending ${ended%% *} is reported, and the release goes on"
+    echo "${ended%% *}" > "$STUB/vm-stop"
+    step stop-vm.sh
+    called "devtool vm stop" || fail "devtool vm stop was not run"
+    grep -qF "${ended#* }" <<< "$(jq -r .report "$STUB/output.json")" || fail "the report does not say ${ended#* }"
+    expect 完了
+done
 
 exit "$failed"

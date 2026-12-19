@@ -74,7 +74,7 @@ Usage:
   devtool devgui sweep     [--yes] [--vm]
   devtool fixtures refresh
   devtool fixtures gui     [--fail <face>=<status|timeout>] [--port n] [--app path] [--no-launch]
-  devtool vm up | rm | status
+  devtool vm up | stop | rm | status
   devtool vm exec          [--front <guest pid>] [--window <title>] [--shell] -- <command…>
   devtool vm push          <local…> <remote>
   devtool vm pull          <remote…> <local>
@@ -168,9 +168,10 @@ vm           the throwaway macOS VM the GUI is verified in. Driving a screen
              takes the keyboard and mouse of whatever Mac it runs on, so the
              screen is moved into a guest of the same arch and OS generation and
              the host's stays free. 'up' raises a clone of the golden (using the
-             one already running if there is one) and prints its address; 'rm'
-             throws it away — nothing here decides on its own that a session is
-             over. 'exec' and 'push' reach in, 'pull' brings a file back out,
+             one already running if there is one) and prints its address; 'stop'
+             shuts it down and keeps it, or leaves it running with exit code 3
+             while somebody is using it; 'rm' throws it away — nothing here
+             decides on its own that a session is over. 'exec' and 'push' reach in, 'pull' brings a file back out,
              'screen' compiles this tree's screen tool on the host and puts the
              binary in there, and 'golden' reports on the image clones are cut
              from, or takes it again with --refresh.

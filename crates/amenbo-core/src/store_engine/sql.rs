@@ -1349,6 +1349,15 @@ impl Select {
         self.push(format!("COALESCE(SUM({}), 0)", p.sql()), p.params().to_vec())
     }
 
+    /// `ROW_NUMBER() OVER (PARTITION BY <group> ORDER BY <key>, …) AS <name>` — each row's place, from 1,
+    /// among the rows of its group in this order. A window is worked out after the `WHERE`, so the place is
+    /// asked about by the statement around this one ([`Sql::from_sub`]), under `name`.
+    pub fn place_in<E: Expr>(&mut self, group: E, order: impl IntoIterator<Item = Sort>, name: &str) -> Slot<i64> {
+        let keys = order.into_iter().map(|k| k.0).collect::<Vec<_>>().join(", ");
+        let sql = format!("ROW_NUMBER() OVER (PARTITION BY {} ORDER BY {keys}) AS {name}", group.to_sql());
+        self.push(sql, Vec::new())
+    }
+
     /// A correlated `(SELECT COUNT(*) FROM …)` as a select item ([`Count`]) — how many rows another table
     /// holds for this one. Its tables and columns are the registry's.
     pub fn count_of(&mut self, c: Count) -> Slot<i64> {

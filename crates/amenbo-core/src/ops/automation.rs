@@ -12181,7 +12181,7 @@ mod pending_starts {
             assert_eq!(read_back.notes, None, "blank is none");
             assert_eq!(read_back.data.as_deref(), Some("{\"stage\": 5}"));
             assert_eq!(files_on(tx, kept.id), 1, "the file hangs off it");
-            let listed = read::automation_pending_starts_of_role(tx.conn(), role.id).expect("read");
+            let listed = read::automation_pending_starts_of_roles(tx.conn(), &[role.id]).expect("read");
             assert_eq!(listed.iter().map(|p| p.id).collect::<Vec<_>>(), [kept.id]);
         });
     }

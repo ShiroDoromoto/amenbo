@@ -1,6 +1,8 @@
 //! Read queries: `task list` (filter/sort), `status`, and project list/detail. Every read is served
 //! by indexed SQL against the read-model (the engine that holds the source of truth).
 
+use std::collections::HashMap;
+
 use chrono::NaiveDate;
 use serde::Serialize;
 
@@ -730,9 +732,9 @@ pub(crate) fn ids_in_roles(
     crate::store_engine::task_ids(conn, &query).map_err(crate::error::engine_on(conn))
 }
 
-/// The filter of [`any_in_roles`], [`count`] and [`ids_in_roles`], read and resolved, held to `roles`
-/// where it names any, with the reach folded into it — and the project the read is held to and the day it
-/// was read on.
+/// The filter of [`any_in_roles`], [`count`], [`ids_in_roles`], [`first_by_role`] and [`cards_with_role`],
+/// read and resolved, held to `roles` where it names any, with the reach folded into it — and the project
+/// the read is held to and the day it was read on.
 fn filtered(
     conn: &rusqlite::Connection,
     reach: crate::reach::Reach,
@@ -768,6 +770,50 @@ fn bare_query<'a>(
         limit: None,
         offset: None,
     }
+}
+
+/// **How many tasks of each of `roles` the filter matches, and the first `first` of each role's in the
+/// order `sort` asks for** ([`crate::store_engine::read::first_tasks_by_role`]) — what [`list_in_roles`]
+/// answers asked role by role, read for all of them together. Nothing is read for no roles.
+pub(crate) fn first_by_role(
+    conn: &rusqlite::Connection,
+    reach: crate::reach::Reach,
+    filter_expr: &str,
+    roles: &[i64],
+    sort: &str,
+    first: usize,
+) -> Result<HashMap<i64, crate::store_engine::read::RoleTasks>> {
+    if roles.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let (filter, project_id, today) = filtered(conn, reach, filter_expr, roles)?;
+    let query = crate::store_engine::TaskQuery { sort, ..bare_query(reach, project_id, &filter, today) };
+    crate::store_engine::read::first_tasks_by_role(conn, &query, first).map_err(crate::error::engine_on(conn))
+}
+
+/// **Every task [`list_in_roles`] would list, each with the role it is worked under**, in the order `sort`
+/// asks for — found in one search, however many there are.
+pub(crate) fn cards_with_role(
+    conn: &rusqlite::Connection,
+    reach: crate::reach::Reach,
+    filter_expr: &str,
+    roles: &[i64],
+    sort: &str,
+) -> Result<Vec<(Option<i64>, TaskCompact)>> {
+    use crate::store_engine::{self, read};
+
+    let (filter, project_id, today) = filtered(conn, reach, filter_expr, roles)?;
+    let query = store_engine::TaskQuery { sort, ..bare_query(reach, project_id, &filter, today) };
+    let found = read::task_ids_and_roles(conn, &query).map_err(crate::error::engine_on(conn))?;
+    let role_of: HashMap<i64, Option<i64>> = found.iter().copied().collect();
+    let ids: Vec<i64> = found.into_iter().map(|(id, _)| id).collect();
+    let mut cards = Vec::with_capacity(ids.len());
+    for some in ids.chunks(read::IDS_PER_READ) {
+        let hydrated = store_engine::hydrate_task_cards(conn, reach, some, today, query.now)
+            .map_err(crate::error::engine_on(conn))?;
+        cards.extend(hydrated.into_iter().map(|card| (role_of.get(&card.id).copied().flatten(), card)));
+    }
+    Ok(cards)
 }
 
 /// The `task list` read. Selection (filter / project / sort / total) is computed by **indexed SQL**

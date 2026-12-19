@@ -146,6 +146,8 @@ pub(crate) fn turned_up(conn: &Connection, project_id: i64, roles: &[i64], cfg: 
 /// earlier than the best found so far for every seat. No task comes to be takeable before it is made, so
 /// none made after it can have waited longer. A seat with no task to take never settles, so where one
 /// has none the read goes on to the last task the filter matches. Most reads stop within the first page.
+/// The launches are asked this again and again, so the tasks are neither counted nor read as cards
+/// ([`query::ids_in_roles`]).
 pub(crate) fn takeable_since(
     conn: &Connection,
     project_id: i64,
@@ -164,20 +166,9 @@ pub(crate) fn takeable_since(
     let expr = expression(answer(cfg, FILTER));
     let mut offset = 0;
     loop {
-        let page = query::list_in_roles(
-            conn,
-            Reach::binding(project_id),
-            ListParams {
-                filter_expr: Some(expr.clone()),
-                sort: "created".to_string(),
-                limit: Some(PAGE),
-                offset: Some(offset),
-                ..Default::default()
-            },
-            &roles,
-        )?;
-        for listed in &page.tasks {
-            let Some(task) = read::task(conn, listed.id)? else { continue };
+        let page = query::ids_in_roles(conn, Reach::binding(project_id), &expr, &roles, "created", PAGE, offset)?;
+        for &id in &page {
+            let Some(task) = read::task(conn, id)? else { continue };
             let settled = |at: &Option<Timestamp>| at.is_some_and(|at| at <= task.created_at);
             if since.iter().all(settled) {
                 return Ok(since);
@@ -193,7 +184,7 @@ pub(crate) fn takeable_since(
                 since[i] = Some(since[i].map_or(at, |since| since.min(at)));
             }
         }
-        if page.tasks.len() < PAGE {
+        if page.len() < PAGE {
             return Ok(since);
         }
         offset += PAGE;

@@ -706,8 +706,33 @@ pub fn count(
         .map_err(crate::error::engine_on(conn))
 }
 
-/// The filter of [`any_in_roles`] and [`count`], read and resolved, held to `roles` where it names any,
-/// with the reach folded into it — and the project the read is held to and the day it was read on.
+/// **One page of the ids of the tasks [`list_in_roles`] would list**, in the order `sort` asks for — with
+/// no total, no card of each, and nothing said of what holds tasks back where there are none. For a
+/// caller that asks again and again and reads only which tasks they are.
+pub(crate) fn ids_in_roles(
+    conn: &rusqlite::Connection,
+    reach: crate::reach::Reach,
+    filter_expr: &str,
+    roles: &[i64],
+    sort: &str,
+    limit: usize,
+    offset: usize,
+) -> Result<Vec<i64>> {
+    #[cfg(test)]
+    LISTED_IN_ROLES.with(|n| n.set(n.get() + 1));
+    let (filter, project_id, today) = filtered(conn, reach, filter_expr, roles)?;
+    let query = crate::store_engine::TaskQuery {
+        sort,
+        limit: Some(limit),
+        offset: Some(offset),
+        ..bare_query(reach, project_id, &filter, today)
+    };
+    crate::store_engine::task_ids(conn, &query).map_err(crate::error::engine_on(conn))
+}
+
+/// The filter of [`any_in_roles`], [`count`] and [`ids_in_roles`], read and resolved, held to `roles`
+/// where it names any, with the reach folded into it — and the project the read is held to and the day it
+/// was read on.
 fn filtered(
     conn: &rusqlite::Connection,
     reach: crate::reach::Reach,
@@ -762,8 +787,8 @@ pub fn list(
 
 #[cfg(test)]
 thread_local! {
-    /// **How many times [`list_in_roles`] was called on this thread** — what a test counts the searches a
-    /// read makes by.
+    /// **How many times [`list_in_roles`] or [`ids_in_roles`] was called on this thread** — what a test
+    /// counts the searches a read makes by.
     pub(crate) static LISTED_IN_ROLES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 

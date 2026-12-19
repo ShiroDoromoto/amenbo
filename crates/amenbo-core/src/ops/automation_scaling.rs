@@ -620,8 +620,9 @@ fn finished_tasks_add_nothing_to_what_a_run_costs() {
 }
 
 /// **The search for the tasks a role may take is sought by project, status and role**, as the launch's
-/// pane and the look for its next run make it ([`crate::query::list_in_roles`]), and however many roles
-/// and statuses it names: SQLite, left to choose, goes over the whole project from the second on.
+/// pane and the look for its next run make it ([`crate::query::list_in_roles`],
+/// [`crate::query::ids_in_roles`]), and however many roles and statuses it names: SQLite, left to choose,
+/// goes over the whole project from the second on.
 #[test]
 fn the_search_for_a_roles_tasks_is_sought_by_its_index() {
     let scene = Scene::new(1);
@@ -653,4 +654,39 @@ fn the_search_for_a_roles_tasks_is_sought_by_its_index() {
         let by = "task_by_project_status_role (project_id=? AND status=? AND role_id=?)";
         assert!(plan.iter().any(|line| line.contains(by)), "{sql}\n  {}", plan.join("\n  "));
     }
+}
+
+/// The statements seen since the last call that count tasks: the total of a list, and what an empty one
+/// says of the tasks held back.
+fn counts_of_tasks(scene: &Scene) -> Vec<String> {
+    let seen = std::mem::take(&mut scene.tally.lock().expect("the tally").seen);
+    seen.into_keys().filter(|sql| sql.starts_with("SELECT COUNT(*)") && sql.contains(" FROM task t")).collect()
+}
+
+/// **Looking for a launch's next run counts no tasks** (`AMB-D-1282`): neither asking which launches are
+/// due one nor giving it reads how many tasks there are, nor, where there is none to take, how many are
+/// held back. The launch's pane says how many wait, so it does count them.
+#[test]
+fn looking_for_the_next_run_counts_no_tasks() {
+    let scene = Scene::new(1);
+    let launch = scene.launches[0].2;
+    let conn = scene.engine.conn();
+    let none = Vec::<String>::new();
+
+    automation_run::launch_state(conn, launch).expect("the launch's pane");
+    assert!(!counts_of_tasks(&scene).is_empty(), "the pane counts the tasks, and the count is seen");
+
+    assert!(automation_run::top_ups_due(conn, &[launch]).expect("ask").is_empty(), "no task to take");
+    assert_eq!(counts_of_tasks(&scene), none, "asking with no task to take");
+    let run = write(&scene.engine, |tx| automation_run::top_up(tx, launch, &watch()).expect("top up"));
+    assert!(run.is_none(), "no task to take");
+    assert_eq!(counts_of_tasks(&scene), none, "giving with no task to take");
+
+    one_more_task(&scene);
+    counts_of_tasks(&scene);
+    assert_eq!(automation_run::top_ups_due(conn, &[launch]).expect("ask").len(), 1, "a task to take");
+    assert_eq!(counts_of_tasks(&scene), none, "asking with a task to take");
+    let run = write(&scene.engine, |tx| automation_run::top_up(tx, launch, &watch()).expect("top up"));
+    assert!(run.is_some(), "a run in the free seat");
+    assert_eq!(counts_of_tasks(&scene), none, "giving with a task to take");
 }

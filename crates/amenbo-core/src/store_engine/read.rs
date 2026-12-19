@@ -405,8 +405,6 @@ pub fn list_task_ids(conn: &Connection, q: &TaskQuery) -> Result<TaskPage> {
         .map(|pid| Pred::eq(T.project_id, pid));
     let pred = Pred::all(scope.chain(filter_preds(q)));
 
-    let order_keys = order_by(q.sort)?;
-
     // The same predicate value serves both statements — the count and the page cannot come to disagree
     // about what they are asking, and neither can bind a value the other's fragment expects.
     let mut counted = Select::new();
@@ -419,21 +417,7 @@ pub fn list_task_ids(conn: &Connection, q: &TaskQuery) -> Result<TaskPage> {
         .query_row(count.text(), rusqlite::params_from_iter(count.params()), |r| matched.get(r))
         .map_err(StoreEngineError::from)? as usize;
 
-    // The page itself. `LIMIT -1` = no limit; `OFFSET` skips.
-    let mut sel = Select::new();
-    let id = sel.col(T.id);
-    let mut page = from_tasks(&sel, q);
-    page.push_where(pred.as_ref())
-        .order_by(order_keys)
-        .limit(q.limit.map(|n| n as i64).unwrap_or(-1))
-        .offset(q.offset.unwrap_or(0) as i64);
-
-    let mut stmt = conn.prepare(page.text()).map_err(StoreEngineError::from)?;
-    let ids = stmt
-        .query_map(rusqlite::params_from_iter(page.params()), |r| id.get(r))
-        .map_err(StoreEngineError::from)?
-        .collect::<rusqlite::Result<Vec<i64>>>()
-        .map_err(StoreEngineError::from)?;
+    let ids = page_ids(conn, q, pred.as_ref())?;
 
     // perf: even for index-served SQL, a `total` (the match count before paging) far above the number of
     // rows the page hands back says the whole match set is being counted to produce one page — O(matched).
@@ -448,6 +432,41 @@ pub fn list_task_ids(conn: &Connection, q: &TaskQuery) -> Result<TaskPage> {
         crate::perf::record_query("engine.list_task_ids", total, ids.len(), started.elapsed());
     }
     Ok(TaskPage { total_matched: total, ids })
+}
+
+/// **The page of [`list_task_ids`] without its total** — the ids alone, in sort order, and nothing
+/// counted. For a caller that reads on page by page and never says how many there are: the count goes
+/// over every match, and would be paid again for each page.
+pub fn task_ids(conn: &Connection, q: &TaskQuery) -> Result<Vec<i64>> {
+    let started = std::time::Instant::now();
+    let scope = [q.reach.project(), q.project_id]
+        .into_iter()
+        .flatten()
+        .map(|pid| Pred::eq(T.project_id, pid));
+    let pred = Pred::all(scope.chain(filter_preds(q)));
+    let ids = page_ids(conn, q, pred.as_ref())?;
+    crate::perf::record_query("engine.task_ids", ids.len(), ids.len(), started.elapsed());
+    Ok(ids)
+}
+
+/// The ids of the tasks `pred` matches, in the order and the page `q` asks for. `LIMIT -1` = no limit;
+/// `OFFSET` skips.
+fn page_ids(conn: &Connection, q: &TaskQuery, pred: Option<&Pred>) -> Result<Vec<i64>> {
+    let mut sel = Select::new();
+    let id = sel.col(T.id);
+    let mut page = from_tasks(&sel, q);
+    page.push_where(pred)
+        .order_by(order_by(q.sort)?)
+        .limit(q.limit.map(|n| n as i64).unwrap_or(-1))
+        .offset(q.offset.unwrap_or(0) as i64);
+
+    let mut stmt = conn.prepare(page.text()).map_err(StoreEngineError::from)?;
+    let ids = stmt
+        .query_map(rusqlite::params_from_iter(page.params()), |r| id.get(r))
+        .map_err(StoreEngineError::from)?
+        .collect::<rusqlite::Result<Vec<i64>>>()
+        .map_err(StoreEngineError::from)?;
+    Ok(ids)
 }
 
 /// The task's columns as the task queries name them: `FROM task t`, so `T.status` **is** `t.status` —

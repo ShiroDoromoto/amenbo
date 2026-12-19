@@ -23,7 +23,7 @@
 // reads them (`amenbo_core::ops::automation_run::check`), so what a screen says is in the way and
 // what a press refuses cannot come to disagree. What this side supplies is the one fact the store
 // cannot answer: which agents this machine can actually start.
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { invalidateQueries, useQuery } from "./query";
 import { inTauri } from "./snapshot";
 import { invoke } from "./ipc";
@@ -31,6 +31,7 @@ import { confirmDialog } from "./dialog";
 import { isErr, t } from "./i18n";
 import { invokeAck, invokeForAck, type WriteAck } from "./mutations";
 import { told } from "./automationSave";
+import { useVisible } from "./visible";
 import type {
   AutomationActionCardDto,
   AutomationActionDetailDto,
@@ -1779,28 +1780,66 @@ export async function fetchLiveLaunches(): Promise<AutomationLiveLaunchDto[]> {
   return invoke<AutomationLiveLaunchDto[]>("automation_launches_live", {});
 }
 
-/** The one read {@link useLaunchState} and {@link useLaunchGone} share: one key, so one fetch. */
+/**
+ * The one read {@link useLaunchState} and {@link useLaunchGone} share: one key, so one fetch. A pane off the
+ * screen does not read its launch again until it is back on it (`./visible`): every pane stays mounted, and
+ * reading each of them on every write costs more the more launches are going.
+ */
 function useLaunchQuery(launchId: number | null) {
   return useQuery<AutomationLaunchStateDto | null>(
     ["launchState", launchId],
     () => (launchId === null ? Promise.resolve(null) : fetchLaunchState(launchId)),
+    { visible: useVisible() },
   );
 }
 
 /**
  * Subscribing read of one launch. It is read again when a run of it moves or a role's headcount changes
  * (`automationRuns`), when a task waiting for a role turns up or is taken (`tasks`), and when a role is
- * renamed (`automations`) (`core/query`'s `launchState`). Null until the first answer lands, for no
- * launch, and for one that is gone ({@link useLaunchGone}).
+ * renamed (`automations`) (`core/query`'s `launchState`) — all of it while the pane is on the screen. Null
+ * until the first answer lands and for no launch.
+ *
+ * **A launch that is gone reads as ended** ({@link launchOver}), off the last answer it gave: its pane may
+ * have been off the screen as it ended, and then hears only that it is no more. One that never gave an
+ * answer is null ({@link useLaunchGone}).
  */
 export function useLaunchState(launchId: number | null): AutomationLaunchStateDto | null {
-  return useLaunchQuery(launchId).data ?? null;
+  const { data, error } = useLaunchQuery(launchId);
+  const last = data ?? null;
+  const gone = isErr(error, "not_found");
+  return useMemo(() => (gone && last !== null ? launchOver(last) : last), [gone, last]);
+}
+
+/**
+ * The launch `last` once nothing of it is left: ended, with no run in a seat, nothing waiting for a role
+ * and nothing that needs a person's hand. Its name and its roles are kept, which its pane still draws.
+ */
+function launchOver(last: AutomationLaunchStateDto): AutomationLaunchStateDto {
+  return {
+    ...last,
+    status: "ended",
+    underWay: 0,
+    attention: [],
+    roles: last.roles.map((role) => ({
+      ...role,
+      headcount: role.defined,
+      underWay: 0,
+      toLetGo: 0,
+      held: false,
+      runs: [],
+      waiting: 0,
+      firstWaiting: [],
+      heldBack: undefined,
+      awaitsPerson: undefined,
+      atRunLimit: false,
+    })),
+  };
 }
 
 /**
  * Whether the launch is gone: core answers its read with `not_found` (`AMB-D-986`). This is what tells
  * a launch that is no more from one whose first answer has not landed — {@link useLaunchState} is null
- * for both.
+ * for both where the launch never gave an answer.
  */
 export function useLaunchGone(launchId: number | null): boolean {
   return isErr(useLaunchQuery(launchId).error, "not_found");

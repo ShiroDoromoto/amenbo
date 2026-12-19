@@ -307,6 +307,116 @@ describe("revalidate — one fetch per key at a time", () => {
   });
 });
 
+// What is mounted and off the screen keeps its subscription, and reads nothing until it is back on it.
+describe("visible: false — a subscriber off the screen", () => {
+  function Pane({ k, visible }: { k: string; visible: boolean }) {
+    const { data } = useQuery<string>(["pane", k], () => fetchFor(k), { visible });
+    return createElement("span", { "data-k": k }, data ?? "…");
+  }
+  /** One pane as it is drawn for real: several subscribers of the one key. */
+  const pane = (k: string, visible: boolean, key = "pane") =>
+    createElement("div", { key }, ...[0, 1, 2].map((i) => createElement(Pane, { key: i, k, visible })));
+
+  it("starts no fetch for an invalidation, and one for all of them when it is back on the screen", async () => {
+    render(pane("away", true));
+    await settle();
+    render(pane("away", false));
+    await settle();
+    const before = count("away");
+
+    for (let i = 0; i < 3; i++) {
+      invalidateAllQueries();
+      await settle();
+    }
+    expect(count("away")).toBe(before);
+    expect(shown("away")).toBe(`away#${before}`); // the answer it had stays up
+
+    render(pane("away", true));
+    await settle();
+    expect(count("away")).toBe(before + 1);
+    expect(shown("away")).toBe(`away#${before + 1}`);
+
+    invalidateAllQueries(); // and from here on it is refetched as before
+    await settle();
+    expect(count("away")).toBe(before + 2);
+  });
+
+  it("starts no fetch on the way back where nothing went stale", async () => {
+    render(pane("still", true));
+    await settle();
+    const before = count("still");
+    render(pane("still", false));
+    await settle();
+    render(pane("still", true));
+    await settle();
+    expect(count("still")).toBe(before);
+  });
+
+  it("starts no fetch when it is mounted again off the screen, and one when it is back on it", async () => {
+    render(pane("stepped", true, "step-1"));
+    await settle();
+    render(pane("stepped", false, "step-1"));
+    await settle();
+    const before = count("stepped");
+
+    render(pane("stepped", false, "step-2")); // a new key takes the pane down and puts it up again
+    await settle();
+    expect(count("stepped")).toBe(before);
+    expect(shown("stepped")).toBe(`stepped#${before}`);
+
+    render(pane("stepped", true, "step-2"));
+    await settle();
+    expect(count("stepped")).toBe(before + 1);
+  });
+
+  it("fetches a first answer off the screen, and nothing after it", async () => {
+    render(pane("first", false));
+    await settle();
+    expect(count("first")).toBe(1);
+    expect(shown("first")).toBe("first#1");
+
+    invalidateAllQueries();
+    await settle();
+    expect(count("first")).toBe(1);
+  });
+
+  it("is refetched as before while another subscriber of the key is on the screen", async () => {
+    render(createElement("div", null, pane("both", false, "a"), pane("both", true, "b")));
+    await settle();
+    const before = count("both");
+    invalidateAllQueries();
+    await settle();
+    expect(count("both")).toBe(before + 1);
+  });
+
+  it("holds the follow-up of a fetch still running as it went off the screen", async () => {
+    const waiting: Array<() => void> = [];
+    let started = 0;
+    function Slow({ visible }: { visible: boolean }) {
+      const { data } = useQuery<string>(["pane", "slow"], () => {
+        const n = ++started;
+        return new Promise((resolve) => { waiting.push(() => resolve(`slow#${n}`)); });
+      }, { visible });
+      return createElement("span", { "data-k": "slow" }, data ?? "…");
+    }
+    render(createElement(Slow, { visible: true }));
+    await settle();
+    render(createElement(Slow, { visible: false }));
+    invalidateAllQueries();
+    waiting.shift()!();
+    await settle();
+    expect(started).toBe(1);
+    expect(shown("slow")).toBe("slow#1");
+
+    render(createElement(Slow, { visible: true }));
+    await settle();
+    expect(started).toBe(2);
+    waiting.shift()!();
+    await settle();
+    expect(shown("slow")).toBe("slow#2");
+  });
+});
+
 // The other half of the fold in `core/changes`: a scope is only worth naming if some query listens for it.
 // The two are written apart — a dataset map and a switch — so a scope added to one and not the other is a
 // silent no-op: the feed folds it, nothing refetches, and the screen keeps the state it had.

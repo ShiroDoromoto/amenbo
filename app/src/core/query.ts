@@ -5,7 +5,7 @@
 // command — there is no URL and no HTTP cache, so such a library's assumptions do not hold.
 //
 // The cache is bounded (mounted entries plus a small LRU):
-//   - A subscribed key (subscribers non-empty = on screen) stays resident, and every subscriber shares the
+//   - A subscribed key (subscribers non-empty = mounted) stays resident, and every subscriber shares the
 //     same state object.
 //   - When the last subscriber unmounts, subscribers goes empty and the key falls back to a small
 //     LRU (QUERY_LRU_MAX). A remount paints the cached result immediately and revalidates behind it
@@ -35,6 +35,10 @@
 // on the store's queue and hold up every other read behind it, while the one fetch after settling still
 // guarantees a read that starts after the last change.
 //
+// A subscriber can be mounted and off the screen (`useQuery`'s `visible`). It stays a subscriber, so the key
+// stays live, but it starts no fetch once the key has an answer. A refetch that finds nobody to run it only
+// marks the entry `stale`, and the first subscriber to come back on the screen fetches it once.
+//
 // Key convention (QueryKey = an array of primitives; the first element is the namespace, and targeted
 // invalidation narrows on that prefix):
 //   ["taskPage", projectId, filter, sort, limit, offset]  one page of a list/board
@@ -55,10 +59,11 @@ export interface QueryState<T> {
 const INITIAL: QueryState<unknown> = { data: undefined, loading: true, error: undefined };
 
 /**
- * A subscriber's fetcher. It returns null once its subscriber renders a key other than the one it subscribed
- * with (between that render and the effect cleanup that unsubscribes it), so the entry asks the next one.
+ * A subscriber's fetcher. It returns null where its subscriber has no fetch to run, so the entry asks the next
+ * one: once the subscriber renders a key other than the one it subscribed with (between that render and the
+ * effect cleanup that unsubscribes it), and while it is off the screen and the entry is already `answered`.
  */
-type Fetcher = () => Promise<unknown> | null;
+type Fetcher = (answered: boolean) => Promise<unknown> | null;
 
 interface Entry {
   state: QueryState<unknown>;               // Stable reference. Swapped for a new object only when the contents change.
@@ -66,6 +71,7 @@ interface Entry {
   version: number;                          // Fetch generation. Discards stale (out-of-order) resolutions.
   inFlight: boolean;                        // A fetch for this key is running; a revalidate meanwhile only sets `again`.
   again: boolean;                           // An invalidation arrived during the running fetch: fetch once more when it settles.
+  stale: boolean;                           // A refetch found no subscriber to run it: fetch when one comes back on the screen.
 }
 
 /** live = it has subscribers. What gets invalidated, and what may be evicted, both follow from this one predicate. */
@@ -223,7 +229,7 @@ function setState(e: Entry, next: QueryState<unknown>): void {
 function subscribe(keyStr: string, listener: () => void, fetcher: Fetcher): Entry {
   let e = cache.get(keyStr);
   if (!e) {
-    e = { state: INITIAL, subscribers: new Map(), version: 0, inFlight: false, again: false };
+    e = { state: INITIAL, subscribers: new Map(), version: 0, inFlight: false, again: false, stale: false };
     cache.set(keyStr, e);
   }
   e.subscribers.set(listener, fetcher);
@@ -259,18 +265,22 @@ function revalidate(keyStr: string): void {
  * Fetch the entry with a fetcher still on its key, unless one of its fetches is already running — then only
  * mark it, and fetch once more when that one settles. The follow-up asks the subscribers of that moment for a
  * fetcher, never reusing the one the first fetch ran (that subscriber may have moved to another key since).
+ * Where no subscriber has a fetch to run, the entry is left marked `stale`.
  */
 function refetch(e: Entry): void {
   if (e.inFlight) {
     e.again = true;
     return;
   }
+  const answered = e.state.data !== undefined || e.state.error !== undefined;
   let fetching: Promise<unknown> | null = null;
   for (const f of e.subscribers.values()) {
-    fetching = f();
+    fetching = f(answered);
     if (fetching) break;
   }
-  if (!fetching) return; // Every subscriber has moved off this key; their effect cleanups are about to release it.
+  // Every subscriber is off the screen, or has moved off this key and is about to be released by its cleanup.
+  e.stale = !fetching;
+  if (!fetching) return;
   const v = ++e.version;
   e.inFlight = true;
   if (!e.state.loading) setState(e, { ...e.state, loading: true }); // Keep the cached data, mark it as refetching.
@@ -281,17 +291,22 @@ function refetch(e: Entry): void {
       e.inFlight = false;
       if (!e.again) return;
       e.again = false;
-      refetch(e); // Runs nothing if every subscriber has left meanwhile.
+      refetch(e); // Runs nothing if every subscriber has left, or gone off the screen, meanwhile.
     });
 }
 
-/** The fetcher a hook hands to the entry of `subscribedKey`: its latest one, but only while the hook still renders that key. */
+/**
+ * The fetcher a hook hands to the entry of `subscribedKey`: its latest one, but only while the hook still renders
+ * that key, and off the screen only for the first answer — so what is scrolled to is not blank on the way in.
+ */
 function fetcherFor(
   subscribedKey: string,
   keyRef: { readonly current: string },
   fetcherRef: { readonly current: () => Promise<unknown> },
+  visibleRef: { readonly current: boolean },
 ): Fetcher {
-  return () => (keyRef.current === subscribedKey ? fetcherRef.current() : null);
+  return (answered) =>
+    keyRef.current === subscribedKey && (visibleRef.current || !answered) ? fetcherRef.current() : null;
 }
 
 /**
@@ -302,20 +317,35 @@ function fetcherFor(
  * drops out of the live set, no invalidation ever reaches it again and that view freezes stale. This layer
  * **always repairs "on screen but not live" on the very next render** — without having to know where it came
  * undone.
+ *
+ * `visible: false` is for a subscriber kept mounted while it is off the screen: it keeps showing the answer it
+ * has, and what went stale meanwhile is fetched once when it is visible again.
  */
-export function useQuery<T>(key: QueryKey, fetcher: () => Promise<T>): QueryState<T> {
+export function useQuery<T>(
+  key: QueryKey,
+  fetcher: () => Promise<T>,
+  { visible = true }: { visible?: boolean } = {},
+): QueryState<T> {
   const keyStr = serializeKey(key);
   const fetcherRef = useRef(fetcher);
   fetcherRef.current = fetcher; // Refresh on every render (the fetcher closes over its arguments = props).
   const keyRef = useRef(keyStr);
   keyRef.current = keyStr;
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
   const [, force] = useReducer((c: number) => c + 1, 0);
 
   useEffect(() => {
-    const e = subscribe(keyStr, force, fetcherFor(keyStr, keyRef, fetcherRef));
+    const e = subscribe(keyStr, force, fetcherFor(keyStr, keyRef, fetcherRef, visibleRef));
     revalidate(keyStr); // Refetch on mount / key change (on an LRU hit, show the old value and update behind it).
     return () => unsubscribe(keyStr, e, force);
   }, [keyStr]);
+
+  // Back on the screen: fetch what went stale while nobody could. The first subscriber to get here clears the
+  // mark by starting the fetch, so the others on the key start none.
+  useEffect(() => {
+    if (visible && cache.get(keyStr)?.stale) revalidate(keyStr);
+  }, [visible, keyStr]);
 
   // Self-healing (no deps = every render). If our listener is not on the cached entry, invalidation will never
   // reach this query again = it stays on screen and permanently stale. Re-subscribe and refetch. In the healthy
@@ -325,7 +355,7 @@ export function useQuery<T>(key: QueryKey, fetcher: () => Promise<T>): QueryStat
     if (cur && cur.subscribers.has(force)) return;
     // That this happened at all is the anomaly, so leave a trace (next time we hit it, we know which key came undone).
     console.warn(`[query] resubscribed a displayed query that had lost its subscription: ${keyStr}`);
-    subscribe(keyStr, force, fetcherFor(keyStr, keyRef, fetcherRef));
+    subscribe(keyStr, force, fetcherFor(keyStr, keyRef, fetcherRef, visibleRef));
     revalidate(keyStr);
   });
 

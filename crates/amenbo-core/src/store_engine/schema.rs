@@ -2527,6 +2527,11 @@ CREATE INDEX IF NOT EXISTS automation_run_value_by_step ON automation_run_value(
 -- these rows, and unindexed each ask scans every step every run has taken (`AMB-D-1282`). `seq` follows
 -- so they come back in order off the index. The column is there from the table's first shape.
 CREATE INDEX IF NOT EXISTS automation_run_step_by_run_task ON automation_run_step(run_task_id, seq);
+-- Where a value was handed on from, sought by the step execution it came from: letting a round's steps
+-- go asks for the values handed on from each of them, and SQLite asks the same for the foreign key as a
+-- step's row is written or deleted, so unindexed each scans every value every run has handed over
+-- (`AMB-D-1282`). The column is there from the table's first shape.
+CREATE INDEX IF NOT EXISTS automation_run_value_by_from_step ON automation_run_value(from_run_step_id);
 -- One hold of the triggers for every project and one for each project (`AMB-D-1275`). The project is
 -- the natural key, and NULL is the hold of every project, which SQLite would count as distinct from
 -- another NULL; `COALESCE(project_id, 0)` closes that, `0` being a value no project's id ever is.
@@ -2556,19 +2561,27 @@ END;
 /// The indexes over a column a step added to a table that was already there, which [`EXTRA_SQL`] cannot
 /// carry: it runs on every open, before the chain, and on a store older than the column it would fail
 /// with `no such column` (see `EXTRA_SQL`). The index came later than the column, so the step that added
-/// the column does not make it either. They are made by the step that brought them in (v174) on a store
-/// that is already there, and by genesis on a store being born, which no step runs on — and on nothing
+/// the column does not make it either. They are made by the step that brought them in (v174, v177) on a
+/// store that is already there, and by genesis on a store being born, which no step runs on — and on nothing
 /// else, so an open never names a column the store has yet to gain ([`open_sql`]).
 ///
 /// `automation_edge` and `automation_wire` gained their owner at v53, `automation_action` its built-in at
 /// v68, and `automation_run` its launch at v120. Read for the same reason as the ones in `EXTRA_SQL`
 /// beside them: an automation's picture, the built-in action of a version, and the runs of a launch are
 /// read again every second and at every run's start (`AMB-D-1282`).
+///
+/// `task` gained its role at v103 and the step it was made in at v124, and `task_comment` the step it was
+/// written in at v50. The first index keeps the search for the tasks a role may take off the project's
+/// closed tasks. The other two are for the foreign keys: SQLite looks for the rows naming a step as the
+/// step's row is written or deleted, and unindexed it reads every task and every comment to do so.
 const STEP_COLUMN_INDEX_SQL: &str = r#"
 CREATE INDEX IF NOT EXISTS automation_edge_by_owner ON automation_edge(owner_kind, owner_id);
 CREATE INDEX IF NOT EXISTS automation_wire_by_owner ON automation_wire(owner_kind, owner_id);
 CREATE INDEX IF NOT EXISTS automation_action_by_builtin ON automation_action(builtin, builtin_version);
 CREATE INDEX IF NOT EXISTS automation_run_by_launch ON automation_run(launch_id);
+CREATE INDEX IF NOT EXISTS task_by_project_status_role ON task(project_id, status, role_id);
+CREATE INDEX IF NOT EXISTS task_by_made_in_run_step ON task(made_in_run_step_id);
+CREATE INDEX IF NOT EXISTS task_comment_by_run_step ON task_comment(automation_run_step_id);
 "#;
 
 /// The `CREATE TABLE IF NOT EXISTS` DDL for the plain tables: exactly the columns declared, in the order

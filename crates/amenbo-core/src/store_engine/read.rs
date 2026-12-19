@@ -339,7 +339,7 @@ pub fn task_count(conn: &Connection, q: &TaskQuery) -> Result<usize> {
 
     let mut sel = Select::new();
     let count = sel.count_all();
-    let mut sql = Sql::from(&sel, T.table);
+    let mut sql = from_tasks(&sel, q);
     sql.push_where(pred.as_ref());
     let count = conn
         .query_row(sql.text(), rusqlite::params_from_iter(sql.params()), |r| count.get(r))
@@ -361,7 +361,7 @@ pub fn any_task(conn: &Connection, q: &TaskQuery) -> Result<bool> {
 
     let mut sel = Select::new();
     let id = sel.col(T.id);
-    let mut sql = Sql::from(&sel, T.table);
+    let mut sql = from_tasks(&sel, q);
     sql.push_where(pred.as_ref()).limit(1);
     let found = conn
         .query_row(sql.text(), rusqlite::params_from_iter(sql.params()), |r| id.get(r))
@@ -370,6 +370,21 @@ pub fn any_task(conn: &Connection, q: &TaskQuery) -> Result<bool> {
         .is_some();
     crate::perf::record_query("engine.any_task", usize::from(found), usize::from(found), started.elapsed());
     Ok(found)
+}
+
+/// **`SELECT <list> FROM task t`**, for a read of the tasks `q` matches.
+///
+/// A search by project, status and role names its index. The store keeps no statistics, so SQLite guesses
+/// that a project holds about ten tasks, and that seeking each pair of status and role costs more than
+/// reading all ten: with two roles it goes over every task of the project, closed ones included
+/// (`AMB-D-1282`). The project is asked for too, so the index always serves the read.
+fn from_tasks(sel: &Select, q: &TaskQuery) -> Sql {
+    let mut sql = Sql::from(sel, T.table);
+    let in_a_project = q.reach.project().or(q.project_id).or(q.filter.project_id).is_some();
+    if in_a_project && q.filter.status.is_some() && q.filter.roles.is_some() {
+        sql.push(" INDEXED BY task_by_project_status_role");
+    }
+    sql
 }
 
 pub fn list_task_ids(conn: &Connection, q: &TaskQuery) -> Result<TaskPage> {
@@ -396,7 +411,7 @@ pub fn list_task_ids(conn: &Connection, q: &TaskQuery) -> Result<TaskPage> {
     // about what they are asking, and neither can bind a value the other's fragment expects.
     let mut counted = Select::new();
     let matched = counted.count_all();
-    let mut count = Sql::from(&counted, T.table);
+    let mut count = from_tasks(&counted, q);
     count.push_where(pred.as_ref());
 
     // Total before paging (parity: `query::list.total_matched`).
@@ -407,7 +422,7 @@ pub fn list_task_ids(conn: &Connection, q: &TaskQuery) -> Result<TaskPage> {
     // The page itself. `LIMIT -1` = no limit; `OFFSET` skips.
     let mut sel = Select::new();
     let id = sel.col(T.id);
-    let mut page = Sql::from(&sel, T.table);
+    let mut page = from_tasks(&sel, q);
     page.push_where(pred.as_ref())
         .order_by(order_keys)
         .limit(q.limit.map(|n| n as i64).unwrap_or(-1))

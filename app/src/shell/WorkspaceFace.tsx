@@ -40,6 +40,7 @@ import { rootShown, sectionsOf } from "../files/sections";
 import { fileUnderAny } from "../files/fileUnder";
 import { composeStartsOpen } from "../core/composeStartsOpen";
 import { RefNavProvider, useLedgerNav } from "../core/refNav";
+import { VisibleProvider } from "../core/visible";
 import { showRolesOf } from "./runFaces";
 import { forgetDeskOrdersBut } from "./deskOrders";
 import { isBlankSpaceClose } from "./outsideClose";
@@ -1922,8 +1923,9 @@ export function WorkspaceFace({
    * Draw one page: its panes on the grid, and the empty frame or the strip that is its way in.
    *
    * Everything on it is read off that page alone, and the corner of a pane is measured against the
-   * grid it stands on (`stretchPane`), so nothing here leans on which page is the one showing but the
-   * question about where a pane works, which is asked on that one.
+   * grid it stands on (`stretchPane`), so what leans here on which page is the one showing is the
+   * question about where a pane works, which is asked on that one, and what the others are kept from:
+   * being reached, and reading their launches again (`../core/visible`).
    */
   const drawPage = (one: number) => {
     const slots = slotsOf(layout, one);
@@ -1960,6 +1962,7 @@ export function WorkspaceFace({
           : (
             <>
               <RefNavProvider value={ledgerNav}>
+              <VisibleProvider visible={one === page}>
               {slots.map(({ frame, across, down }, slot) => {
                 // The name the terminal in this place goes by: the place's own, or on a launch's
                 // pane the seat's in front (`../talk/layout`'s `terminalOf`).
@@ -2120,6 +2123,7 @@ export function WorkspaceFace({
                 />
                 );
               })}
+              </VisibleProvider>
               </RefNavProvider>
               {/* What the corner would leave this pane at, drawn from where the pane stands now.
                   The pane itself is untouched until the press ends: it holds a terminal, and one

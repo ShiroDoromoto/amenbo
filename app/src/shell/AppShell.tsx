@@ -42,6 +42,7 @@ import { clampRightpaneWidth, getRightpaneWidth, setRightpaneWidth } from "../co
 import { clampSidebarWidth, getSidebarWidth, setSidebarWidth, SIDEBAR_COMPACT } from "../core/sidebarWidth";
 import { getSidebarCompact, setSidebarCompact } from "../core/sidebarCompact";
 import { RefNavProvider, type RunsTab } from "../core/refNav";
+import { VisibleProvider } from "../core/visible";
 import { PaneSlotProvider } from "./paneSlot";
 import { writesOn } from "../core/unwritten";
 import { currentLang, errLabel, t, type CmdError } from "../core/i18n";
@@ -803,13 +804,15 @@ export function AppShell() {
           agent running in the pane would have nowhere to come back to (`AMB-D-753`). */}
       {hostsWorkspace && (
         <div className="shell__workspace" hidden={face !== "workspace"}>
-          <WorkspaceFace
-            onWindow={splitOutWorkspace}
-            note={windowError}
-            projectId={cameFromProject}
-            onOpenLedger={openLedger}
-            openIn={openIn}
-          />
+          <VisibleProvider visible={face === "workspace"}>
+            <WorkspaceFace
+              onWindow={splitOutWorkspace}
+              note={windowError}
+              projectId={cameFromProject}
+              onOpenLedger={openLedger}
+              openIn={openIn}
+            />
+          </VisibleProvider>
         </div>
       )}
       <div

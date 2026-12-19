@@ -46,7 +46,13 @@ vi.mock("./TopBar", () => ({
       onClick: () => onSelectFace("workspace"),
     }),
 }));
-vi.mock("./WorkspaceFace", () => ({ WorkspaceFace: () => createElement("div", { className: "workspace" }) }));
+// The workspace, as the one thing the shell tells it that the screen does not show: whether it is in front.
+vi.mock("./WorkspaceFace", async () => {
+  const { useVisible } = await import("../core/visible");
+  return {
+    WorkspaceFace: () => createElement("div", { className: "workspace", "data-visible": String(useVisible()) }),
+  };
+});
 vi.mock("./Sidebar", () => ({ Sidebar: () => null }));
 // The bands the shell stacks above the faces. Each asks the host something of its own, and none of
 // them is what this test is about.
@@ -162,5 +168,13 @@ describe("a ref followed out of a pane, with the terminal a face of this window"
 
     expect(hoisted.selected).toContain("decision-3");
     expect(facing()).toBe("tasks");
+  });
+
+  it("keeps the workspace up behind the ledger, and tells it that it is off the screen", async () => {
+    const told = () => container.querySelector(".workspace")?.getAttribute("data-visible");
+    await onTheWorkspace();
+    expect(told()).toBe("true");
+    await follow({ kind: "task", id: 7 });
+    expect(told()).toBe("false");
   });
 });

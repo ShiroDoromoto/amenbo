@@ -17,8 +17,9 @@
 //! itself, so 10 runs may cost each less than it does, never more.
 //!
 //! **Nor does finished work cost a run anything.** A project keeps its closed tasks and their comments, so
-//! what a launch and a step read is measured beside none of them and beside [`FINISHED`], by the steps
-//! SQLite's virtual machine takes: one statement that reads a whole table is still one statement.
+//! what a launch and a step read is measured beside none of them and beside [`FINISHED`], each with the
+//! record of the step that worked it, by the steps SQLite's virtual machine takes: one statement that
+//! reads a whole table is still one statement.
 //!
 //! Statements the store issues on its own as a write commits — the change feed, trimmed every few
 //! hundred rows written, and the pragmas that hand pages back — are not the automation's, and are not
@@ -50,7 +51,8 @@ use crate::time::Timestamp;
 /// is left free for the launch to be given one more run.
 const PER_LAUNCH: usize = 5;
 
-/// How many closed tasks, each with a comment, the project holds where finished work is measured.
+/// How many closed tasks, each with a comment and the record of the step that worked it, the store holds
+/// where finished work is measured.
 const FINISHED: usize = 20_000;
 
 /// **What SQLite was handed**, as the connection's trace reports it.
@@ -555,15 +557,92 @@ fn finish_tasks(engine: &StoreEngine, project: i64, role: i64, n: usize) {
     assert_eq!(held, i64::try_from(n).expect("a count"), "a comment for each finished task");
 }
 
-/// **The virtual machine steps each part of one run's work takes** beside `finished` closed tasks: what
-/// the launch reads for its pane and to be given a run, opening the run's step, and letting the run's
-/// steps go. The two writes are counted before they commit, so the change feed is not in them.
-fn vm_steps_beside(finished: usize) -> [(&'static str, u64); 4] {
+/// Write what worked the tasks of [`finish_tasks`]: one run that is over, like run `like`, with a round
+/// and a step for each, the step handed a value by the one before it and handing one on, and each task and
+/// its comment naming the step. The run is there beside no finished task too, so what differs is its steps
+/// alone; and it is in no launch, as a launch's pane goes over every round of the launch's own runs.
+fn finish_steps(engine: &StoreEngine, like: i64) {
+    let conn = engine.conn();
+    conn.execute(
+        "INSERT INTO automation_run
+             (automation_id, project_id, role_id, automation_version, status, started_at, ended_at, created_at, updated_at)
+         SELECT automation_id, project_id, role_id, automation_version, 'completed', started_at, started_at,
+                created_at, updated_at
+         FROM automation_run WHERE id = ?1",
+        [like],
+    )
+    .expect("the finished run");
+    let run = conn.last_insert_rowid();
+    // Each insert goes in the order of the tasks, so the n-th step is the n-th task's.
+    conn.execute_batch(&format!(
+        "INSERT INTO automation_run_task (run_id, seq, task_id, role_id)
+         SELECT {run}, ROW_NUMBER() OVER (ORDER BY id), id, role_id FROM task WHERE status = 'done' ORDER BY id;
+         INSERT INTO automation_run_step (run_id, run_task_id, seq, status, report)
+         SELECT {run}, id, seq, 'done', 'a report' FROM automation_run_task WHERE run_id = {run} ORDER BY id;
+         INSERT INTO automation_run_value (run_step_id, direction, port_id, kind, value)
+         SELECT id, 'out', 1, 'value', 'a note' FROM automation_run_step WHERE run_id = {run};
+         INSERT INTO automation_run_value (run_step_id, direction, port_id, kind, value, from_run_step_id)
+         SELECT s.id, 'in', 1, 'value', 'a note', b.id
+         FROM automation_run_step s JOIN automation_run_step b ON b.id = s.id - 1
+         WHERE s.run_id = {run} AND b.run_id = {run};
+         UPDATE task SET made_in_run_step_id = id - (SELECT MIN(id) FROM task WHERE status = 'done')
+             + (SELECT MIN(id) FROM automation_run_step WHERE run_id = {run})
+         WHERE status = 'done';
+         UPDATE task_comment SET automation_run_step_id =
+             (SELECT t.made_in_run_step_id FROM task t WHERE t.id = task_comment.task_id);"
+    ))
+    .expect("the finished steps");
+    let count = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).expect("count");
+    let finished = count("SELECT COUNT(*) FROM task WHERE status = 'done'");
+    let steps = count(&format!("SELECT COUNT(*) FROM automation_run_step WHERE run_id = {run}"));
+    let named = count("SELECT COUNT(DISTINCT automation_run_step_id) FROM task_comment");
+    assert_eq!((steps, named), (finished, finished), "a step for each finished task, named by its comment");
+}
+
+/// **Walk run `run` on until it waits to take a task**, reporting each agent's step as done.
+fn on_to_its_take(engine: &StoreEngine, run: i64) {
+    let claude = ["claude".to_string()];
+    loop {
+        let Waiting::Step(def) = automation_run::next_def(engine.conn(), run).expect("next") else {
+            panic!("run {run} waits for a step");
+        };
+        if def.builtin.as_deref() == Some("take_task") {
+            return;
+        }
+        match on_run(engine, run, |tx| open(tx, run, def.key(), Some(&claude)).expect("open")) {
+            Opened::Ready(opening) => report(engine, run, opening.run_step.id),
+            Opened::Carried { .. } => {}
+            other => panic!("the step is opened or carried out, not {other:?}"),
+        }
+    }
+}
+
+/// Report the agent's step `step` of run `run` as done.
+fn report(engine: &StoreEngine, run: i64, step: i64) {
+    on_run(engine, run, |tx| {
+        crate::ops::automation_report::done(tx, step, None, "done").expect("report");
+    });
+}
+
+/// **The virtual machine steps each part of one run's work takes** beside `finished` closed tasks and the
+/// steps that worked them, in a store without the index `without`: what the launch reads for its pane and
+/// to be given a run, with a task to take and with none; opening the run's step; its second and third
+/// rounds taking their task; and letting the run's steps go. The launch's other role never has a task to
+/// take. The writes are counted before they commit, so the change feed is not in them.
+fn vm_steps_beside(finished: usize, without: Option<&str>) -> Vec<(&'static str, u64)> {
     let mut scene = Scene::new(1);
     let (_, role, launch) = scene.launches[0];
     let run = scene.runs[0];
+    // A round's steps go from the store only once the run log holds them.
+    let logs = amenbo_scratch::scratch("automation-scaling-runs");
+    scene
+        .engine
+        .keep_run_logs_in(crate::run_log::Place { runs: logs.join("runs"), blobs: logs.join("blobs") });
     finish_tasks(&scene.engine, scene.project, role, finished);
-    one_more_task(&scene);
+    finish_steps(&scene.engine, run);
+    if let Some(index) = without {
+        scene.engine.conn().execute_batch(&format!("DROP INDEX {index}")).expect("drop the index");
+    }
 
     let taken = Arc::new(AtomicU64::new(0));
     let count = taken.clone();
@@ -577,46 +656,144 @@ fn vm_steps_beside(finished: usize) -> [(&'static str, u64); 4] {
         work();
         taken.load(Ordering::Relaxed) - before
     };
+    let mut parts = Vec::new();
 
     let engine = &scene.engine;
-    let pane = steps(&mut || {
-        automation_run::launch_state(engine.conn(), launch).expect("the launch's pane");
-    });
-    let due = steps(&mut || {
-        let due = automation_run::top_ups_due(engine.conn(), &[launch]).expect("ask");
-        assert_eq!(due.len(), 1, "the launch has a free seat and a task for it");
-    });
+    let pane = |tasks: usize| {
+        steps(&mut || {
+            let state = automation_run::launch_state(engine.conn(), launch).expect("the launch's pane");
+            let waiting: usize = state.roles.iter().map(|role| role.waiting).sum();
+            assert_eq!(waiting, tasks, "the tasks to take, in every role");
+        })
+    };
+    let due = |launches: usize| {
+        steps(&mut || {
+            let due = automation_run::top_ups_due(engine.conn(), &[launch]).expect("ask");
+            assert_eq!(due.len(), launches, "the launch has a free seat, and is due a run where a task waits");
+        })
+    };
+    let topped_up = |given: bool| {
+        write(engine, |tx| {
+            steps(&mut || {
+                let run = automation_run::top_up(tx, launch, &watch()).expect("top up");
+                assert_eq!(run.is_some(), given, "a run is started where a task waits");
+            })
+        })
+    };
+    parts.push(("launch_state, no task to take", pane(0)));
+    parts.push(("top_ups_due, no task to take", due(0)));
+    parts.push(("top_up, no task to take", topped_up(false)));
+    one_more_task(&scene);
+    parts.push(("launch_state", pane(1)));
+    parts.push(("top_ups_due", due(1)));
+    parts.push(("top_up", topped_up(true)));
+
     let at = waiting_for(engine.conn(), run);
     let claude = ["claude".to_string()];
+    let mut working = None;
     let opened = on_run(engine, run, |tx| {
-        steps(&mut || {
-            let opened = open(tx, run, at, Some(&claude)).expect("open");
-            assert!(matches!(opened, Opened::Ready(_)), "the agent's step is opened, not {opened:?}");
+        steps(&mut || match open(tx, run, at, Some(&claude)).expect("open") {
+            Opened::Ready(opening) => working = Some(opening.run_step.id),
+            other => panic!("the agent's step is opened, not {other:?}"),
         })
     });
-    let going: Vec<i64> =
-        read::automation_run_steps_of(engine.conn(), run).expect("steps").iter().map(|step| step.id).collect();
-    assert!(!going.is_empty(), "the run has steps to let go");
+    parts.push(("opening a step", opened));
+    report(engine, run, working.expect("the agent's step"));
+
+    // Both runs under way are as many as may go at once, so the run looks for another role's work before
+    // it takes its next task.
+    write(engine, |tx| automation_run::launch_limit_set(tx, launch, Some(2)).expect("the run limit"));
+    let yields = || {
+        let this = read::automation_run(engine.conn(), run).expect("read").expect("the run");
+        automation_run::yields_at_run_limit(engine.conn(), &this).expect("ask")
+    };
+    let held = || -> Vec<i64> {
+        read::automation_run_steps_of(engine.conn(), run).expect("steps").iter().map(|step| step.id).collect()
+    };
+    let first_round = held();
+    for (what, lets_go) in [("the second round's take", false), ("the third round's take", true)] {
+        on_to_its_take(engine, run);
+        one_more_task(&scene);
+        if lets_go {
+            let asked = steps(&mut || assert!(!yields(), "no other role has a task to take"));
+            parts.push(("yields_at_run_limit", asked));
+        }
+        let at = waiting_for(engine.conn(), run);
+        let took = on_run(engine, run, |tx| {
+            steps(&mut || {
+                let opened = open(tx, run, at, Some(&[])).expect("open");
+                assert!(matches!(opened, Opened::Carried { .. }), "the take is carried out, not {opened:?}");
+            })
+        });
+        parts.push((what, took));
+        let left = held();
+        let gone = first_round.iter().all(|step| !left.contains(step));
+        assert_eq!(gone, lets_go, "{what}: the first round's steps go as the third begins");
+    }
+
+    let going = held();
     let let_go = write(engine, |tx| {
         steps(&mut || {
             crate::ops::automation_step::let_steps_go(tx, &going, Timestamp::now()).expect("let the steps go");
         })
     });
-    [("launch_state", pane), ("top_ups_due", due), ("opening a step", opened), ("letting steps go", let_go)]
+    parts.push(("letting steps go", let_go));
+
+    // The other role's tasks were looked for all along: with one there, the run would give its seat back.
+    write(engine, |tx| {
+        let (automation, ..) = &scene.launches[0];
+        let roles = read::automation_roles_of(tx.conn(), automation.id).expect("roles");
+        let other = roles.iter().find(|other| other.id != role).expect("the other role");
+        let task = mk_task_in(tx, "ほかの役割のもの", Some(scene.project));
+        crate::ops::task::set_assignee(tx, task, Some(ActorKind::Ai), ActorKind::Ai).expect("give it to the AI");
+        give_to(tx, task, other.id);
+    });
+    assert!(yields(), "the other role has a task to take");
+    parts
 }
 
-/// **Closed tasks and their comments add nothing to what a run costs** (`AMB-D-1282`): the launch's pane,
-/// the search for its next task, the opening of a step and the letting go of old ones take about as many
-/// steps of the virtual machine beside [`FINISHED`] of them as beside none.
+/// **The parts of a run's work that take more steps `beside` finished work than `alone`**, past the tenth
+/// left for what is the same work done on other rows — each with the two counts.
+fn grown(alone: &[(&'static str, u64)], beside: &[(&'static str, u64)]) -> Vec<String> {
+    assert_eq!(alone.len(), beside.len(), "the same parts are counted");
+    let mut grown = Vec::new();
+    for ((what, alone), (_, beside)) in alone.iter().zip(beside) {
+        assert!(*alone > 0, "{what}: the steps are counted");
+        if beside.abs_diff(*alone) > alone / 10 {
+            grown.push(format!("{what}: {alone} steps beside no finished task, {beside} beside {FINISHED}"));
+        }
+    }
+    grown
+}
+
+/// **Without any one of the indexes that keep finished work out of a run's, the test below fails.** Three
+/// find what names a step: each is dropped in turn, and the parts that let steps go grow. The search for a
+/// role's tasks names its own index, so without that one it is refused rather than slow.
+#[test]
+fn a_run_costs_more_beside_finished_tasks_without_one_of_the_indexes() {
+    let alone = vm_steps_beside(0, None);
+    for index in ["task_by_made_in_run_step", "task_comment_by_run_step", "automation_run_value_by_from_step"] {
+        let grown = grown(&alone, &vm_steps_beside(FINISHED, Some(index)));
+        for what in ["the third round's take", "letting steps go"] {
+            assert!(grown.iter().any(|part| part.starts_with(what)), "without {index}, {what} grows: {grown:?}");
+        }
+    }
+
+    let scene = Scene::new(1);
+    let launch = scene.launches[0].2;
+    let conn = scene.engine.conn();
+    automation_run::top_ups_due(conn, &[launch]).expect("ask");
+    conn.execute_batch("DROP INDEX task_by_project_status_role").expect("drop the index");
+    assert!(automation_run::top_ups_due(conn, &[launch]).is_err(), "the search names an index that is gone");
+}
+
+/// **Closed tasks, their comments and the steps that worked them add nothing to what a run costs**
+/// (`AMB-D-1282`): every part of its work ([`vm_steps_beside`]) takes about as many steps of the virtual
+/// machine beside [`FINISHED`] of them as beside none.
 #[test]
 fn finished_tasks_add_nothing_to_what_a_run_costs() {
-    for ((what, alone), (_, beside)) in vm_steps_beside(0).into_iter().zip(vm_steps_beside(FINISHED)) {
-        assert!(alone > 0, "{what}: the steps are counted");
-        assert!(
-            beside.abs_diff(alone) <= alone / 10,
-            "{what}: {alone} steps beside no finished task, {beside} beside {FINISHED}"
-        );
-    }
+    let grown = grown(&vm_steps_beside(0, None), &vm_steps_beside(FINISHED, None));
+    assert!(grown.is_empty(), "{}", grown.join("\n"));
 }
 
 /// **The search for the tasks a role may take is sought by project, status and role**, as the launch's

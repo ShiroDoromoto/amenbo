@@ -1919,6 +1919,25 @@ pub const STEPS: &[Step] = &[
         // until somebody chooses. No task is touched.
         apply: Apply::Custom(let_a_trigger_name_the_folder_of_its_task),
     },
+    Step {
+        to: 177,
+        name: "index a role's tasks by project and status, and what names a run's step by the step",
+        // `AMB-D-1282`. The search for the tasks a role may take reads every task of the project, closed
+        // ones included; and as a step's row is written or deleted, SQLite looks for the tasks, comments
+        // and values naming it, which unindexed reads all of them.
+        //
+        // The three over a column a step added (`task.role_id` at v103, `task.made_in_run_step_id` at
+        // v124, `task_comment.automation_run_step_id` at v50) are in `schema::STEP_COLUMN_INDEX_SQL`; the
+        // one over `automation_run_value`, there from its table's first shape, is in `schema::EXTRA_SQL`,
+        // as at v174. No row is touched. The statements are repeated in frozen text rather than
+        // referenced, as every step's are.
+        apply: Apply::Sql(
+            "CREATE INDEX IF NOT EXISTS task_by_project_status_role ON task(project_id, status, role_id); \
+             CREATE INDEX IF NOT EXISTS task_by_made_in_run_step ON task(made_in_run_step_id); \
+             CREATE INDEX IF NOT EXISTS task_comment_by_run_step ON task_comment(automation_run_step_id); \
+             CREATE INDEX IF NOT EXISTS automation_run_value_by_from_step ON automation_run_value(from_run_step_id);",
+        ),
+    },
 ];
 
 /// v176: `automation_trigger.at_binding_id`, the folder the task a trigger files is worked in
@@ -17796,6 +17815,43 @@ mod tests {
         assert_eq!(read().at_binding_id, None, "no trigger chose a folder before");
         engine.conn().execute("UPDATE automation_trigger SET at_binding_id = 7 WHERE id = 1", []).unwrap();
         assert_eq!(read().at_binding_id, Some(7));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The plans v177's indexes are for: the search for a role's tasks, and the foreign keys looked over as
+    /// a step's row is deleted, which the plan of the delete lists with it.
+    fn assert_indexed_as_at_v177(engine: &StoreEngine, whose: &str) {
+        let plan = |sql: &str| -> String {
+            let mut stmt = engine.conn().prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let rows = stmt.query_map([], |r| r.get::<_, String>(3)).unwrap();
+            rows.map(|r| r.unwrap()).collect::<Vec<_>>().join("\n")
+        };
+        let tasks = plan("SELECT id FROM task WHERE project_id = 1 AND status IN ('todo') AND role_id IN (1, 2)");
+        assert!(tasks.contains("task_by_project_status_role"), "{whose}: a role's tasks are sought: {tasks}");
+        let gone = plan("DELETE FROM automation_run_step WHERE id = 1");
+        for index in ["task_by_made_in_run_step", "task_comment_by_run_step", "automation_run_value_by_from_step"] {
+            assert!(gone.contains(index), "{whose}: what names a step is sought through {index}: {gone}");
+        }
+        assert!(!gone.contains("SCAN"), "{whose}: and no table is read through for it: {gone}");
+    }
+
+    /// v177: a store from before it gains the indexes, one older than the columns they name still opens and
+    /// gains them too (`task_comment.automation_run_step_id` came at v50, `task.role_id` at v103,
+    /// `task.made_in_run_step_id` at v124), and a store born now has them without a step to run.
+    #[test]
+    fn a_roles_tasks_and_what_names_a_step_are_indexed_from_v177() {
+        for version in [49, 50, 102, 123, 176] {
+            let dir = scratch(&format!("role-task-and-step-indexes-v{version}"));
+            let engine = store_at(&dir, version);
+
+            run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+
+            assert_eq!(engine.format_version().unwrap(), LATEST_VERSION, "from v{version}");
+            assert_indexed_as_at_v177(&engine, &format!("from v{version}"));
+            std::fs::remove_dir_all(&dir).ok();
+        }
+        let dir = scratch("role-task-and-step-indexes-born");
+        assert_indexed_as_at_v177(&current_store(&dir), "born now");
         std::fs::remove_dir_all(&dir).ok();
     }
 

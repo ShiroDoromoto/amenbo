@@ -16,11 +16,16 @@
 //! as many, so the two are compared run for run; the one run alone in its launch pays all of that by
 //! itself, so 10 runs may cost each less than it does, never more.
 //!
+//! **Nor does finished work cost a run anything.** A project keeps its closed tasks and their comments, so
+//! what a launch and a step read is measured beside none of them and beside [`FINISHED`], by the steps
+//! SQLite's virtual machine takes: one statement that reads a whole table is still one statement.
+//!
 //! Statements the store issues on its own as a write commits — the change feed, trimmed every few
 //! hundred rows written, and the pragmas that hand pages back — are not the automation's, and are not
 //! counted.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
@@ -36,13 +41,17 @@ use crate::ops::automation_run::{self, nothing_asked, Launcher, Waiting};
 use crate::ops::automation_step::Opened;
 use crate::ops::dimension::{self, NewDimension};
 use crate::ops::test_support::{give_to, launch_saved, mk_closed_after, mk_project, mk_task_in, open, room_for, start_at};
-use crate::query::LISTED_IN_ROLES;
+use crate::query::{ListParams, LISTED_IN_ROLES};
+use crate::reach::Reach;
 use crate::store_engine::{read, StoreEngine, WriteTx};
 use crate::time::Timestamp;
 
 /// The most runs one automation holds here — one fewer than a role may hold (`AMB-D-1122`), so a seat
 /// is left free for the launch to be given one more run.
 const PER_LAUNCH: usize = 5;
+
+/// How many closed tasks, each with a comment, the project holds where finished work is measured.
+const FINISHED: usize = 20_000;
 
 /// **What SQLite was handed**, as the connection's trace reports it.
 #[derive(Default)]
@@ -342,6 +351,17 @@ fn picture(tx: &WriteTx<'_>, project: i64, n: usize, runs: usize, versions: usiz
     (automation, role)
 }
 
+/// Give each launch of `scene` one task more, for its free seat.
+fn one_more_task(scene: &Scene) {
+    for (automation, role, _) in &scene.launches {
+        write(&scene.engine, |tx| {
+            let task = mk_task_in(tx, "もう一つ", Some(automation.project_id));
+            crate::ops::task::set_assignee(tx, task, Some(ActorKind::Ai), ActorKind::Ai).expect("give it to the AI");
+            give_to(tx, task, *role);
+        });
+    }
+}
+
 /// What each part of the work cost in one store.
 #[derive(Debug)]
 struct Costs {
@@ -406,14 +426,7 @@ fn costs(runs: usize) -> Costs {
         }
     });
 
-    // One task more for each launch, for its free seat.
-    for (automation, role, _) in &scene.launches {
-        write(&scene.engine, |tx| {
-            let task = mk_task_in(tx, "もう一つ", Some(automation.project_id));
-            crate::ops::task::set_assignee(tx, task, Some(ActorKind::Ai), ActorKind::Ai).expect("give it to the AI");
-            give_to(tx, task, *role);
-        });
-    }
+    one_more_task(&scene);
     let launches: Vec<i64> = scene.launches.iter().map(|(_, _, launch)| *launch).collect();
     LISTED_IN_ROLES.with(|n| n.set(0));
     let due = scene.cost(|scene| {
@@ -520,5 +533,124 @@ fn a_run_costs_the_same_however_many_runs_there_are() {
             let holds = if alike { same_per_run(at(fewer, a), at(more, b)) } else { no_more_per_run(at(fewer, a), at(more, b)) };
             assert!(holds, "{what} costs a run no more with {between}: {a:?} {b:?}");
         }
+    }
+}
+
+/// Write `n` closed tasks of `role` into the project, each with a comment. Straight into the tables: they
+/// are what a used store holds, not what is measured.
+fn finish_tasks(engine: &StoreEngine, project: i64, role: i64, n: usize) {
+    engine
+        .conn()
+        .execute_batch(&format!(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i <= {n})
+             INSERT INTO task (title, status, project_id, role_id)
+             SELECT 'closed', 'done', {project}, {role} FROM n WHERE i <= {n};
+             INSERT INTO task_comment (task_id, text) SELECT id, 'a comment' FROM task WHERE status = 'done';"
+        ))
+        .expect("the finished tasks");
+    let held: i64 = engine
+        .conn()
+        .query_row("SELECT COUNT(*) FROM task_comment", [], |r| r.get(0))
+        .expect("count the comments");
+    assert_eq!(held, i64::try_from(n).expect("a count"), "a comment for each finished task");
+}
+
+/// **The virtual machine steps each part of one run's work takes** beside `finished` closed tasks: what
+/// the launch reads for its pane and to be given a run, opening the run's step, and letting the run's
+/// steps go. The two writes are counted before they commit, so the change feed is not in them.
+fn vm_steps_beside(finished: usize) -> [(&'static str, u64); 4] {
+    let mut scene = Scene::new(1);
+    let (_, role, launch) = scene.launches[0];
+    let run = scene.runs[0];
+    finish_tasks(&scene.engine, scene.project, role, finished);
+    one_more_task(&scene);
+
+    let taken = Arc::new(AtomicU64::new(0));
+    let count = taken.clone();
+    let each = move || {
+        count.fetch_add(1, Ordering::Relaxed);
+        false
+    };
+    scene.engine.conn_mut().progress_handler(1, Some(each)).expect("count the steps");
+    let steps = |work: &mut dyn FnMut()| {
+        let before = taken.load(Ordering::Relaxed);
+        work();
+        taken.load(Ordering::Relaxed) - before
+    };
+
+    let engine = &scene.engine;
+    let pane = steps(&mut || {
+        automation_run::launch_state(engine.conn(), launch).expect("the launch's pane");
+    });
+    let due = steps(&mut || {
+        let due = automation_run::top_ups_due(engine.conn(), &[launch]).expect("ask");
+        assert_eq!(due.len(), 1, "the launch has a free seat and a task for it");
+    });
+    let at = waiting_for(engine.conn(), run);
+    let claude = ["claude".to_string()];
+    let opened = on_run(engine, run, |tx| {
+        steps(&mut || {
+            let opened = open(tx, run, at, Some(&claude)).expect("open");
+            assert!(matches!(opened, Opened::Ready(_)), "the agent's step is opened, not {opened:?}");
+        })
+    });
+    let going: Vec<i64> =
+        read::automation_run_steps_of(engine.conn(), run).expect("steps").iter().map(|step| step.id).collect();
+    assert!(!going.is_empty(), "the run has steps to let go");
+    let let_go = write(engine, |tx| {
+        steps(&mut || {
+            crate::ops::automation_step::let_steps_go(tx, &going, Timestamp::now()).expect("let the steps go");
+        })
+    });
+    [("launch_state", pane), ("top_ups_due", due), ("opening a step", opened), ("letting steps go", let_go)]
+}
+
+/// **Closed tasks and their comments add nothing to what a run costs** (`AMB-D-1282`): the launch's pane,
+/// the search for its next task, the opening of a step and the letting go of old ones take about as many
+/// steps of the virtual machine beside [`FINISHED`] of them as beside none.
+#[test]
+fn finished_tasks_add_nothing_to_what_a_run_costs() {
+    for ((what, alone), (_, beside)) in vm_steps_beside(0).into_iter().zip(vm_steps_beside(FINISHED)) {
+        assert!(alone > 0, "{what}: the steps are counted");
+        assert!(
+            beside.abs_diff(alone) <= alone / 10,
+            "{what}: {alone} steps beside no finished task, {beside} beside {FINISHED}"
+        );
+    }
+}
+
+/// **The search for the tasks a role may take is sought by project, status and role**, as the launch's
+/// pane and the look for its next run make it ([`crate::query::list_in_roles`]), and however many roles
+/// and statuses it names: SQLite, left to choose, goes over the whole project from the second on.
+#[test]
+fn the_search_for_a_roles_tasks_is_sought_by_its_index() {
+    let scene = Scene::new(1);
+    let launch = scene.launches[0].2;
+    one_more_task(&scene);
+    scene.tally.lock().expect("the tally").seen.clear();
+    let conn = scene.engine.conn();
+    automation_run::launch_state(conn, launch).expect("the launch's pane");
+    automation_run::top_ups_due(conn, &[launch]).expect("ask");
+    let many: Vec<i64> = (1..=60).collect();
+    let params = ListParams {
+        filter_expr: Some("status:todo,in_progress".into()),
+        sort: "created".into(),
+        ..Default::default()
+    };
+    crate::query::list_in_roles(conn, Reach::binding(scene.project), params, &many).expect("search");
+
+    let seen: Vec<String> = scene.tally.lock().expect("the tally").seen.values().cloned().collect();
+    let searches: Vec<String> = seen.into_iter().filter(|sql| sql.contains("t.role_id IN (")).collect();
+    assert!(!searches.is_empty(), "the tasks are searched for by role");
+    for sql in searches {
+        let plan: Vec<String> = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .expect("prepare")
+            .query_map([], |r| r.get::<_, String>(3))
+            .expect("the plan")
+            .collect::<rusqlite::Result<_>>()
+            .expect("the plan");
+        let by = "task_by_project_status_role (project_id=? AND status=? AND role_id=?)";
+        assert!(plan.iter().any(|line| line.contains(by)), "{sql}\n  {}", plan.join("\n  "));
     }
 }

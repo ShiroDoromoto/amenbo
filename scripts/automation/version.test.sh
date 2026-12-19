@@ -98,7 +98,8 @@ new_case "evidence: otherwise the commits and the diffs are written out"
 echo "cli, changed" > "$repo/crates/amenbo-cli/src/cli.rs"
 commit "a flag renamed"
 step collect-version-evidence.sh
-grep -qF "a flag renamed" "$STUB/版の材料.md" && grep -qF "+cli, changed" "$STUB/版の材料.md" || fail "the evidence lacks the change"
+grep -qF "a flag renamed" "$STUB/版の材料.md" || fail "the evidence lacks the commit"
+grep -qF "+cli, changed" "$STUB/版の材料.md" || fail "the evidence lacks the diff"
 expect 完了 材料 版の材料.md
 
 new_case "evidence: a file it reads that is gone stops it"

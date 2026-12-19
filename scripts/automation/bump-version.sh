@@ -45,7 +45,7 @@ case "$size" in
 esac
 
 # The version a file carries: its first `version = "…"` line, or `"version": "…"` in JSON.
-carried() { sed -nE 's/^ *"?version"? *[=:] *"([0-9]+\.[0-9]+\.[0-9]+)",?$/\1/p' "$1" | head -n 1; }
+carried() { sed -nE '/^ *"?version"? *[=:] *"([0-9]+\.[0-9]+\.[0-9]+)",?$/{s//\1/p;q;}' "$1"; }
 
 current=$(carried "${CARRIERS[0]}")
 [ -n "$current" ] || die "${CARRIERS[0]} からバージョンを読めませんでした"

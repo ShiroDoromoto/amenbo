@@ -242,6 +242,34 @@ fn scalar_by_id<C: super::sql::Read + super::sql::Expr + Copy>(
         .map_err(StoreEngineError::from)
 }
 
+/// The most ids one statement is asked about by [`Pred::is_in`], each of them a bound value: SQLite takes
+/// 32,766 of those in one statement.
+pub(crate) const IDS_PER_READ: usize = 10_000;
+
+/// [`scalar_by_id`], of every one of `ids` at once: the column's value by id. An id with no row is not
+/// among them, and nothing is read for no ids.
+fn scalars_by_ids<C: super::sql::Read + super::sql::Expr + Copy>(
+    conn: &Connection,
+    id: Col<Int, NotNull>,
+    column: C,
+    ids: impl IntoIterator<Item = i64>,
+) -> Result<HashMap<i64, C::Out>> {
+    let ids: Vec<i64> = ids.into_iter().collect();
+    let mut found = HashMap::new();
+    for some in ids.chunks(IDS_PER_READ) {
+        let mut sel = Select::new();
+        let (key, value) = (sel.col(id), sel.col(column));
+        let mut sql = Sql::from(&sel, id.table());
+        sql.push_where(Some(&Pred::is_in(id, some.iter().copied())));
+        let mut stmt = conn.prepare(sql.text()).map_err(StoreEngineError::from)?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(sql.params())).map_err(StoreEngineError::from)?;
+        while let Some(r) = rows.next().map_err(StoreEngineError::from)? {
+            found.insert(key.get(r)?, value.get(r)?);
+        }
+    }
+    Ok(found)
+}
+
 /// A `task list` query against the SQLite truth-source. Mirrors [`crate::query::ListParams`] plus
 /// `LIMIT`/`OFFSET` — the page is cut by the query itself, not by the caller.
 pub struct TaskQuery<'a> {
@@ -467,6 +495,90 @@ fn page_ids(conn: &Connection, q: &TaskQuery, pred: Option<&Pred>) -> Result<Vec
         .collect::<rusqlite::Result<Vec<i64>>>()
         .map_err(StoreEngineError::from)?;
     Ok(ids)
+}
+
+/// **The tasks of one role a query matches** ([`first_tasks_by_role`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RoleTasks {
+    /// How many there are.
+    pub total: usize,
+    /// The first of them in the query's order, each with its title.
+    pub first: Vec<(i64, String)>,
+}
+
+/// **How many tasks of each role `q` matches, and the first `first` of each role's in the order `q` asks
+/// for** — every role in one count and one read, so many roles cost the statements one does. `q` names
+/// the roles ([`Filter::roles`]); one with no task is not among the answers. `q.limit` and `q.offset` are
+/// not read.
+pub fn first_tasks_by_role(conn: &Connection, q: &TaskQuery, first: usize) -> Result<HashMap<i64, RoleTasks>> {
+    debug_assert!(q.filter.roles.is_some(), "the roles the tasks are read for are named");
+    let started = std::time::Instant::now();
+    let scope = [q.reach.project(), q.project_id]
+        .into_iter()
+        .flatten()
+        .map(|pid| Pred::eq(T.project_id, pid));
+    let pred = Pred::all(scope.chain(filter_preds(q)));
+    let mut found: HashMap<i64, RoleTasks> = HashMap::new();
+
+    // Present by the WHERE: a task with no role is of none of the roles named.
+    let mut counted = Select::new();
+    let (matched, role) = (counted.count_all(), counted.col(T.role_id.required()));
+    let mut count = from_tasks(&counted, q);
+    count.push_where(pred.as_ref()).group_by([T.role_id.to_sql()]);
+    let mut stmt = conn.prepare(count.text()).map_err(StoreEngineError::from)?;
+    let mut rows = stmt.query(rusqlite::params_from_iter(count.params())).map_err(StoreEngineError::from)?;
+    while let Some(r) = rows.next().map_err(StoreEngineError::from)? {
+        found.entry(role.get(r)?).or_default().total = matched.get(r)?.max(0) as usize;
+    }
+
+    const G: col::task::Cols = col::task::of("g");
+    const PLACE: &str = "place";
+    let mut placed = Select::new();
+    placed.col(T.id);
+    placed.col(T.role_id);
+    placed.col(T.title);
+    placed.place_in(T.role_id, order_by(q.sort)?, PLACE);
+    let mut inner = from_tasks(&placed, q);
+    inner.push_where(pred.as_ref());
+    let mut sel = Select::new();
+    let (id, role, title) = (sel.col(G.id), sel.col(G.role_id.required()), sel.col(G.title));
+    let mut page = Sql::from_sub(&sel, &inner, "g");
+    page.push(format!(" WHERE g.{PLACE} <= "))
+        .bind(first as i64)
+        .order_by([Sort::by(G.role_id), Sort::expr(format!("g.{PLACE}"))]);
+    let mut stmt = conn.prepare(page.text()).map_err(StoreEngineError::from)?;
+    let mut rows = stmt.query(rusqlite::params_from_iter(page.params())).map_err(StoreEngineError::from)?;
+    while let Some(r) = rows.next().map_err(StoreEngineError::from)? {
+        found.entry(role.get(r)?).or_default().first.push((id.get(r)?, title.get(r)?));
+    }
+
+    let total: usize = found.values().map(|tasks| tasks.total).sum();
+    crate::perf::record_count_query("engine.first_tasks_by_role", total, started.elapsed());
+    Ok(found)
+}
+
+/// **Every task `q` matches, each with the role it is worked under**, in the order `q` asks for.
+/// `q.limit` and `q.offset` are not read.
+pub fn task_ids_and_roles(conn: &Connection, q: &TaskQuery) -> Result<Vec<(i64, Option<i64>)>> {
+    let started = std::time::Instant::now();
+    let scope = [q.reach.project(), q.project_id]
+        .into_iter()
+        .flatten()
+        .map(|pid| Pred::eq(T.project_id, pid));
+    let pred = Pred::all(scope.chain(filter_preds(q)));
+
+    let mut sel = Select::new();
+    let (id, role) = (sel.col(T.id), sel.col(T.role_id));
+    let mut sql = from_tasks(&sel, q);
+    sql.push_where(pred.as_ref()).order_by(order_by(q.sort)?);
+    let mut stmt = conn.prepare(sql.text()).map_err(StoreEngineError::from)?;
+    let found = stmt
+        .query_map(rusqlite::params_from_iter(sql.params()), |r| Ok((id.get(r)?, role.get(r)?)))
+        .map_err(StoreEngineError::from)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(StoreEngineError::from)?;
+    crate::perf::record_query("engine.task_ids_and_roles", found.len(), found.len(), started.elapsed());
+    Ok(found)
 }
 
 /// The task's columns as the task queries name them: `FROM task t`, so `T.status` **is** `t.status` —
@@ -1547,6 +1659,12 @@ pub fn task_title(conn: &Connection, id: i64) -> Result<Option<String>> {
     scalar_by_id(conn, TA.id, TA.title, id)
 }
 
+/// [`task_title`] of every one of `ids` at once, by id. A task that is gone is not among them.
+pub fn task_titles(conn: &Connection, ids: impl IntoIterator<Item = i64>) -> Result<HashMap<i64, String>> {
+    const TA: col::task::Cols = col::task::ALL;
+    scalars_by_ids(conn, TA.id, TA.title, ids)
+}
+
 /// Live task ids carrying friendly `number` (the `AMB-T-n` / `#n` / `T-n` resolve). Numbers are device-global, so
 /// this is context-free — one number names at most one live task. Mirrors the predicate of
 /// [`crate::ops::task`]'s `resolve_number`.
@@ -1770,6 +1888,18 @@ pub fn task_status(conn: &Connection, id: i64) -> Result<Option<crate::model::Ta
     Ok(scalar_by_id(conn, TA.id, TA.status, id)?
         .as_deref()
         .and_then(crate::model::TaskStatus::parse))
+}
+
+/// [`task_status`] of every one of `ids` at once, by id. One it answers `None` for is not among them.
+pub fn task_statuses(
+    conn: &Connection,
+    ids: impl IntoIterator<Item = i64>,
+) -> Result<HashMap<i64, crate::model::TaskStatus>> {
+    const TA: col::task::Cols = col::task::ALL;
+    Ok(scalars_by_ids(conn, TA.id, TA.status, ids)?
+        .into_iter()
+        .filter_map(|(id, status)| Some((id, crate::model::TaskStatus::parse(&status)?)))
+        .collect())
 }
 
 /// Whether this task's creation is still open, read for the same reason [`task_status`] is: the guard on a
@@ -2120,6 +2250,12 @@ pub fn comment_list(conn: &Connection, task_id: i64) -> Result<Vec<CommentRow>> 
 pub fn decision_title(conn: &Connection, id: i64) -> Result<Option<String>> {
     const D: col::decision::Cols = col::decision::ALL;
     scalar_by_id(conn, D.id, D.title, id)
+}
+
+/// [`decision_title`] of every one of `ids` at once, by id. A decision that is gone is not among them.
+pub fn decision_titles(conn: &Connection, ids: impl IntoIterator<Item = i64>) -> Result<HashMap<i64, String>> {
+    const D: col::decision::Cols = col::decision::ALL;
+    scalars_by_ids(conn, D.id, D.title, ids)
 }
 
 /// The project this decision belongs to, or `None` when it is gone. The decision analogue of
@@ -6751,6 +6887,17 @@ pub fn automation_action(conn: &Connection, id: i64) -> Result<Option<crate::mod
     super::hydrate::row_by_id(conn, "automation_action", id, super::hydrate::automation_action_row)
 }
 
+/// **The built-in each of these actions stands for** ([`crate::model::AutomationAction::builtin`]), by the
+/// action's id, read at once — `None` for an action somebody wrote. An action that is gone is not among
+/// them.
+pub fn automation_action_builtins(
+    conn: &Connection,
+    ids: impl IntoIterator<Item = i64>,
+) -> Result<HashMap<i64, Option<String>>> {
+    const A: col::automation_action::Cols = col::automation_action::ALL;
+    scalars_by_ids(conn, A.id, A.builtin, ids)
+}
+
 /// **The library action written for one version of one built-in** (`AMB-D-964`, `AMB-D-1000`), or
 /// `None` where nobody has placed that version on this store yet. There is one per key and version; the
 /// oldest is taken if a race ever wrote two.
@@ -7818,6 +7965,28 @@ pub fn automation_run_ids_under_way_as(conn: &Connection, automation_id: i64, ro
     select_ids(conn, R.id, Some(&pred))
 }
 
+/// [`automation_run_ids_under_way_as`], of every role of the automation at once: the runs by the role they
+/// are bound to. A role with none under way is not among them, and neither is a run bound to no role.
+pub fn automation_run_ids_under_way_by_role(conn: &Connection, automation_id: i64) -> Result<HashMap<i64, Vec<i64>>> {
+    use crate::model::AutomationRunStatus as S;
+    const R: col::automation_run::Cols = col::automation_run::ALL;
+    let pred = Pred::eq(R.automation_id, automation_id)
+        .and(Pred::is_in(R.status, [S::Running.as_str(), S::Paused.as_str()]));
+    let mut sel = Select::new();
+    let (id, role) = (sel.col(R.id), sel.col(R.role_id));
+    let mut sql = Sql::from(&sel, R.table);
+    sql.push_where(Some(&pred)).order_by([Sort::by(R.id)]);
+    let mut stmt = conn.prepare(sql.text()).map_err(StoreEngineError::from)?;
+    let mut rows = stmt.query(rusqlite::params_from_iter(sql.params())).map_err(StoreEngineError::from)?;
+    let mut found: HashMap<i64, Vec<i64>> = HashMap::new();
+    while let Some(r) = rows.next().map_err(StoreEngineError::from)? {
+        if let Some(role) = role.get(r)? {
+            found.entry(role).or_default().push(id.get(r)?);
+        }
+    }
+    Ok(found)
+}
+
 /// [`automation_run_ids_under_way_as`], of the runs a trigger started there with the key `key` before
 /// v169 ([`crate::model::AutomationRun::start_key`], `AMB-D-1137`). A run started with no key is never
 /// among them; a run started since holds its key on the pending start its round took
@@ -8014,17 +8183,20 @@ pub fn automation_pending_start(
     super::hydrate::row_by_id(conn, "automation_pending_start", id, super::hydrate::automation_pending_start_row)
 }
 
-/// **The pending starts of one role** ([`crate::model::AutomationPendingStart`]), the one waiting longest
-/// first — `created_at`, then `id` (`AMB-D-1260`).
-pub fn automation_pending_starts_of_role(
+/// **The pending starts of these roles** ([`crate::model::AutomationPendingStart`]), read at once, the one
+/// waiting longest first — `created_at`, then `id` (`AMB-D-1260`).
+pub fn automation_pending_starts_of_roles(
     conn: &Connection,
-    role_id: i64,
+    role_ids: &[i64],
 ) -> Result<Vec<crate::model::AutomationPendingStart>> {
     const P: col::automation_pending_start::Cols = col::automation_pending_start::ALL;
+    if role_ids.is_empty() {
+        return Ok(Vec::new());
+    }
     automation_rows(
         conn,
         P.table,
-        &Pred::eq(P.role_id, role_id),
+        &Pred::is_in(P.role_id, role_ids.iter().copied()),
         &[Sort::by(P.created_at), Sort::by(P.id)],
         super::hydrate::automation_pending_start_row,
     )
@@ -8263,20 +8435,33 @@ pub fn automation_run_passes_of(
     )
 }
 
-/// **The passes that filed one task for a role**, by every run, newest first — what says which role a
-/// task waiting to be taken came from.
-pub fn automation_run_passes_of_task(
-    conn: &Connection,
-    task_id: i64,
-) -> Result<Vec<crate::model::AutomationRunPass>> {
-    const P: col::automation_run_pass::Cols = col::automation_run_pass::ALL;
-    automation_rows(
-        conn,
-        P.table,
-        &Pred::eq(P.task_id, task_id),
-        &[Sort::by(P.id).desc()],
-        super::hydrate::automation_run_pass_row,
-    )
+/// **The role each of these tasks was last passed on from**, by the task and the role it was passed to —
+/// the role of the round behind the newest pass between the two, `None` where that round had no role or
+/// the role has since been taken out. A task never passed to a role is not among them under it. What says
+/// which role a task waiting to be taken came from.
+pub fn automation_run_passed_from(conn: &Connection, task_ids: &[i64]) -> Result<HashMap<(i64, i64), Option<i64>>> {
+    const P: col::automation_run_pass::Cols = col::automation_run_pass::of("p");
+    const R: col::automation_run_task::Cols = col::automation_run_task::of("r");
+    let mut found = HashMap::new();
+    if task_ids.is_empty() {
+        return Ok(found);
+    }
+    let mut sel = Select::new();
+    // Present by the WHERE.
+    let (task, to, from) = (sel.col(P.task_id.required()), sel.col(P.to_role_id), sel.col(R.role_id));
+    let mut sql = Sql::from(&sel, P.table);
+    sql.left_join(R.table, same(R.id, P.run_task_id))
+        .push_where(Some(&Pred::is_in(P.task_id, task_ids.iter().copied())))
+        .order_by([Sort::by(P.id).desc()]);
+    let mut stmt = conn.prepare(sql.text()).map_err(StoreEngineError::from)?;
+    let mut rows = stmt.query(rusqlite::params_from_iter(sql.params())).map_err(StoreEngineError::from)?;
+    while let Some(r) = rows.next().map_err(StoreEngineError::from)? {
+        // Newest first, so the first one met for the two is the one that stands.
+        if let Some(to) = to.get(r)? {
+            found.entry((task.get(r)?, to)).or_insert(from.get(r)?);
+        }
+    }
+    Ok(found)
 }
 
 /// **The tasks passed to another role from these spots of a picture**, by the runs of every version of
@@ -8880,10 +9065,10 @@ mod tests {
                 rows(LAUNCH.table, Pred::eq(LAUNCH.status, L::Running.as_str()), &[Sort::by(LAUNCH.id)]),
             ),
             (
-                "automation_pending_starts_of_role",
+                "automation_pending_starts_of_roles",
                 rows(
                     PENDING.table,
-                    Pred::eq(PENDING.role_id, 1_i64),
+                    Pred::is_in(PENDING.role_id, [1_i64, 2]),
                     &[Sort::by(PENDING.created_at), Sort::by(PENDING.id)],
                 ),
             ),

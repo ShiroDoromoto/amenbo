@@ -38,6 +38,8 @@
 //! was reserved by somebody else, or stopped being ready, in the moment between the look that found one
 //! and the reservation. The look and the opening are one transaction, so this is a safety net.
 
+use std::collections::{BTreeSet, HashMap};
+
 use rusqlite::Connection;
 
 use crate::error::{Error, Result};
@@ -54,6 +56,7 @@ use crate::query::{self, ListParams};
 use crate::reach::Reach;
 use crate::store_engine::read;
 use crate::time::Timestamp;
+use crate::view::TaskCompact;
 
 /// The way out it leaves by once it has reserved a task.
 pub const TAKEN: &str = "着手した";
@@ -72,9 +75,6 @@ const UNANSWERED: &str = "assignee:me-ai";
 /// How many candidates are read at a time. Most runs reserve the first; the rest are read only while
 /// the ones before them were taken by somebody else.
 const PAGE: usize = 20;
-/// How many held-back tasks are read at a time while counting them. Every one is read, so the page
-/// only bounds what one read holds.
-const COUNT_PAGE: usize = 200;
 
 pub(crate) const TAKE_TASK: Builtin = Builtin {
     key: "take_task",
@@ -227,71 +227,100 @@ pub(crate) fn looks_for(cfg: &[RunDefCfg]) -> String {
     expression(answer(cfg, FILTER))
 }
 
-/// **What is keeping it waiting** (`AMB-D-999`): every task the filter matches that is not started and
-/// not ready, counted by what stops it. The reasons are the five the list already carries on each row
-/// (`view::is_ready`), so a reason counted here is one the reservation would refuse by.
-pub(crate) fn held_back(conn: &Connection, project_id: i64, roles: &[i64], cfg: &[RunDefCfg]) -> Result<HeldBack> {
-    let expr = with_asked(narrowing(answer(cfg, FILTER)), HELD);
-    let mut held = HeldBack::default();
-    let (mut blockers, mut decisions): (Counts, Counts) = (Vec::new(), Vec::new());
-    let mut offset = 0;
-    loop {
-        let page = query::list_in_roles(
-            conn,
-            Reach::binding(project_id),
-            ListParams {
-                filter_expr: Some(expr.clone()),
-                sort: TASKFILTER_SORT_DEFAULT.to_string(),
-                limit: Some(COUNT_PAGE),
-                offset: Some(offset),
-                ..Default::default()
-            },
-            roles,
-        )?;
-        for task in &page.tasks {
-            held.tasks += 1;
-            for w in &task.waiting_on_values {
-                match held.values.iter_mut().find(|v| v.dimension_id == w.dimension_id && v.value == w.value) {
-                    Some(v) => v.count += 1,
-                    None => held.values.push(HeldByValue {
-                        dimension_id: w.dimension_id,
-                        axis: w.axis.clone(),
-                        value: w.value.clone(),
-                        count: 1,
-                    }),
-                }
-            }
-            task.blocked_by_open.iter().for_each(|id| bump(&mut blockers, *id));
-            task.blocked_by_decisions.iter().for_each(|id| bump(&mut decisions, *id));
-            if let Some(start) = task.not_started_until {
-                held.not_started += 1;
-                // A day weighs in at the moment it begins for the reader, an instant at its own; at a tie
-                // the day is named, as `waiting_on_start` names it.
-                let weight = |s: crate::model::Schedule| (s.begins(), s.at().is_some());
-                held.first_start = Some(match held.first_start {
-                    Some(first) if weight(first) <= weight(start) => first,
-                    _ => start,
-                });
-            }
-            if task.draft {
-                held.drafts += 1;
-            }
-            // A task still being created is in the hands of whoever is creating it, a person or a run,
-            // and waits for nobody else's (`AMB-D-1155`).
-            if !task.waiting_on_values.is_empty() || !task.blocked_by_decisions.is_empty() {
-                held.awaits_person += 1;
-            }
-        }
-        if page.tasks.len() < COUNT_PAGE {
-            break;
-        }
-        offset += COUNT_PAGE;
+/// **What is keeping it waiting** (`AMB-D-999`), for each of `seats`, the roles a run in it takes tasks of
+/// (every task, of a role or of none, for a seat naming no role): every task the filter matches that is
+/// not started and not ready, counted by what stops it. The reasons are the five the list already carries
+/// on each row (`view::is_ready`), so a reason counted here is one the reservation would refuse by.
+///
+/// The seats are read together, in the order given: one search, and one read of what the records holding
+/// tasks back are called, however many seats and tasks there are.
+pub(crate) fn held_back(
+    conn: &Connection,
+    project_id: i64,
+    seats: &[&[i64]],
+    cfg: &[RunDefCfg],
+) -> Result<Vec<HeldBack>> {
+    if seats.is_empty() {
+        return Ok(Vec::new());
     }
-    held.blockers = titled(blockers, |id| Ok(read::task_title(conn, id)?))?;
-    held.decisions = titled(decisions, |id| Ok(read::decision_title(conn, id)?))?;
-    // Stable, so records holding as many keep the order they were first met in.
-    held.values.sort_by_key(|v| std::cmp::Reverse(v.count));
-    Ok(held)
+    // A seat of no role takes tasks of any role, so one among them has every task read.
+    let roles: Vec<i64> = match seats.iter().any(|seat| seat.is_empty()) {
+        true => Vec::new(),
+        false => seats.concat(),
+    };
+    let expr = with_asked(narrowing(answer(cfg, FILTER)), HELD);
+    let mut counted: Vec<Counted> = seats.iter().map(|_| Counted::default()).collect();
+    for (role, task) in
+        query::cards_with_role(conn, Reach::binding(project_id), &expr, &roles, TASKFILTER_SORT_DEFAULT)?
+    {
+        for (seat, counted) in seats.iter().zip(&mut counted) {
+            if seat.is_empty() || role.is_some_and(|role| seat.contains(&role)) {
+                counted.add(&task);
+            }
+        }
+    }
+    let tasks: BTreeSet<i64> = counted.iter().flat_map(|c| c.blockers.iter().map(|(id, _)| *id)).collect();
+    let tasks = read::task_titles(conn, tasks)?;
+    let decisions: BTreeSet<i64> = counted.iter().flat_map(|c| c.decisions.iter().map(|(id, _)| *id)).collect();
+    let decisions = read::decision_titles(conn, decisions)?;
+    Ok(counted
+        .into_iter()
+        .map(|Counted { mut held, blockers, decisions: premises }| {
+            held.blockers = titled(blockers, &tasks);
+            held.decisions = titled(premises, &decisions);
+            // Stable, so values holding as many keep the order they were first met in.
+            held.values.sort_by_key(|v| std::cmp::Reverse(v.count));
+            held
+        })
+        .collect())
+}
+
+/// **The tasks held back from one seat, as they are counted** ([`held_back`]) — the records holding them
+/// by id alone, until every task is counted.
+#[derive(Default)]
+struct Counted {
+    held: HeldBack,
+    blockers: Counts,
+    decisions: Counts,
+}
+
+impl Counted {
+    /// Count one task more, under everything that stops it.
+    fn add(&mut self, task: &TaskCompact) {
+        let held = &mut self.held;
+        held.tasks += 1;
+        for w in &task.waiting_on_values {
+            match held.values.iter_mut().find(|v| v.dimension_id == w.dimension_id && v.value == w.value) {
+                Some(v) => v.count += 1,
+                None => held.values.push(HeldByValue {
+                    dimension_id: w.dimension_id,
+                    axis: w.axis.clone(),
+                    value: w.value.clone(),
+                    count: 1,
+                }),
+            }
+        }
+        task.blocked_by_open.iter().for_each(|id| bump(&mut self.blockers, *id));
+        task.blocked_by_decisions.iter().for_each(|id| bump(&mut self.decisions, *id));
+        if let Some(start) = task.not_started_until {
+            held.not_started += 1;
+            // A day weighs in at the moment it begins for the reader, an instant at its own; at a tie
+            // the day is named, as `waiting_on_start` names it.
+            let weight = |s: crate::model::Schedule| (s.begins(), s.at().is_some());
+            held.first_start = Some(match held.first_start {
+                Some(first) if weight(first) <= weight(start) => first,
+                _ => start,
+            });
+        }
+        if task.draft {
+            held.drafts += 1;
+        }
+        // A task still being created is in the hands of whoever is creating it, a person or a run,
+        // and waits for nobody else's (`AMB-D-1155`).
+        if !task.waiting_on_values.is_empty() || !task.blocked_by_decisions.is_empty() {
+            held.awaits_person += 1;
+        }
+    }
 }
 
 /// How many tasks each record holds back, by its id, in the order the records were first met.
@@ -304,16 +333,14 @@ fn bump(counts: &mut Counts, id: i64) {
     }
 }
 
-/// The counted ids, each with its title, from the one holding the most down. A record gone since is
-/// named by nothing rather than left out, since the tasks it held are still counted.
-fn titled(
-    mut counts: Counts,
-    title: impl Fn(i64) -> Result<Option<String>>,
-) -> Result<Vec<HeldByRecord>> {
+/// The counted ids, each with its title, from the one holding the most down; records holding as many keep
+/// the order they were first met in. A record gone since is named by nothing rather than left out, since
+/// the tasks it held are still counted.
+fn titled(mut counts: Counts, titles: &HashMap<i64, String>) -> Vec<HeldByRecord> {
     counts.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
     counts
         .into_iter()
-        .map(|(id, count)| Ok(HeldByRecord { id, title: title(id)?.unwrap_or_default(), count }))
+        .map(|(id, count)| HeldByRecord { id, title: titles.get(&id).cloned().unwrap_or_default(), count })
         .collect()
 }
 
@@ -333,24 +360,55 @@ fn search(
     listed(conn, run.project_id, &roles_started(conn, run.id)?, answer, take_order(conn, run)?, limit, offset)
 }
 
-/// **The tasks a seat of `roles` would take at an entry answered `cfg`, as it would take them** — how
-/// many there are, and the first `first` of them in the order it takes them in: that of the role
-/// (`order`), else the one the filter's answer asks for. What a launch's pane reads as a role's tasks
-/// waiting to be taken ([`crate::ops::automation_run::launch_state`]). A task a run has taken is under
-/// way rather than not started, so it is not among them.
+/// **The tasks each of `seats` would take at an entry answered `cfg`, as it would take them** — for a seat
+/// of that role (of any role for `None`), how many there are, and the first `first` of them in the order
+/// it takes them in: that of the role (`order`), else the one the filter's answer asks for. What a
+/// launch's pane reads as a role's tasks waiting to be taken
+/// ([`crate::ops::automation_run::launch_state`]). A task a run has taken is under way rather than not
+/// started, so it is not among them.
+///
+/// The seats are read together, in the order given, however many there are. One of no role shares its
+/// tasks with the others, so with one among them each is read by itself.
 pub(crate) fn waiting_to_be_taken(
     conn: &Connection,
     project_id: i64,
-    roles: &[i64],
+    seats: &[Option<i64>],
     cfg: &[RunDefCfg],
     order: Option<TakeOrder>,
     first: usize,
-) -> Result<query::TaskListResult> {
-    listed(conn, project_id, roles, answer(cfg, FILTER), order, first, 0)
+) -> Result<Vec<read::RoleTasks>> {
+    let chosen = answer(cfg, FILTER);
+    let Some(roles) = seats.iter().copied().collect::<Option<Vec<i64>>>() else {
+        return seats
+            .iter()
+            .map(|seat| {
+                let found = listed(conn, project_id, seat.as_slice(), chosen, order, first, 0)?;
+                let named = found.tasks.into_iter().map(|task| (task.id, task.title)).collect();
+                Ok(read::RoleTasks { total: found.total_matched, first: named })
+            })
+            .collect();
+    };
+    let found = query::first_by_role(
+        conn,
+        Reach::binding(project_id),
+        &expression(chosen),
+        &roles,
+        &sorted_by(order, chosen),
+        first,
+    )?;
+    Ok(roles.iter().map(|role| found.get(role).cloned().unwrap_or_default()).collect())
 }
 
-/// One page of the tasks the filter answered with lists, of those worked under one of `roles` —
-/// [`search`] and [`waiting_to_be_taken`] read them the same way.
+/// The order tasks are listed in: that of the role (`order`), else the one the filter's answer asks for,
+/// and by priority where it asks for none.
+fn sorted_by(order: Option<TakeOrder>, answer: Option<&str>) -> String {
+    match order {
+        Some(order) => order.sort().to_string(),
+        None => answer.map(taskfilter_sort).unwrap_or_else(|| TASKFILTER_SORT_DEFAULT.to_string()),
+    }
+}
+
+/// One page of the tasks the filter answered with lists, of those worked under one of `roles`.
 fn listed(
     conn: &Connection,
     project_id: i64,
@@ -360,16 +418,12 @@ fn listed(
     limit: usize,
     offset: usize,
 ) -> Result<query::TaskListResult> {
-    let sort = match order {
-        Some(order) => order.sort().to_string(),
-        None => answer.map(taskfilter_sort).unwrap_or_else(|| TASKFILTER_SORT_DEFAULT.to_string()),
-    };
     query::list_in_roles(
         conn,
         Reach::binding(project_id),
         ListParams {
             filter_expr: Some(expression(answer)),
-            sort,
+            sort: sorted_by(order, answer),
             limit: Some(limit),
             offset: Some(offset),
             ..Default::default()
@@ -2176,6 +2230,58 @@ mod tests {
             assert_eq!(named, tasks[2..2 + WAITING_NAMED].to_vec(), "the first three, oldest first");
             assert_eq!(first[0].1, "c");
             assert!(first.iter().all(|(_, _, from)| from.is_none()), "none was passed on");
+        });
+    }
+
+    /// **The roles of a launch are read together, and each is answered for itself**: its own count, and its
+    /// own first tasks in the order it takes them in, whether another role takes its tasks in the same
+    /// order or in another.
+    #[test]
+    fn a_launch_read_at_once_names_each_roles_tasks_in_its_own_order() {
+        use crate::ops::automation::{role_update, RoleChange};
+        use crate::ops::automation_run::{launch_state, WaitingWork};
+        with_tx(|tx| {
+            let project = mk_project(tx, "amenbo");
+            let names = ["優先度", "期限", "作成", "手で", "優先度も"];
+            let (automation, roles) = of_roles(tx, project, &names);
+            let orders =
+                [TakeOrder::Priority, TakeOrder::Due, TakeOrder::Created, TakeOrder::Order, TakeOrder::Priority];
+            for ((role, _), order) in roles.iter().zip(orders) {
+                role_update(tx, *role, RoleChange { take_order: Some(order), ..RoleChange::default() }).expect("order");
+            }
+            let due = |day: u32| chrono::NaiveDate::from_ymd_opt(2030, 1, day).map(Schedule::Day);
+            // Every role but the last has the same four tasks, one filed for each role in turn; the last has
+            // the first of them alone.
+            let four = [
+                ("a", None, due(4), "2026-01-02T00:00:00Z"),
+                ("b", Some(Priority::Low), due(1), "2026-01-04T00:00:00Z"),
+                ("c", Some(Priority::Medium), None, "2026-01-01T00:00:00Z"),
+                ("d", Some(Priority::High), due(3), "2026-01-03T00:00:00Z"),
+            ];
+            for (n, (title, priority, due, at)) in four.into_iter().enumerate() {
+                for (role, _) in &roles[..if n == 0 { 5 } else { 4 }] {
+                    let task = for_ai(tx, title, project, priority);
+                    task::update(tx, task, TaskPatch { due, ..Default::default() }).expect("due");
+                    give_to(tx, task, *role);
+                    made_at(tx, task, at);
+                }
+            }
+            let launch = launched(tx, &automation).launch_id.expect("a launch");
+
+            let state = launch_state(tx.conn(), launch).expect("read");
+            let read: Vec<(&str, usize, String)> = state
+                .roles
+                .iter()
+                .map(|role| {
+                    let named = role.first_waiting.iter().map(|w| match w {
+                        WaitingWork::Task { title, .. } => title.as_str(),
+                        other => panic!("a role started by a task waits for tasks, not {other:?}"),
+                    });
+                    (role.name.as_str(), role.waiting, named.collect())
+                })
+                .collect();
+            let expected = [("優先度", 4, "dcb"), ("期限", 4, "bda"), ("作成", 4, "cad"), ("手で", 4, "abc"), ("優先度も", 1, "a")];
+            assert_eq!(read, expected.map(|(name, waiting, first)| (name, waiting, first.to_string())));
         });
     }
 

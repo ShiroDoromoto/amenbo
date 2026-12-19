@@ -16,6 +16,10 @@
 //! as many, so the two are compared run for run; the one run alone in its launch pays all of that by
 //! itself, so 10 runs may cost each less than it does, never more.
 //!
+//! **Nor does a launch's pane cost more statements for more roles, or for more tasks waiting for them.** It
+//! is read again and again while it is on the screen, so it is measured with 2, 8 and 16 roles, and with
+//! 1, 10 and 120 tasks to take in each.
+//!
 //! **Nor does finished work cost a run anything.** A project keeps its closed tasks and their comments, so
 //! what a launch and a step read is measured beside none of them and beside [`FINISHED`], by the steps
 //! SQLite's virtual machine takes: one statement that reads a whole table is still one statement.
@@ -40,7 +44,9 @@ use crate::ops::automation_builtin_take::TAKEN;
 use crate::ops::automation_run::{self, nothing_asked, Launcher, Waiting};
 use crate::ops::automation_step::Opened;
 use crate::ops::dimension::{self, NewDimension};
-use crate::ops::test_support::{give_to, launch_saved, mk_closed_after, mk_project, mk_task_in, open, room_for, start_at};
+use crate::ops::test_support::{
+    give_to, launch_saved, mk_closed_after, mk_placed, mk_project, mk_task_in, open, room_for, start_at,
+};
 use crate::query::{ListParams, LISTED_IN_ROLES};
 use crate::reach::Reach;
 use crate::store_engine::{read, StoreEngine, WriteTx};
@@ -536,6 +542,78 @@ fn a_run_costs_the_same_however_many_runs_there_are() {
     }
 }
 
+/// **What the pane of a launch of `roles` roles costs to read**, each role starting its round at the same
+/// take, with `tasks` tasks to take and as many held back, each behind a task of its own. One run is under
+/// way however many roles there are, so what is read of a run is in every count alike.
+fn pane_cost(roles: usize, tasks: usize) -> Cost {
+    let scene = Scene::new(0);
+    let on = AutomationPictureOwner::Automation;
+    let launch = write(&scene.engine, |tx| {
+        let automation = automation::add(
+            tx,
+            scene.project,
+            NewAutomation {
+                name: "役割を並べる".into(),
+                failures_to: Some(crate::model::FailuresTo::Human),
+                ..Default::default()
+            },
+        )
+        .expect("automation");
+        let born = read::automation_roles_of(tx.conn(), automation.id).expect("roles").remove(0);
+        let take = crate::ops::automation_builtin::action(tx, "take_task").expect("the built-in that takes a task");
+        let (_, work) = mk_placed(tx, &automation, "work", "work on it", "claude");
+        mk_closed_after(tx, &automation, work.id, None);
+        for r in 0..roles {
+            let taken = automation::placement_add(tx, automation.id, take.id).expect("place the take");
+            automation::edge_add(tx, on, taken.id, Some(TAKEN), EdgeTarget::Go(work.id), None).expect("take → work");
+            let new =
+                NewRole { name: format!("役割{r}"), entry_placement_id: Some(taken.id), ..NewRole::default() };
+            let role = automation::role_add(tx, automation.id, new).expect("a role").id;
+            let filed = |title: String| {
+                let task = mk_task_in(tx, &title, Some(scene.project));
+                crate::ops::task::set_assignee(tx, task, Some(ActorKind::Ai), ActorKind::Ai).expect("for the AI");
+                give_to(tx, task, role);
+                task
+            };
+            for t in 0..tasks {
+                filed(format!("着手できる{r}-{t}"));
+                let held = filed(format!("待っている{r}-{t}"));
+                let first = mk_task_in(tx, &format!("先にやる{r}-{t}"), Some(scene.project));
+                crate::ops::dependency::add(tx, held, first, None).expect("depend");
+            }
+        }
+        automation::role_delete(tx, born.id).expect("the role it was born with");
+        let claude = ["claude".to_string()];
+        let by = Launcher {
+            default_agent: None,
+            startable: Some(&claude),
+            models: nothing_asked(),
+            workspace_open: Some(true),
+            by: Some(ActorKind::Ai),
+        };
+        launch_saved(tx, automation.id, &by).expect("launch").launch_id.expect("a launch")
+    });
+    scene.cost(|scene| {
+        let state = automation_run::launch_state(scene.engine.conn(), launch).expect("the launch's pane");
+        assert_eq!(state.roles.len(), roles);
+        for role in &state.roles {
+            assert_eq!(role.waiting, tasks, "{}: its tasks to take, and no other role's", role.name);
+            assert_eq!(role.first_waiting.len(), tasks.min(automation_run::WAITING_NAMED));
+        }
+    })
+}
+
+/// **A launch's pane costs the same statements, however many roles it draws and however many tasks wait for
+/// them** (`AMB-D-1282`): the roles that look for tasks alike are read together, and so are the tasks.
+#[test]
+fn a_launchs_pane_costs_no_more_for_more_roles_or_more_tasks() {
+    let of_roles = [2, 8, 16].map(|roles| pane_cost(roles, 2));
+    assert!(of_roles[0].statements > 0, "the statements are counted");
+    assert_eq!(of_roles, [of_roles[0]; 3], "2, 8 and 16 roles");
+    let of_tasks = [1, 10, 120].map(|tasks| pane_cost(2, tasks));
+    assert_eq!(of_tasks, [of_tasks[0]; 3], "1, 10 and 120 tasks to take in each role, and as many held back");
+}
+
 /// Write `n` closed tasks of `role` into the project, each with a comment. Straight into the tables: they
 /// are what a used store holds, not what is measured.
 fn finish_tasks(engine: &StoreEngine, project: i64, role: i64, n: usize) {
@@ -620,9 +698,9 @@ fn finished_tasks_add_nothing_to_what_a_run_costs() {
 }
 
 /// **The search for the tasks a role may take is sought by project, status and role**, as the launch's
-/// pane and the look for its next run make it ([`crate::query::list_in_roles`],
-/// [`crate::query::ids_in_roles`]), and however many roles and statuses it names: SQLite, left to choose,
-/// goes over the whole project from the second on.
+/// pane ([`crate::query::first_by_role`], [`crate::query::cards_with_role`]) and the look for its next run
+/// ([`crate::query::ids_in_roles`]) make it, and however many roles and statuses it names: SQLite, left to
+/// choose, goes over the whole project from the second on.
 #[test]
 fn the_search_for_a_roles_tasks_is_sought_by_its_index() {
     let scene = Scene::new(1);

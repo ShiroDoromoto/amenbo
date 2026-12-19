@@ -470,7 +470,7 @@ pub fn held_back(
     cfg: &[RunDefCfg],
 ) -> Result<Option<HeldBack>> {
     match waits(key) {
-        true => Ok(Some(crate::ops::automation_builtin_take::held_back(conn, project_id, roles, cfg)?)),
+        true => Ok(crate::ops::automation_builtin_take::held_back(conn, project_id, &[roles], cfg)?.pop()),
         false => Ok(None),
     }
 }

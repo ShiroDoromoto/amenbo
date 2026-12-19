@@ -2487,12 +2487,13 @@ fn seats_of(conn: &Connection, automation_id: i64, pic: &Picture) -> Result<Vec<
             held: pic.roles().first().is_some_and(|r| role_held_in(r.id, &counts)),
         }]);
     }
+    let mut under_way = read::automation_run_ids_under_way_by_role(conn, automation_id)?;
     let mut seats = Vec::with_capacity(on.len());
     for role in pic.roles().iter().filter(|r| on.contains(&r.id)) {
         seats.push(Seats {
             role_id: Some(role.id),
             headcount: counted(role, &counts),
-            under_way: read::automation_run_ids_under_way_as(conn, automation_id, role.id)?,
+            under_way: under_way.remove(&role.id).unwrap_or_default(),
             held: role_held_in(role.id, &counts),
         });
     }
@@ -2593,15 +2594,15 @@ fn with_a_task<'s>(
         Some(order) => s.role_id.and_then(|id| order.iter().position(|&r| r == id)).unwrap_or(usize::MAX),
         None => 0,
     };
-    let mut waiting: Vec<(&'s Seats, RoleWaits)> = Vec::with_capacity(seats.len());
-    for &s in seats {
-        if let Some(waits) = RoleWaits::at(conn, pic, s.role_id)? {
-            waiting.push((s, waits));
-        }
-    }
-    let found = RoleWaits::since(conn, project_id, &waiting)?;
+    let roles: Vec<Option<i64>> = seats.iter().map(|s| s.role_id).collect();
+    let (waiting, waits): (Vec<&'s Seats>, Vec<RoleWaits>) = seats
+        .iter()
+        .zip(RoleWaits::at(conn, pic, &roles)?)
+        .filter_map(|(&s, waits)| Some((s, waits?)))
+        .unzip();
+    let found = RoleWaits::since(conn, project_id, &waits)?;
     let mut next: Option<(&'s Seats, Timestamp)> = None;
-    for ((s, _), since) in waiting.into_iter().zip(found) {
+    for (s, since) in waiting.into_iter().zip(found) {
         let Some(since) = since else { continue };
         if next.is_some_and(|(best, at)| (place(best), at) <= (place(s), since)) || about_to_take(conn, s)? {
             continue;
@@ -2628,16 +2629,20 @@ fn ranked(conn: &Connection, automation_id: i64, pic: &Picture) -> Result<Option
 /// read: since when it has waited, by [`with_a_task`] and through it [`seat`], [`tops_up`] and
 /// [`yields_at_run_limit`], and what is waiting, by [`launch_state`]. The tasks of a role whose round
 /// starts at the built-in that takes one, and the pending starts of a role started by a trigger.
+///
+/// Roles are read together: those that look for tasks alike in one search, and the pending starts of them
+/// all at once, so a launch of many roles costs about the reads one of a single role does (`AMB-D-1282`).
 enum RoleWaits {
-    /// **Its tasks to take** — its round starts at the built-in that takes a task ([`StartBuiltin`]),
-    /// for a seat taking tasks of `roles` ([`Seats::roles`]).
-    Tasks { roles: Vec<i64>, start: StartBuiltin },
+    /// **Its tasks to take** — its round starts at the built-in that takes a task, answered `cfg` there
+    /// ([`takes_at`]), for a seat of this role, or of no role in particular ([`Seats::role_id`]).
+    Tasks { role_id: Option<i64>, cfg: Vec<RunDefCfg> },
     /// **Its pending starts** — a role started by a trigger (`AMB-D-1259`), whose round starts by taking
     /// the one that has waited longest ([`takeable_starts`]).
     Starts { role_id: i64 },
 }
 
 /// **What is waiting for one role**, as a launch's pane draws it ([`LaunchRoleState`]).
+#[derive(Default)]
 struct RoleWaiting {
     /// [`LaunchRoleState::waiting`].
     waiting: usize,
@@ -2649,132 +2654,186 @@ struct RoleWaiting {
     awaits_person: Option<AwaitsPerson>,
 }
 
+/// One of the [`RoleWaits`] read together that looks for tasks: its place among them, the role of the seat
+/// and the answers it searches with.
+type LooksForTasks<'w> = (usize, Option<i64>, &'w [RunDefCfg]);
+
 impl RoleWaits {
-    /// **What the seats of `role_id` wait for** where their round starts on `pic` — its pending starts
-    /// where it is started by a trigger, its tasks where its round starts at the built-in that takes one,
-    /// and `None` where it starts nowhere on `pic`, or at anything else. The seats of no role (`None`)
-    /// take tasks of no role in particular.
-    fn at(conn: &Connection, pic: &Picture, role_id: Option<i64>) -> Result<Option<Self>> {
-        if let Some(role_id) = role_id.filter(|&role| started_by_trigger(pic, Some(role))) {
-            return Ok(start_of(pic, Some(role_id)).map(|_| Self::Starts { role_id }));
-        }
-        let Some(start) = start_builtin(conn, pic, role_id)?.filter(StartBuiltin::takes_a_task) else {
-            return Ok(None);
-        };
-        Ok(Some(Self::Tasks { roles: role_id.into_iter().collect(), start }))
+    /// **What the seats of each of `roles` wait for** where their round starts on `pic`, in the order
+    /// given — its pending starts where a role is started by a trigger, its tasks where its round starts
+    /// at the built-in that takes one, and `None` where it starts nowhere on `pic`, or at anything else.
+    /// The seats of no role (`None`) take tasks of no role in particular.
+    fn at(conn: &Connection, pic: &Picture, roles: &[Option<i64>]) -> Result<Vec<Option<Self>>> {
+        let takes = takes_at(conn, pic, roles)?;
+        Ok(roles
+            .iter()
+            .zip(takes)
+            .map(|(&role_id, cfg)| match role_id.filter(|&role| started_by_trigger(pic, Some(role))) {
+                Some(role_id) => start_of(pic, Some(role_id)).map(|_| Self::Starts { role_id }),
+                None => cfg.map(|cfg| Self::Tasks { role_id, cfg }),
+            })
+            .collect())
     }
 
-    /// **Since when something has waited** in `project_id` for each of `waiting`, a seat and what it
-    /// waits for (`AMB-D-1145`), in the order given — for tasks, the earliest any of them came to be
-    /// takeable ([`crate::ops::automation_builtin::takeable_since`]); for pending starts, when the oldest a
-    /// round may take was written (`AMB-D-1260`). `None` for a seat with nothing waiting now. The seats
-    /// that look for tasks with the same filter are read in one search, so a launch of many roles reads
-    /// its tasks once rather than once a role.
-    fn since(conn: &Connection, project_id: i64, waiting: &[(&Seats, Self)]) -> Result<Vec<Option<Timestamp>>> {
-        // What each seat's tasks are searched with: seats alike in it are read in the one search.
-        let looks: Vec<Option<(Option<&str>, Option<String>)>> = waiting
-            .iter()
-            .map(|(_, waits)| match waits {
-                Self::Tasks { start, .. } => Some((
-                    start.builtin.as_deref(),
-                    crate::ops::automation_builtin::looks_for(start.builtin.as_deref(), &start.cfg),
-                )),
+    /// Those of `waits` that look for tasks.
+    fn tasks<'w>(waits: impl IntoIterator<Item = &'w Self>) -> Vec<LooksForTasks<'w>> {
+        waits
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, waits)| match waits {
+                Self::Tasks { role_id, cfg } => Some((i, *role_id, cfg.as_slice())),
                 Self::Starts { .. } => None,
             })
+            .collect()
+    }
+
+    /// The pending starts a round may take now, of those of `waits` that wait for them, by role
+    /// ([`takeable_starts_of`]).
+    fn starts<'w>(
+        conn: &Connection,
+        waits: impl IntoIterator<Item = &'w Self>,
+    ) -> Result<BTreeMap<i64, Vec<AutomationPendingStart>>> {
+        let roles: Vec<i64> = waits
+            .into_iter()
+            .filter_map(|waits| match waits {
+                Self::Starts { role_id } => Some(*role_id),
+                Self::Tasks { .. } => None,
+            })
             .collect();
-        let mut since: Vec<Option<Timestamp>> = vec![None; waiting.len()];
-        let mut done = vec![false; waiting.len()];
-        for (i, (_, waits)) in waiting.iter().enumerate() {
-            if done[i] {
-                continue;
-            }
-            match waits {
-                Self::Tasks { start, .. } => {
-                    let alike: Vec<usize> =
-                        (i..waiting.len()).filter(|&j| !done[j] && looks[j] == looks[i]).collect();
-                    let seats: Vec<Option<i64>> = alike.iter().map(|&j| waiting[j].0.role_id).collect();
-                    let found = crate::ops::automation_builtin::takeable_since(
-                        conn,
-                        project_id,
-                        &seats,
-                        start.builtin.as_deref(),
-                        &start.cfg,
-                    )?;
-                    for (j, at) in alike.into_iter().zip(found) {
-                        since[j] = at;
-                        done[j] = true;
-                    }
-                }
-                Self::Starts { role_id } => {
-                    since[i] = takeable_starts(conn, *role_id)?.first().map(|p| p.created_at);
-                    done[i] = true;
-                }
+        takeable_starts_of(conn, &roles)
+    }
+
+    /// **Since when something has waited** in `project_id` for each of `waits` (`AMB-D-1145`), in the
+    /// order given — for tasks, the earliest any of them came to be takeable
+    /// ([`crate::ops::automation_builtin::takeable_since`]); for pending starts, when the oldest a round
+    /// may take was written (`AMB-D-1260`). `None` for a seat with nothing waiting now. The seats that look
+    /// for tasks with the same filter are read in one search, so a launch of many roles reads its tasks
+    /// once rather than once a role.
+    fn since(conn: &Connection, project_id: i64, waits: &[Self]) -> Result<Vec<Option<Timestamp>>> {
+        let starts = Self::starts(conn, waits)?;
+        let mut since: Vec<Option<Timestamp>> = waits
+            .iter()
+            .map(|waits| match waits {
+                Self::Starts { role_id } => starts.get(role_id)?.first().map(|pending| pending.created_at),
+                Self::Tasks { .. } => None,
+            })
+            .collect();
+        let tasks = Self::tasks(waits);
+        let looks: Vec<Option<String>> = tasks.iter().map(|(_, _, cfg)| looks_for_tasks(cfg)).collect();
+        for alike in alike_in(&looks) {
+            let seats: Vec<Option<i64>> = alike.iter().map(|&n| tasks[n].1).collect();
+            let found = crate::ops::automation_builtin::takeable_since(
+                conn,
+                project_id,
+                &seats,
+                Some(TAKE_TASK.key),
+                tasks[alike[0]].2,
+            )?;
+            for (n, at) in alike.into_iter().zip(found) {
+                since[tasks[n].0] = at;
             }
         }
         Ok(since)
     }
 
-    /// **What is waiting** in `project_id` for `role_id`, the role a launch's pane draws ([`RoleWaiting`])
-    /// — how many, the first `first` of them in the order the role takes them in (`order` for tasks; the
-    /// one waiting longest first for pending starts), and, for tasks, what keeps the rest from being
-    /// taken.
+    /// **What is waiting** in `project_id` for each of `roles`, as a launch's pane draws it
+    /// ([`RoleWaiting`]), by the role drawn: the role, what it waits for, and the order it takes its tasks
+    /// in. How many there are, the first `first` of them in the order the role takes them in (the one
+    /// waiting longest first for pending starts), and, for tasks, what keeps the rest from being taken.
+    ///
+    /// The tasks to take are read once for the roles alike in both their filter and their order, and the
+    /// tasks held back once for those alike in their filter.
     fn waiting(
-        &self,
         conn: &Connection,
         project_id: i64,
-        role_id: i64,
-        order: Option<TakeOrder>,
+        roles: &[(i64, Self, Option<TakeOrder>)],
         first: usize,
-    ) -> Result<RoleWaiting> {
-        match self {
-            Self::Tasks { roles, start } => {
-                let found = crate::ops::automation_builtin_take::waiting_to_be_taken(
-                    conn,
-                    project_id,
-                    roles,
-                    &start.cfg,
-                    order,
-                    first,
-                )?;
-                let mut first_waiting = Vec::with_capacity(found.tasks.len());
-                for task in found.tasks {
-                    first_waiting.push(WaitingWork::Task {
-                        from_role_id: passed_from(conn, task.id, role_id)?,
-                        task_id: task.id,
-                        title: task.title,
-                    });
-                }
-                // Read whether or not a task is there to take: a task waiting for a person's hand is
-                // that person's to see, however busy the role is (`AMB-D-1144`). What keeps the rest
-                // from being taken is named only where nothing is there to take — a role with a task to
-                // take is not kept waiting.
-                let held = crate::ops::automation_builtin::held_back(
-                    conn,
-                    project_id,
-                    roles,
-                    start.builtin.as_deref(),
-                    &start.cfg,
-                )?
-                .filter(|held| held.tasks > 0);
-                let awaits_person = held.as_ref().and_then(AwaitsPerson::of);
-                let held_back = held.filter(|_| found.total_matched == 0);
-                Ok(RoleWaiting { waiting: found.total_matched, first_waiting, held_back, awaits_person })
-            }
-            Self::Starts { role_id } => {
-                let takeable = takeable_starts(conn, *role_id)?;
-                let first_waiting = takeable
-                    .iter()
-                    .take(first)
-                    .map(|pending| WaitingWork::PendingStart {
-                        pending_start_id: pending.id,
-                        trigger_name: pending.trigger_name.clone(),
-                        title: pending.title.clone(),
-                    })
-                    .collect();
-                Ok(RoleWaiting { waiting: takeable.len(), first_waiting, held_back: None, awaits_person: None })
+    ) -> Result<BTreeMap<i64, RoleWaiting>> {
+        let mut found: Vec<RoleWaiting> = roles.iter().map(|_| RoleWaiting::default()).collect();
+        let starts = Self::starts(conn, roles.iter().map(|(_, waits, _)| waits))?;
+        for ((_, waits, _), found) in roles.iter().zip(&mut found) {
+            let Self::Starts { role_id } = waits else { continue };
+            let Some(takeable) = starts.get(role_id) else { continue };
+            found.waiting = takeable.len();
+            found.first_waiting = takeable
+                .iter()
+                .take(first)
+                .map(|pending| WaitingWork::PendingStart {
+                    pending_start_id: pending.id,
+                    trigger_name: pending.trigger_name.clone(),
+                    title: pending.title.clone(),
+                })
+                .collect();
+        }
+
+        let tasks = Self::tasks(roles.iter().map(|(_, waits, _)| waits));
+        let looks: Vec<Option<String>> = tasks.iter().map(|(_, _, cfg)| looks_for_tasks(cfg)).collect();
+        let listed: Vec<(&Option<String>, Option<TakeOrder>)> =
+            looks.iter().zip(&tasks).map(|(looks, (i, _, _))| (looks, roles[*i].2)).collect();
+        // Each role's tasks to take, in the place of `tasks` it has.
+        let mut to_take: Vec<read::RoleTasks> = vec![read::RoleTasks::default(); tasks.len()];
+        for alike in alike_in(&listed) {
+            let seats: Vec<Option<i64>> = alike.iter().map(|&n| tasks[n].1).collect();
+            let of_each = crate::ops::automation_builtin_take::waiting_to_be_taken(
+                conn,
+                project_id,
+                &seats,
+                tasks[alike[0]].2,
+                listed[alike[0]].1,
+                first,
+            )?;
+            for (n, of_one) in alike.into_iter().zip(of_each) {
+                to_take[n] = of_one;
             }
         }
+        let named: Vec<i64> = to_take.iter().flat_map(|tasks| tasks.first.iter().map(|(id, _)| *id)).collect();
+        let passed_from = read::automation_run_passed_from(conn, &named)?;
+        for ((i, _, _), to_take) in tasks.iter().zip(to_take) {
+            let role_id = roles[*i].0;
+            found[*i].waiting = to_take.total;
+            found[*i].first_waiting = to_take
+                .first
+                .into_iter()
+                .map(|(task_id, title)| WaitingWork::Task {
+                    from_role_id: passed_from.get(&(task_id, role_id)).copied().flatten(),
+                    task_id,
+                    title,
+                })
+                .collect();
+        }
+
+        // Read whether or not a task is there to take: a task waiting for a person's hand is that
+        // person's to see, however busy the role is (`AMB-D-1144`). What keeps the rest from being taken
+        // is named only where nothing is there to take — a role with a task to take is not kept waiting.
+        for alike in alike_in(&looks) {
+            let seats: Vec<&[i64]> = alike.iter().map(|&n| tasks[n].1.as_slice()).collect();
+            let held = crate::ops::automation_builtin_take::held_back(conn, project_id, &seats, tasks[alike[0]].2)?;
+            for (n, held) in alike.into_iter().zip(held) {
+                let found = &mut found[tasks[n].0];
+                found.awaits_person = AwaitsPerson::of(&held);
+                found.held_back = Some(held).filter(|held| held.tasks > 0 && found.waiting == 0);
+            }
+        }
+        Ok(roles.iter().map(|(role_id, _, _)| *role_id).zip(found).collect())
     }
+}
+
+/// What the built-in that takes a task, answered `cfg`, searches with
+/// ([`crate::ops::automation_builtin::looks_for`]): two alike in it find the same tasks.
+fn looks_for_tasks(cfg: &[RunDefCfg]) -> Option<String> {
+    crate::ops::automation_builtin::looks_for(Some(TAKE_TASK.key), cfg)
+}
+
+/// The places of `keys`, those of equal keys together, in the order each key is first met. No set is empty.
+fn alike_in<K: PartialEq>(keys: &[K]) -> Vec<Vec<usize>> {
+    let mut sets: Vec<Vec<usize>> = Vec::new();
+    for (i, key) in keys.iter().enumerate() {
+        match sets.iter_mut().find(|set| keys[set[0]] == *key) {
+            Some(set) => set.push(i),
+            None => sets.push(vec![i]),
+        }
+    }
+    sets
 }
 
 /// **The pending starts of a role a round may take now** (`AMB-D-1259`), the one waiting longest first —
@@ -2782,17 +2841,21 @@ impl RoleWaits {
 /// task is closed (`AMB-D-1263`). What a run in a seat of the role takes where its round starts
 /// ([`take_start`]).
 pub(crate) fn takeable_starts(conn: &Connection, role_id: i64) -> Result<Vec<AutomationPendingStart>> {
-    let mut found = Vec::new();
-    for pending in read::automation_pending_starts_of_role(conn, role_id)? {
-        if pending.run_id.is_some() {
-            continue;
+    Ok(takeable_starts_of(conn, &[role_id])?.remove(&role_id).unwrap_or_default())
+}
+
+/// [`takeable_starts`] of every one of these roles, read at once. A role with none is not among them.
+fn takeable_starts_of(conn: &Connection, roles: &[i64]) -> Result<BTreeMap<i64, Vec<AutomationPendingStart>>> {
+    let mut pending = read::automation_pending_starts_of_roles(conn, roles)?;
+    pending.retain(|pending| pending.run_id.is_none());
+    let incidents: BTreeSet<i64> = pending.iter().filter_map(|pending| pending.incident_task_id).collect();
+    let statuses = read::task_statuses(conn, incidents)?;
+    let mut found: BTreeMap<i64, Vec<AutomationPendingStart>> = BTreeMap::new();
+    for pending in pending {
+        let incident = pending.incident_task_id.and_then(|task_id| statuses.get(&task_id));
+        if incident.is_none_or(|status| status.is_closed()) {
+            found.entry(pending.role_id).or_default().push(pending);
         }
-        if let Some(task_id) = pending.incident_task_id {
-            if read::task_status(conn, task_id)?.is_some_and(|status| !status.is_closed()) {
-                continue;
-            }
-        }
-        found.push(pending);
     }
     Ok(found)
 }
@@ -3274,27 +3337,30 @@ fn started_by_trigger(pic: &Picture, role_id: Option<i64>) -> bool {
     pic.roles().iter().any(|r| Some(r.id) == role_id && r.starts_by == RoleStart::Trigger)
 }
 
-/// **Where the seats of `role_id` start, as a waiting built-in reads it** ([`start_of`]): the key of the
-/// built-in placed there (`None` for an agent's step or a script), with the answers written for it there
-/// as a run would read them — or `None` where they start nowhere on `pic`.
-fn start_builtin(conn: &Connection, pic: &Picture, role_id: Option<i64>) -> Result<Option<StartBuiltin>> {
-    let Some(start) = start_of(pic, role_id) else { return Ok(None) };
-    let cfg = answers(pic, start, &ActionDef::placed(conn, start)?).into_iter().map(run_def_cfg).collect();
-    Ok(Some(StartBuiltin { builtin: action_builtin(conn, start.action_id)?, cfg }))
-}
-
-/// **Where a role's round starts, as a waiting built-in reads it** ([`start_builtin`]): the built-in
-/// placed there, and the answers written for it.
-struct StartBuiltin {
-    builtin: Option<String>,
-    cfg: Vec<RunDefCfg>,
-}
-
-impl StartBuiltin {
-    /// Whether it is the built-in that takes a task.
-    fn takes_a_task(&self) -> bool {
-        self.builtin.as_deref() == Some(TAKE_TASK.key)
+/// **The answers the built-in that takes a task is placed with where the seats of each of `roles` start**
+/// ([`start_of`]), as a run would read them there, in the order given — `None` where they start nowhere on
+/// `pic`, or at anything else. Roles starting at the same action read it once.
+fn takes_at(conn: &Connection, pic: &Picture, roles: &[Option<i64>]) -> Result<Vec<Option<Vec<RunDefCfg>>>> {
+    let starts: Vec<Option<&AutomationPlacement>> = roles.iter().map(|&role| start_of(pic, role)).collect();
+    let actions: BTreeSet<i64> = starts.iter().flatten().map(|start| start.action_id).collect();
+    let builtins = read::automation_action_builtins(conn, actions)?;
+    let mut defs: BTreeMap<(i64, Option<i64>), ActionDef> = BTreeMap::new();
+    let mut found = Vec::with_capacity(starts.len());
+    for start in starts {
+        let takes = |start: &&AutomationPlacement| {
+            builtins.get(&start.action_id).is_some_and(|key| key.as_deref() == Some(TAKE_TASK.key))
+        };
+        let Some(start) = start.filter(takes) else {
+            found.push(None);
+            continue;
+        };
+        let def = match defs.entry((start.action_id, start.version)) {
+            std::collections::btree_map::Entry::Occupied(held) => held.into_mut(),
+            std::collections::btree_map::Entry::Vacant(slot) => slot.insert(ActionDef::placed(conn, start)?),
+        };
+        found.push(Some(answers(pic, start, def).into_iter().map(run_def_cfg).collect()));
     }
+    Ok(found)
 }
 
 /// **The roles a run launched from `pic` would start rounds of** — the picture's roles that name a
@@ -3335,15 +3401,11 @@ fn seat(conn: &Connection, automation: &Automation, pic: &Picture, open: &[&Seat
 /// `AMB-D-1130`) — each starts at the built-in that takes a task, with nothing of its role turned up
 /// yet. A launch then makes no run ([`start`]). `false` for no seats at all.
 fn waits_at_every_start(conn: &Connection, project_id: i64, pic: &Picture, open: &[&Seats]) -> Result<bool> {
-    for &s in open {
-        let Some(start) = start_builtin(conn, pic, s.role_id)? else { return Ok(false) };
-        let waits = crate::ops::automation_builtin::waits_now(
-            conn,
-            project_id,
-            &s.roles(),
-            start.builtin.as_deref(),
-            &start.cfg,
-        )?;
+    let roles: Vec<Option<i64>> = open.iter().map(|s| s.role_id).collect();
+    for (s, cfg) in open.iter().zip(takes_at(conn, pic, &roles)?) {
+        let Some(cfg) = cfg else { return Ok(false) };
+        let waits =
+            crate::ops::automation_builtin::waits_now(conn, project_id, &s.roles(), Some(TAKE_TASK.key), &cfg)?;
         if !waits {
             return Ok(false);
         }
@@ -3833,24 +3895,29 @@ pub fn launch_state(conn: &Connection, launch_id: i64) -> Result<LaunchState> {
     };
     // A paused launch takes no task in any role, so none of them waits for the limit.
     let at_limit = launch.status == AutomationLaunchStatus::Running && total.at_limit().is_some();
+    // The roles whose waiting is read, each with the seats it is read for and the order it takes its tasks
+    // in: none for the one set of seats bound to no role, read as the first role's.
+    let drawn: Vec<(i64, Option<i64>, Option<TakeOrder>)> = match on.is_empty() {
+        true => pic.roles().first().map(|role| (role.id, None, None)).into_iter().collect(),
+        false => pic
+            .roles()
+            .iter()
+            .filter(|role| on.contains(&role.id))
+            .map(|role| (role.id, Some(role.id), Some(role.take_order)))
+            .collect(),
+    };
+    let seats: Vec<Option<i64>> = drawn.iter().map(|(_, seat, _)| *seat).collect();
+    let waits: Vec<(i64, RoleWaits, Option<TakeOrder>)> = drawn
+        .into_iter()
+        .zip(RoleWaits::at(conn, &pic, &seats)?)
+        .filter_map(|((role_id, _, order), waits)| Some((role_id, waits?, order)))
+        .collect();
+    let mut waiting_for = RoleWaits::waiting(conn, launch.project_id, &waits, WAITING_NAMED)?;
     let mut roles = Vec::with_capacity(pic.roles().len());
     for (i, role) in pic.roles().iter().enumerate() {
         let Some(headcount) = headcounts.next() else { break };
-        // The seats this role's waiting is read for, and the order it takes its tasks in: none for the
-        // one set of seats bound to no role, read as the first role's.
-        let takes = match () {
-            _ if on.contains(&role.id) => Some((Some(role.id), Some(role.take_order))),
-            _ if on.is_empty() && i == 0 => Some((None, None)),
-            _ => None,
-        };
-        let waits = match takes {
-            Some((seat, order)) => RoleWaits::at(conn, &pic, seat)?.map(|waits| (waits, order)),
-            None => None,
-        };
-        let RoleWaiting { waiting, first_waiting, held_back, awaits_person } = match waits {
-            Some((waits, order)) => waits.waiting(conn, launch.project_id, role.id, order, WAITING_NAMED)?,
-            None => RoleWaiting { waiting: 0, first_waiting: Vec::new(), held_back: None, awaits_person: None },
-        };
+        let RoleWaiting { waiting, first_waiting, held_back, awaits_person } =
+            waiting_for.remove(&role.id).unwrap_or_default();
         let seat_free = !headcount.held && headcount.under_way.len() < headcount.headcount as usize;
         let place = ranking.launch.order.iter().position(|&id| id == role.id).unwrap_or(i);
         roles.push(LaunchRoleState {
@@ -3877,13 +3944,6 @@ pub fn launch_state(conn: &Connection, launch_id: i64) -> Result<LaunchState> {
         under_way,
         attention,
     })
-}
-
-/// **The role a task was last passed on to `role_id` from** ([`WaitingWork::Task`]).
-pub(crate) fn passed_from(conn: &Connection, task_id: i64, role_id: i64) -> Result<Option<i64>> {
-    let passes = read::automation_run_passes_of_task(conn, task_id)?;
-    let Some(pass) = passes.iter().find(|p| p.to_role_id == Some(role_id)) else { return Ok(None) };
-    Ok(read::automation_run_task(conn, pass.run_task_id)?.and_then(|round| round.role_id))
 }
 
 /// **Change how many are in one role for this launch alone** — from 1 up to
@@ -10854,7 +10914,7 @@ mod tests {
 
     /// The pending starts `role_id` has, however many.
     fn pending_of(tx: &WriteTx<'_>, role_id: i64) -> usize {
-        read::automation_pending_starts_of_role(tx.conn(), role_id).expect("read").len()
+        read::automation_pending_starts_of_roles(tx.conn(), &[role_id]).expect("read").len()
     }
 
     /// `at` moved on by `seconds`, back where it is negative.

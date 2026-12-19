@@ -11,6 +11,7 @@ use crate::config::Paths;
 use crate::ops::automation_failure::FailureKind;
 use serde_json::{json, Value};
 use std::collections::HashSet;
+use std::sync::OnceLock;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The shape of what this build hands out. Bumped at `2` when `agentCycle` stopped being a list of
@@ -30,6 +31,8 @@ pub fn build() -> Value {
 /// reader of the source recognises. [`build`] is what hands it out, and it retargets that name
 /// first — this is not a second source of truth, it is the one source before that one step.
 fn spec_as_authored() -> Value {
+    #[cfg(test)]
+    SPEC_BUILDS.with(|n| n.set(n.get() + 1));
     json!({
         "amenbo": "A local-first task manager with no central server. You (the AI agent) operate it on the user's behalf.",
         "operating": [
@@ -107,6 +110,13 @@ fn spec_as_authored() -> Value {
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread has built the spec. Per thread, because tests run side by side in
+    /// one process and most of them build it.
+    static SPEC_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The fields of the spec that are lines to **type**, not prose about them: every command's
 /// `examples`, the `inspect` list, and `filterGrammar.example`. Named here because the retarget
 /// below has to know which strings it may rewrite.
@@ -160,8 +170,15 @@ fn retarget(spec: &mut Value, cli: &str) {
 /// It is the prose rule ([`names_a_command`]), not the runnable-line one: help text says `amenbo` for
 /// the product beside `amenbo` the command, and only what follows tells them apart.
 pub fn retarget_prose(text: &str) -> String {
-    let commands = command_words(&spec_as_authored());
-    rewrite(text, Paths::command_name(), |after| names_a_command(after, &commands))
+    rewrite(text, Paths::command_name(), |after| names_a_command(after, authored_command_words()))
+}
+
+/// [`command_words`] of the spec as authored, built once per process. [`retarget_prose`] is called
+/// for every help string the CLI holds, on every start, and the whole spec is too expensive to build
+/// for each one. The spec is fixed at compile time, so the list never goes stale.
+fn authored_command_words() -> &'static HashSet<String> {
+    static WORDS: OnceLock<HashSet<String>> = OnceLock::new();
+    WORDS.get_or_init(|| command_words(&spec_as_authored()))
 }
 
 /// A command name that is a plain English noun as often as it is a command, and so cannot be read as
@@ -3429,8 +3446,7 @@ mod tests {
     /// held here, on the dev spelling, where the two spellings differ.
     #[test]
     fn retargeting_help_prose_moves_commands_and_flags_only() {
-        let commands = command_words(&spec_as_authored());
-        let dev = |text: &str| rewrite(text, Paths::DEV_APP_NAME, |a| names_a_command(a, &commands));
+        let dev = |text: &str| rewrite(text, Paths::DEV_APP_NAME, |a| names_a_command(a, authored_command_words()));
 
         assert_eq!(dev("run `amenbo lint` on every commit"), "run `amenbo-dev lint` on every commit");
         // A global flag may sit ahead of the subcommand, putting a dash where the command word goes.
@@ -3444,6 +3460,25 @@ mod tests {
         // A command word that doubles as a plain noun is not read as a command (NOT_A_COMMAND_IN_PROSE).
         assert_eq!(dev("a minimum amenbo version"), "a minimum amenbo version");
         assert_eq!(dev("the store amenbo-dev keeps"), "the store amenbo-dev keeps");
+    }
+
+    /// The CLI rewords hundreds of help strings on every start, so the spec behind the rule may be
+    /// built once for all of them, not once for each.
+    #[test]
+    fn retargeting_help_prose_builds_the_spec_at_most_once() {
+        let builds = || SPEC_BUILDS.with(|n| n.get());
+
+        let start = builds();
+        for _ in 0..300 {
+            retarget_prose("run `amenbo lint` on every commit");
+        }
+        let built = builds() - start;
+        assert!(built <= 1, "300 help strings built the spec {built} times");
+
+        // The counter does count, and the list that is kept is the one the spec gives.
+        let start = builds();
+        assert_eq!(authored_command_words(), &command_words(&spec_as_authored()));
+        assert_eq!(builds() - start, 1);
     }
 
     /// The entry point must teach how to explore — narrow, list, then open the few that matter. Lose

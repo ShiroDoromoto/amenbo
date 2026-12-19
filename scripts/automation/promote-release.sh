@@ -2,9 +2,9 @@
 # promote-release.sh — a script step: promote a release from prerelease to latest, and see that what
 # the latest release serves points at it.
 #
-# It is run after a person has said go; asking is not this script's. It dispatches promote-manual.yml
-# on main for `v<version>` and waits for that run with `watch-ci.sh dispatch`. Then it fetches
-# `latest.json` and `latest-tauri.json` from the latest release, past any cache, and checks:
+# It dispatches promote-manual.yml on main for `v<version>` and waits for that run with
+# `watch-ci.sh dispatch`. Then it fetches `latest.json` and
+# `latest-tauri.json` from the latest release, past any cache, and checks:
 #
 #   latest.json        `version` is the version, and each of the six keys below in its `assets` is
 #                      a url that answers 200: macos-arm64-pkg, macos-x64-pkg, windows-x64-exe,

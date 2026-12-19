@@ -177,3 +177,20 @@ RED_OUTPUT="結果"
 leave_red() {
     leave "$RED_EXIT" "$(jq -n --arg k "$RED_OUTPUT" --arg f "$1" '{($k): $f}')" "$2"
 }
+
+# The version the latest release serves, without the leading `v`, or the step stops. It is the release and
+# not the newest tag: a tag whose release was never promoted has not been handed out.
+released_version() {
+    local tag
+    tag=$(gh release view -R "$repo" --json tagName --jq .tagName) || die "latest のリリースを読めませんでした"
+    [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "latest のリリースのタグ \"$tag\" がバージョンではありません"
+    echo "${tag#v}"
+}
+
+# The task's worktree, as an input carries it, or the step stops.
+input_worktree() {
+    local worktree
+    worktree=$(input worktree)
+    [ -n "$worktree" ] && [ -d "$worktree" ] || die "入力に worktree のフォルダがありません：\"$worktree\""
+    echo "$worktree"
+}

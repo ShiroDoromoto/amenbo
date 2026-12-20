@@ -61,41 +61,50 @@ export const WORKSPACES = [
   { dir: 'app/src-tauri', lockfile: 'app/src-tauri/Cargo.lock', roots: ['amenbo-app'] },
 ]
 
+// Two sqlcipher-src versions are in the graph: libsqlite3-sys builds the first, and sqlite-wasm-rs (its
+// dependency on wasm targets) carries the second. Both are listed because every target is followed.
+const SQLCIPHER_VERSIONS = [
+  '421.0.0+sqlcipher-4.21.0-sqlite-3.54.1-libtomcrypt-1.18.2',
+  '422.0.0+sqlcipher-4.22.0-sqlite-3.55.0-libtomcrypt-1.18.2',
+]
+
 // Third-party sources compiled into the binaries that no crate declares. Keyed by the crate that
 // carries them and its exact version: the license of vendored C code is a fact about those sources,
 // so it is re-read whenever they change. `files` are paths inside the crate whose text is reproduced;
 // `statement` is used where upstream has no license file, with `evidence` pinning the source line
 // it was copied from.
 export const BUNDLED_SOURCES = [
-  {
-    crate: 'sqlcipher-src',
-    version: '420.0.0+sqlcipher-4.20.0-sqlite-3.54.1-libtomcrypt-1.18.2',
-    component: 'SQLCipher',
-    license: 'BSD-3-Clause',
-    files: ['sqlcipher/LICENSE-sqlcipher'],
-  },
-  {
-    crate: 'sqlcipher-src',
-    version: '420.0.0+sqlcipher-4.20.0-sqlite-3.54.1-libtomcrypt-1.18.2',
-    component: 'SQLite (inside the SQLCipher amalgamation)',
-    license: 'blessing (public domain)',
-    evidence: { file: 'sqlcipher/sqlcipher.c', contains: 'The author disclaims copyright to this source code.' },
-    statement: [
-      'The author disclaims copyright to this source code.  In place of',
-      'a legal notice, here is a blessing:',
-      '',
-      '   May you do good and not evil.',
-      '   May you find forgiveness for yourself and forgive others.',
-      '   May you share freely, never taking more than you give.',
-    ].join('\n'),
-  },
-  {
-    crate: 'sqlcipher-src',
-    version: '420.0.0+sqlcipher-4.20.0-sqlite-3.54.1-libtomcrypt-1.18.2',
-    component: 'LibTomCrypt',
-    license: 'public domain or WTFPL',
-    files: ['sqlcipher/LICENSE-libtomcrypt'],
-  },
+  ...SQLCIPHER_VERSIONS.flatMap((version) => [
+    {
+      crate: 'sqlcipher-src',
+      version,
+      component: 'SQLCipher',
+      license: 'BSD-3-Clause',
+      files: ['sqlcipher/LICENSE-sqlcipher'],
+    },
+    {
+      crate: 'sqlcipher-src',
+      version,
+      component: 'SQLite (inside the SQLCipher amalgamation)',
+      license: 'blessing (public domain)',
+      evidence: { file: 'sqlcipher/sqlcipher.c', contains: 'The author disclaims copyright to this source code.' },
+      statement: [
+        'The author disclaims copyright to this source code.  In place of',
+        'a legal notice, here is a blessing:',
+        '',
+        '   May you do good and not evil.',
+        '   May you find forgiveness for yourself and forgive others.',
+        '   May you share freely, never taking more than you give.',
+      ].join('\n'),
+    },
+    {
+      crate: 'sqlcipher-src',
+      version,
+      component: 'LibTomCrypt',
+      license: 'public domain or WTFPL',
+      files: ['sqlcipher/LICENSE-libtomcrypt'],
+    },
+  ]),
   {
     crate: 'openssl-src',
     version: '300.6.1+3.6.3',
@@ -236,26 +245,32 @@ export function render(packages, { read, files, table = BUNDLED_SOURCES, npm = [
     '',
   )
 
-  // Bundled sources first: they are the part no crate declares.
+  // Bundled sources first: they are the part no crate declares. Two versions of a carrier that say the
+  // same thing are written once.
   out('='.repeat(78), 'Sources compiled into the binaries from inside a Rust crate', '='.repeat(78), '')
   const byName = new Map([...packages].map((p) => [`${p.name}@${p.version}`, p]))
+  const written = new Set()
   for (const entry of table) {
     const pkg = byName.get(`${entry.crate}@${entry.version}`)
     if (!pkg) refuse(`${entry.crate}@${entry.version} (BUNDLED_SOURCES) is not shipped`)
     const dir = dirname(pkg.manifest_path)
-    out(`${entry.component} — ${entry.license}, vendored by the ${entry.crate} crate`, '-'.repeat(78), '')
+    const block = [`${entry.component} — ${entry.license}, vendored by the ${entry.crate} crate`, '-'.repeat(78), '']
     if (entry.statement) {
       const source = read(join(dir, entry.evidence.file))
       if (source === null || !source.includes(entry.evidence.contains)) {
         refuse(`${entry.crate}@${entry.version}: ${entry.evidence.file} no longer says "${entry.evidence.contains}"`)
       }
-      out(entry.statement, '')
+      block.push(entry.statement, '')
     }
     for (const f of entry.files ?? []) {
       const text = read(join(dir, f))
       if (text === null) refuse(`${entry.crate}@${entry.version} has no ${f} — the vendored sources moved; update BUNDLED_SOURCES`)
-      out(normalize(text), '')
+      block.push(normalize(text), '')
     }
+    const key = block.join('\n')
+    if (written.has(key)) continue
+    written.add(key)
+    out(...block)
   }
 
   const crates = [...packages].map((p) => ({

@@ -74,6 +74,10 @@ beforeEach(() => {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
+  // jsdom throws when asked to capture a pointer it never saw pressed, and these presses are synthetic.
+  Element.prototype.setPointerCapture = () => {};
+  Element.prototype.releasePointerCapture = () => {};
+  Element.prototype.hasPointerCapture = () => false;
   act(() => {
     root.render(createElement(Sidebar, {
       nav: { type: "view", id: "inbox" },

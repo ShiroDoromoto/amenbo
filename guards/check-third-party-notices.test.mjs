@@ -128,6 +128,16 @@ test('vendored texts lead, and identical crate texts are written once', () => {
   assert.equal(out.match(/MIT text/g).length, 1)
 })
 
+test('two versions of a carrier are written once when their texts agree, and both when they differ', () => {
+  const table = [TABLE[0], { ...TABLE[0], version: '301.0.0' }]
+  const packages = shipped(['openssl-src', '300.0.0'], ['openssl-src', '301.0.0'])
+  const second = '/reg/openssl-src-301.0.0/openssl/LICENSE.txt'
+  const count = (text) =>
+    render(packages, { read: (p) => (p === second ? text : read(p)), files, table }).match(/vendored by the openssl-src crate/g).length
+  assert.equal(count('Apache License\nVersion 2.0\n'), 1)
+  assert.equal(count('Another License\n'), 2)
+})
+
 test('a vendored license file that moved stops the generator', () => {
   const moved = { ...TABLE[0], files: ['openssl/LICENSE'] }
   assert.throws(() => render(shipped(['openssl-src', '300.0.0']), { read, files, table: [moved] }), NoticeError)

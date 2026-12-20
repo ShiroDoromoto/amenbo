@@ -94,7 +94,7 @@ beforeEach(() => {
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
-  // jsdom has no pointer capture at all; the gesture only ever asks for it and gives it back.
+  // jsdom throws when asked to capture a pointer it never saw pressed, and these presses are synthetic.
   Element.prototype.setPointerCapture = () => {};
   Element.prototype.releasePointerCapture = () => {};
   Element.prototype.hasPointerCapture = () => false;

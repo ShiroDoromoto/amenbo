@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "amenbo-static-host"
-version = "58.0.0"
+version = "58.0.1"
 
 [[package]]
 name = "amenbo-verify-cli"

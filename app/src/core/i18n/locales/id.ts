@@ -62,6 +62,8 @@ export const id: Translation = {
     "projset.archiveHint": "Mengarsipkan berarti menghilangkannya dari daftar di bilah sisi (bisa dikeluarkan kapan saja).",
     "projset.delete": "Hapus proyek",
     "projset.deleteHint": "Menghapus proyek beserta seluruh tugasnya (pakai Arsipkan jika ingin menyimpannya).",
+    "projset.deleteFailed": "Proyek tidak dapat dihapus.",
+    "projset.deleteFailedWhy": "Proyek tidak dapat dihapus: {reason}",
     "projset.confirmArchive": "Arsipkan proyek “{name}”?",
     "projset.confirmUnarchive": "Keluarkan proyek “{name}” dari arsip?",
     "projset.confirmDelete": "Hapus proyek “{name}”? Seluruh tugasnya ikut terhapus.",

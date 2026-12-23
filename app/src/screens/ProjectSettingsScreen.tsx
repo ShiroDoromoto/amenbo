@@ -15,7 +15,7 @@ import { inTauri } from "../core/snapshot";
 import { invoke } from "../core/ipc";
 import { revealLabelKey } from "../core/platform";
 import { confirmDialog } from "../core/dialog";
-import { errText, t, tf, viewLabel } from "../core/i18n";
+import { errReason, errText, t, tf, viewLabel } from "../core/i18n";
 import { inkOn } from "../core/ink";
 import type { AgentHookRequestsDto, BoundFolderDto, ProjectSettingsDto, WakeDto } from "../bindings/bindings";
 import { asTyped } from "../core/keys";
@@ -49,6 +49,8 @@ export function ProjectSettingsScreen({
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A failed delete is said beside the delete button, apart from the form's own error above Save.
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -154,12 +156,15 @@ export function ProjectSettingsScreen({
   const remove = async () => {
     const ok = await confirmDialog(tf("projset.confirmDelete", { name: loaded.name }));
     if (!ok) return;
-    setBusy(true); setError(null);
+    setBusy(true); setDeleteError(null);
     try {
       await deleteProject(projectId);
       onGone();
     } catch (e) {
-      setError(errText(e));
+      // Never the English the command carries: the reason where the dictionary can write it, else
+      // only that the delete failed.
+      const reason = errReason(e);
+      setDeleteError(reason ? tf("projset.deleteFailedWhy", { reason }) : t("projset.deleteFailed"));
       setBusy(false);
     }
   };
@@ -269,6 +274,7 @@ export function ProjectSettingsScreen({
                   <Icon name="trash" /> {t("projset.delete")}
                 </button>
               </div>
+              {deleteError && <ErrorNote>{deleteError}</ErrorNote>}
             </div>
           </div>
         </div>

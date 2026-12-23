@@ -59,6 +59,8 @@ export const tr: Translation = {
     "projset.archiveHint": "Arşivlemek onu kenar çubuğundaki listeden çıkarır (istediğiniz zaman geri alabilirsiniz).",
     "projset.delete": "Projeyi sil",
     "projset.deleteHint": "Projeyi ve içindeki bütün işleri siler (saklamak istiyorsanız Arşivle'yi kullanın).",
+    "projset.deleteFailed": "Proje silinemedi.",
+    "projset.deleteFailedWhy": "Proje silinemedi: {reason}",
     "projset.confirmArchive": "“{name}” projesi arşivlensin mi?",
     "projset.confirmUnarchive": "“{name}” projesi arşivden çıkarılsın mı?",
     "projset.confirmDelete": "“{name}” projesi silinsin mi? İçindeki bütün işler de silinir.",

@@ -62,6 +62,8 @@ export const th: Translation = {
     "projset.archiveHint": "การเก็บเข้าคลังคือเอาออกจากรายการในแถบข้าง (เอากลับออกมาเมื่อไรก็ได้)",
     "projset.delete": "ลบโปรเจกต์",
     "projset.deleteHint": "ลบโปรเจกต์พร้อมงานทั้งหมดของมัน (ถ้าอยากเก็บไว้ให้ใช้เก็บเข้าคลัง)",
+    "projset.deleteFailed": "ลบโปรเจกต์ไม่สำเร็จ",
+    "projset.deleteFailedWhy": "ลบโปรเจกต์ไม่สำเร็จ: {reason}",
     "projset.confirmArchive": "เก็บโปรเจกต์ “{name}” เข้าคลังไหม",
     "projset.confirmUnarchive": "เอาโปรเจกต์ “{name}” ออกจากคลังไหม",
     "projset.confirmDelete": "ลบโปรเจกต์ “{name}” ไหม งานทั้งหมดของมันจะถูกลบไปด้วย",

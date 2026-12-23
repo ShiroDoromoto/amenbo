@@ -60,6 +60,8 @@ export const zhHans: Translation = {
     "projset.archiveHint": "归档后会从侧边栏列表中移除（随时可以取消归档）。",
     "projset.delete": "删除项目",
     "projset.deleteHint": "会删除项目及其全部任务（想保留就用归档）。",
+    "projset.deleteFailed": "无法删除项目。",
+    "projset.deleteFailedWhy": "无法删除项目：{reason}",
     "projset.confirmArchive": "归档项目“{name}”？",
     "projset.confirmUnarchive": "取消归档项目“{name}”？",
     "projset.confirmDelete": "删除项目“{name}”？它的全部任务也会一并删除。",

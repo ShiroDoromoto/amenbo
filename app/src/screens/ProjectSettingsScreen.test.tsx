@@ -35,6 +35,8 @@ const hoisted = vi.hoisted(() => ({
   icon: null as string | null,
   /** What `updateProject` was handed, in order — the patch itself, not just the name of the write. */
   patches: [] as Array<Record<string, unknown>>,
+  /** What `deleteProject` rejects with — undefined for a delete that goes through. */
+  deleteFails: undefined as unknown,
 }));
 
 // The device's own answers go by the command seam rather than through `mutations`: which agent a
@@ -74,7 +76,10 @@ vi.mock("../core/mutations", () => {
       hoisted.patches.push(patch);
       return Promise.resolve();
     },
-    deleteProject: record("deleteProject"),
+    deleteProject: (projectId: number) => {
+      hoisted.calls.push(["deleteProject", projectId]);
+      return hoisted.deleteFails === undefined ? Promise.resolve() : Promise.reject(hoisted.deleteFails);
+    },
     setProjectArchived: record("setProjectArchived"),
     fetchAgentHookConsent: () => Promise.resolve(hoisted.consent),
     fetchAgentHookProjectWiring: () => Promise.resolve(hoisted.waiting),
@@ -92,7 +97,7 @@ vi.mock("../core/mutations", () => {
 });
 
 import { ProjectSettingsScreen } from "./ProjectSettingsScreen";
-import { t, tf } from "../core/i18n";
+import { errText, t, tf } from "../core/i18n";
 import { revealLabelKey } from "../core/platform";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -135,6 +140,7 @@ beforeEach(() => {
   hoisted.sent.length = 0;
   hoisted.icon = null;
   hoisted.patches.length = 0;
+  hoisted.deleteFails = undefined;
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -538,5 +544,54 @@ describe("the image a project shows for itself", () => {
     await render([]);
     expect(button(iconRow(), t("projset.iconClear"))).toBeUndefined();
     expect(iconRow().textContent).toContain("検");
+  });
+});
+
+// A failed delete was said above the general section's Save, and in the English the command carries —
+// far from the button that was pressed, and in words the reader may not read.
+describe("a delete that fails", () => {
+  /** The section a heading heads (`.settings__section`). */
+  const section = (heading: string) =>
+    Array.from(container.querySelectorAll(".settings__h"))
+      .find((h) => h.textContent === heading)!
+      .closest(".settings__section") as HTMLElement;
+
+  async function pressDelete() {
+    await act(async () => {
+      button(section(t("projset.danger")), t("projset.delete"))!.click();
+      await new Promise((r) => setTimeout(r, 0));
+    });
+  }
+
+  it("is said beside the delete button, and not above Save", async () => {
+    const refusal = { code: "store_busy", message_en: "store is busy" };
+    hoisted.deleteFails = refusal;
+    await render([]);
+    await pressDelete();
+
+    expect(warnings(section(t("projset.danger")))).toEqual([
+      tf("projset.deleteFailedWhy", { reason: errText(refusal) }),
+    ]);
+    expect(warnings(section(t("projset.general")))).toEqual([]);
+  });
+
+  it("does not show the English the command carries where the dictionary has no sentence for its code", async () => {
+    hoisted.deleteFails = { code: "invalid_value", message_en: "automation 3 is still running" };
+    await render([]);
+    await pressDelete();
+
+    const said = warnings(section(t("projset.danger")));
+    expect(said).toEqual([t("projset.deleteFailed")]);
+    expect(said.join("")).not.toContain("automation 3 is still running");
+  });
+
+  it("clears what it said once a later delete is pressed", async () => {
+    hoisted.deleteFails = { code: "invalid_value", message_en: "x" };
+    await render([]);
+    await pressDelete();
+    hoisted.deleteFails = undefined;
+    await pressDelete();
+
+    expect(warnings(section(t("projset.danger")))).toEqual([]);
   });
 });

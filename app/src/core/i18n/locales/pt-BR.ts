@@ -63,6 +63,8 @@ export const ptBR: Translation = {
     "projset.archiveHint": "Ao arquivar, ele sai da lista lateral (você pode desarquivar quando quiser).",
     "projset.delete": "Excluir o projeto",
     "projset.deleteHint": "Exclui o projeto e todas as suas tarefas (use Arquivar se quiser mantê-las).",
+    "projset.deleteFailed": "Não foi possível excluir o projeto.",
+    "projset.deleteFailedWhy": "Não foi possível excluir o projeto: {reason}",
     "projset.confirmArchive": "Arquivar o projeto “{name}”?",
     "projset.confirmUnarchive": "Desarquivar o projeto “{name}”?",
     "projset.confirmDelete": "Excluir o projeto “{name}”? Todas as suas tarefas também são excluídas.",

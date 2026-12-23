@@ -59,6 +59,8 @@ export const nl: Translation = {
     "projset.archiveHint": "Archiveren haalt het uit de lijst in de zijbalk (je kunt het altijd terughalen).",
     "projset.delete": "Project verwijderen",
     "projset.deleteHint": "Verwijdert het project met al zijn taken (wil je ze bewaren, archiveer het dan).",
+    "projset.deleteFailed": "Het project kon niet worden verwijderd.",
+    "projset.deleteFailedWhy": "Het project kon niet worden verwijderd: {reason}",
     "projset.confirmArchive": "Project “{name}” archiveren?",
     "projset.confirmUnarchive": "Project “{name}” uit het archief halen?",
     "projset.confirmDelete": "Project “{name}” verwijderen? Al zijn taken gaan mee.",

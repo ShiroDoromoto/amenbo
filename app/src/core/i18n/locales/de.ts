@@ -59,6 +59,8 @@ export const de: Translation = {
     "projset.archiveHint": "Beim Archivieren verschwindet es aus der Seitenleiste (du kannst es jederzeit zurückholen).",
     "projset.delete": "Projekt löschen",
     "projset.deleteHint": "Löscht das Projekt und alle seine Aufgaben (nimm Archivieren, wenn du sie behalten willst).",
+    "projset.deleteFailed": "Das Projekt konnte nicht gelöscht werden.",
+    "projset.deleteFailedWhy": "Das Projekt konnte nicht gelöscht werden: {reason}",
     "projset.confirmArchive": "Projekt „{name}“ archivieren?",
     "projset.confirmUnarchive": "Projekt „{name}“ aus dem Archiv holen?",
     "projset.confirmDelete": "Projekt „{name}“ löschen? Alle seine Aufgaben werden ebenfalls gelöscht.",

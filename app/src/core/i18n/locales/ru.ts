@@ -62,6 +62,8 @@ export const ru: Translation = {
     "projset.archiveHint": "После отправки в архив проект исчезает из боковой панели (вернуть можно в любой момент).",
     "projset.delete": "Удалить проект",
     "projset.deleteHint": "Удаляет проект и все его задачи (если хотите их сохранить, отправьте проект в архив).",
+    "projset.deleteFailed": "Не удалось удалить проект.",
+    "projset.deleteFailedWhy": "Не удалось удалить проект: {reason}",
     "projset.confirmArchive": "Отправить проект «{name}» в архив?",
     "projset.confirmUnarchive": "Вернуть проект «{name}» из архива?",
     "projset.confirmDelete": "Удалить проект «{name}»? Все его задачи тоже будут удалены.",

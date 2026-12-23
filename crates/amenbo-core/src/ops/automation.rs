@@ -57,7 +57,7 @@ use crate::model::{
     MAX_TRIGGER_DATA_BYTES,
     MIN_TRIGGER_EVERY_MINUTES,
 };
-use crate::ops::automation_builtin_split::{refuse_unmatched, SPLIT_BY_VALUE, UNMATCHED};
+use crate::ops::automation_builtin_split::{refuse_unmatched, SPLIT_BY_DIM, SPLIT_BY_VALUE, UNMATCHED};
 use crate::ops::{automation_builtin, automation_builtin_make, automation_run, emit_create, emit_update, place, Position};
 use crate::store_engine::{read, record, WriteTx};
 use crate::time::Timestamp;
@@ -176,8 +176,13 @@ enum Def {
 ///
 /// **The built-in that splits by its input is the one a person writes on** (`AMB-D-1234`): its ways out
 /// are the values it chooses between, so its action takes [`Rewrite::Exits`] — a way out added, renamed,
-/// moved or deleted — and [`Rewrite::Around`], what is not its definition. What it does, its input and
-/// the step inside it stay Amenbo's.
+/// moved or deleted — [`Rewrite::Around`], what is not its definition, and [`Rewrite::Delete`]. What it
+/// does, its input and the step inside it stay Amenbo's.
+///
+/// **The built-in that splits by a dimension is deleted with its project** (`AMB-D-133`): its action is
+/// written into the axis's project library, so it takes [`Rewrite::Delete`] and nothing else — what it
+/// does, its ways out, its name and its versions stay Amenbo's. A built-in in the library every project
+/// shares is not deleted.
 ///
 /// **An automation kept only to be written out is not rewritten either**
 /// ([`Automation::export_only`]). Nothing turns it into the present shape, and editing it in place would
@@ -197,9 +202,11 @@ enum Rewrite {
     Insides,
     /// A way out of the action itself, added, renamed, moved or deleted.
     Exits,
-    /// What is not its definition: its name and note, saving it, going back to a version, pointing a
-    /// placement at one, and deleting it.
+    /// What is not its definition: its name and note, saving it, going back to a version, and pointing
+    /// a placement at one.
     Around,
+    /// Deleting it whole.
+    Delete,
 }
 
 /// [`rewritable`], for a write that does `what`.
@@ -233,8 +240,9 @@ fn rewritable_for(tx: &WriteTx<'_>, def: Def, what: Rewrite) -> Result<()> {
                             action.name
                         )))
                     }
-                    Rewrite::Exits | Rewrite::Around => None,
+                    Rewrite::Exits | Rewrite::Around | Rewrite::Delete => None,
                 },
+                Some(key) if key == SPLIT_BY_DIM.key && what == Rewrite::Delete => None,
                 Some(_) => Some(format!("action '{}'", action.name)),
             }
         }
@@ -1309,7 +1317,7 @@ pub fn action_version_add(tx: &WriteTx<'_>, action_id: i64) -> Result<Automation
 /// that is over is not asked.
 pub fn action_delete(tx: &WriteTx<'_>, id: i64) -> Result<()> {
     let action = live_action(tx, id)?;
-    rewritable_for(tx, Def::Action(id), Rewrite::Around)?;
+    rewritable_for(tx, Def::Action(id), Rewrite::Delete)?;
     let users = read::automation_placement_ids_using_action(tx.conn(), id)?;
     if !users.is_empty() {
         return Err(Error::Invalid(

@@ -558,6 +558,24 @@ mod tests {
         Picture { automation, project, role, split, taker }
     }
 
+    /// **Deleted, and nothing else** — its name stays Amenbo's, and while it stands on a picture the
+    /// delete is refused as for any action. Taken off, it goes.
+    #[test]
+    fn the_split_is_deleted_but_not_renamed() {
+        with_tx(|tx| {
+            let p = picture(tx);
+            let action_id = p.split.action_id;
+            assert!(automation::action_update(tx, action_id, Some("職能で分ける"), None).is_err(), "not renamed");
+            let placed = automation::action_delete(tx, action_id).expect_err("placed");
+            assert_eq!(placed.code(), "invalid_action_still_placed");
+            assert!(read::automation_action(tx.conn(), action_id).expect("read").is_some(), "still there");
+
+            automation::placement_delete(tx, p.split.id).expect("take it off the picture");
+            automation::action_delete(tx, action_id).expect("deleted once nothing stands on it");
+            assert!(read::automation_action(tx.conn(), action_id).expect("read").is_none(), "gone");
+        });
+    }
+
     fn launched(tx: &WriteTx<'_>, automation: &Automation) -> AutomationRun {
         let by = Launcher { startable: None, models: nothing_asked(), default_agent: None, workspace_open: Some(true), by: Some(ActorKind::Ai) };
         launch(tx, automation.id, &by).expect("launch")

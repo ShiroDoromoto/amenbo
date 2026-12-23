@@ -386,6 +386,77 @@ mod tests {
         });
     }
 
+    /// An axis of the project, with two values on it, for the built-in that splits by it.
+    fn mk_axis(tx: &WriteTx<'_>, project: i64) -> i64 {
+        let axis = crate::ops::dimension::add(
+            tx,
+            project,
+            crate::ops::dimension::NewDimension { name: "職能".into(), ..Default::default() },
+        )
+        .unwrap()
+        .id;
+        for value in ["技術", "デザイン"] {
+            crate::ops::dimension::value_add(tx, axis, value, None).unwrap();
+        }
+        axis
+    }
+
+    /// The action of the built-in that splits by a dimension, with its step, its ways out and its
+    /// versions, is gone.
+    fn split_gone(tx: &WriteTx<'_>, action: &crate::model::AutomationAction) {
+        use crate::model::AutomationOwner;
+        let step = action.entry_step_id.expect("the step");
+        assert!(read::automation_action(tx.conn(), action.id).unwrap().is_none(), "the action");
+        assert!(read::automation_action_step(tx.conn(), step).unwrap().is_none(), "its step");
+        assert!(read::automation_exits_of(tx.conn(), AutomationOwner::Action, action.id).unwrap().is_empty());
+        assert!(read::automation_exits_of(tx.conn(), AutomationOwner::Step, step).unwrap().is_empty());
+        assert!(read::automation_action_version_ids(tx.conn(), action.id).unwrap().is_empty(), "its versions");
+    }
+
+    /// The built-in that splits by a dimension is written into the axis's project library, and goes
+    /// with the project like any action there, placed or not.
+    #[test]
+    fn delete_takes_the_split_by_a_dimension_with_it() {
+        with_tx(|tx| {
+            let p = mk_project(tx, "消えるPJ");
+            let axis = mk_axis(tx, p);
+            let automation = crate::ops::automation::add(
+                tx,
+                p,
+                crate::ops::automation::NewAutomation { name: "分ける".into(), ..Default::default() },
+            )
+            .unwrap();
+            let action = crate::ops::automation_builtin_split::action(tx, axis).unwrap();
+            assert_eq!(action.project_id, Some(p), "the axis's project library");
+            let placement = crate::ops::automation::placement_add(tx, automation.id, action.id).unwrap();
+
+            delete(tx, p, crate::model::ActorKind::Ai).unwrap();
+
+            assert!(read::project(tx.conn(), p).unwrap().is_none(), "the project's own row goes");
+            assert!(read::automation(tx.conn(), automation.id).unwrap().is_none());
+            assert!(read::automation_placement(tx.conn(), placement.id).unwrap().is_none());
+            split_gone(tx, &action);
+        });
+    }
+
+    /// Its axis deleted first, the action stays behind with no axis, and still goes with the project.
+    #[test]
+    fn delete_takes_a_split_whose_axis_has_gone() {
+        with_tx(|tx| {
+            let p = mk_project(tx, "消えるPJ");
+            let axis = mk_axis(tx, p);
+            let action = crate::ops::automation_builtin_split::action(tx, axis).unwrap();
+            crate::ops::dimension::delete(tx, axis).unwrap();
+            let left = read::automation_action(tx.conn(), action.id).unwrap().expect("the action stays");
+            assert_eq!(left.builtin_dimension_id, None, "with no axis");
+
+            delete(tx, p, crate::model::ActorKind::Ai).unwrap();
+
+            assert!(read::project(tx.conn(), p).unwrap().is_none(), "the project's own row goes");
+            split_gone(tx, &left);
+        });
+    }
+
     /// A file a step produced hangs off the step execution, which no `REFERENCES` clause looks after
     /// (`attachment` is polymorphic). The sweep takes the row and hands back the blob it pointed at, so
     /// the bytes stop being a GC root.

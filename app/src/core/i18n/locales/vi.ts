@@ -62,6 +62,8 @@ export const vi: Translation = {
     "projset.archiveHint": "Lưu trữ sẽ bỏ nó khỏi danh sách ở thanh bên (lúc nào cũng đưa ra lại được).",
     "projset.delete": "Xoá dự án",
     "projset.deleteHint": "Xoá dự án cùng toàn bộ việc của nó (muốn giữ lại thì dùng Lưu trữ).",
+    "projset.deleteFailed": "Không xoá được dự án.",
+    "projset.deleteFailedWhy": "Không xoá được dự án: {reason}",
     "projset.confirmArchive": "Lưu trữ dự án “{name}”?",
     "projset.confirmUnarchive": "Đưa dự án “{name}” khỏi lưu trữ?",
     "projset.confirmDelete": "Xoá dự án “{name}”? Toàn bộ việc của nó cũng bị xoá.",

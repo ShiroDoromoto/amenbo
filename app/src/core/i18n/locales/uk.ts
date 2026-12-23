@@ -62,6 +62,8 @@ export const uk: Translation = {
     "projset.archiveHint": "Архівування прибирає його зі списку на бічній панелі (повернути можна будь-коли).",
     "projset.delete": "Видалити проєкт",
     "projset.deleteHint": "Видаляє проєкт разом з усіма його завданнями (хочете зберегти — заархівуйте).",
+    "projset.deleteFailed": "Не вдалося видалити проєкт.",
+    "projset.deleteFailedWhy": "Не вдалося видалити проєкт: {reason}",
     "projset.confirmArchive": "Заархівувати проєкт «{name}»?",
     "projset.confirmUnarchive": "Повернути проєкт «{name}» з архіву?",
     "projset.confirmDelete": "Видалити проєкт «{name}»? Усі його завдання також зникнуть.",

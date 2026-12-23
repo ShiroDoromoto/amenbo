@@ -59,6 +59,8 @@ export const ko: Translation = {
     "projset.archiveHint": "보관하면 사이드바 목록에서 사라집니다(언제든 되돌릴 수 있습니다).",
     "projset.delete": "프로젝트 삭제",
     "projset.deleteHint": "프로젝트와 그 안의 모든 작업을 지웁니다(남겨 두려면 보관을 쓰세요).",
+    "projset.deleteFailed": "프로젝트를 지우지 못했습니다.",
+    "projset.deleteFailedWhy": "프로젝트를 지우지 못했습니다: {reason}",
     "projset.confirmArchive": "프로젝트 “{name}”을(를) 보관할까요?",
     "projset.confirmUnarchive": "프로젝트 “{name}”의 보관을 해제할까요?",
     "projset.confirmDelete": "프로젝트 “{name}”을(를) 삭제할까요? 그 안의 모든 작업도 함께 지워집니다.",

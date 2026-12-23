@@ -62,6 +62,8 @@ export const it: Translation = {
     "projset.archiveHint": "Archiviandolo sparisce dall'elenco laterale (puoi toglierlo dall'archivio quando vuoi).",
     "projset.delete": "Elimina il progetto",
     "projset.deleteHint": "Elimina il progetto e tutte le sue attività (usa Archivia se vuoi tenerle).",
+    "projset.deleteFailed": "Impossibile eliminare il progetto.",
+    "projset.deleteFailedWhy": "Impossibile eliminare il progetto: {reason}",
     "projset.confirmArchive": "Archiviare il progetto «{name}»?",
     "projset.confirmUnarchive": "Togliere dall'archivio il progetto «{name}»?",
     "projset.confirmDelete": "Eliminare il progetto «{name}»? Vengono eliminate anche tutte le sue attività.",

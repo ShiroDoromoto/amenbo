@@ -62,6 +62,8 @@ export const es: Translation = {
     "projset.archiveHint": "Al archivarlo desaparece de la lista lateral (puedes desarchivarlo cuando quieras).",
     "projset.delete": "Eliminar el proyecto",
     "projset.deleteHint": "Elimina el proyecto y todas sus tareas (usa Archivar si quieres conservarlas).",
+    "projset.deleteFailed": "No se pudo eliminar el proyecto.",
+    "projset.deleteFailedWhy": "No se pudo eliminar el proyecto: {reason}",
     "projset.confirmArchive": "¿Archivar el proyecto «{name}»?",
     "projset.confirmUnarchive": "¿Desarchivar el proyecto «{name}»?",
     "projset.confirmDelete": "¿Eliminar el proyecto «{name}»? También se eliminan todas sus tareas.",

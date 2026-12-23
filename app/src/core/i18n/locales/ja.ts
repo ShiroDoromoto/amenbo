@@ -59,6 +59,8 @@ export const ja: Translation = {
     "projset.archiveHint": "アーカイブするとサイドバーの一覧から外れます（いつでも解除できます）。",
     "projset.delete": "プロジェクトを削除",
     "projset.deleteHint": "プロジェクトを削除します。属していたタスクもまとめて削除されます（残したい場合はアーカイブを使ってください）。",
+    "projset.deleteFailed": "プロジェクトを削除できませんでした。",
+    "projset.deleteFailedWhy": "プロジェクトを削除できませんでした：{reason}",
     "projset.confirmArchive": "プロジェクト『{name}』をアーカイブしますか？",
     "projset.confirmUnarchive": "プロジェクト『{name}』のアーカイブを解除しますか？",
     "projset.confirmDelete": "プロジェクト『{name}』を削除しますか？属していたタスクもまとめて削除されます。",

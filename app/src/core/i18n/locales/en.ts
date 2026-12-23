@@ -71,6 +71,8 @@ const ui = {
   "projset.archiveHint": "Archiving removes it from the sidebar list (you can unarchive anytime).",
   "projset.delete": "Delete project",
   "projset.deleteHint": "Deletes the project and all of its tasks (use Archive if you want to keep them).",
+  "projset.deleteFailed": "Couldn't delete the project.",
+  "projset.deleteFailedWhy": "Couldn't delete the project: {reason}",
   "projset.confirmArchive": "Archive project “{name}”?",
   "projset.confirmUnarchive": "Unarchive project “{name}”?",
   "projset.confirmDelete": "Delete project “{name}”? All of its tasks are deleted too.",

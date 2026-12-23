@@ -60,6 +60,8 @@ export const zhHant: Translation = {
     "projset.archiveHint": "封存後會從側邊欄清單中移除（隨時可以取消封存）。",
     "projset.delete": "刪除專案",
     "projset.deleteHint": "會刪除專案及其全部任務（想留著就用封存）。",
+    "projset.deleteFailed": "無法刪除專案。",
+    "projset.deleteFailedWhy": "無法刪除專案：{reason}",
     "projset.confirmArchive": "封存專案「{name}」？",
     "projset.confirmUnarchive": "取消封存專案「{name}」？",
     "projset.confirmDelete": "刪除專案「{name}」？它的全部任務也會一併刪除。",

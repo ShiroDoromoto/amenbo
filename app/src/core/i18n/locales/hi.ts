@@ -59,6 +59,8 @@ export const hi: Translation = {
     "projset.archiveHint": "संग्रह करने पर यह साइडबार की सूची से हट जाता है (कभी भी वापस निकाला जा सकता है)।",
     "projset.delete": "प्रोजेक्ट मिटाएँ",
     "projset.deleteHint": "प्रोजेक्ट और उसके सारे काम मिट जाते हैं (रखना है तो संग्रह करें)।",
+    "projset.deleteFailed": "प्रोजेक्ट मिटाया नहीं जा सका।",
+    "projset.deleteFailedWhy": "प्रोजेक्ट मिटाया नहीं जा सका: {reason}",
     "projset.confirmArchive": "प्रोजेक्ट “{name}” संग्रह करें?",
     "projset.confirmUnarchive": "प्रोजेक्ट “{name}” संग्रह से निकालें?",
     "projset.confirmDelete": "प्रोजेक्ट “{name}” मिटाएँ? उसके सारे काम भी मिट जाएँगे।",

@@ -247,8 +247,9 @@ function doctorTemplate(kind: DoctorIssueKind, lang: Lang): DoctorTemplate {
 
 /**
  * Turns an invoke rejection into one human-readable line: a structured `CmdError` is localized by
- * code, a bare string or Error passes through. Every catch site must go through this — `String(e)`
- * would render a CmdError as "[object Object]".
+ * code, a bare string or Error passes through. Every catch site must go through this, or through
+ * `errReason` where it writes its own line instead of the English — `String(e)` would render a
+ * CmdError as "[object Object]".
  *
  * `lang` is named where the caller is not drawing from the snapshot: the talk window resolves its own
  * language and never loads one, so leaving this to `currentLang()` there would answer in the default
@@ -259,6 +260,16 @@ export function errText(e: unknown, lang: Lang = currentLang()): string {
   if (typeof e === "string") return e;
   if (e instanceof Error) return e.message;
   return String(e);
+}
+
+/**
+ * A rejection's reason in the reader's language, or null where the dictionary holds no sentence for
+ * it. `errText` falls back to the English the command carries; a screen that would rather say what
+ * failed in its own words than show that English asks this first, and writes its own line on null.
+ */
+export function errReason(e: unknown, lang: Lang = currentLang()): string | null {
+  if (!isCmdError(e) || !errTemplate(e.code, lang)) return null;
+  return errLabel(e, lang);
 }
 
 /**

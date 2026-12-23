@@ -62,6 +62,8 @@ export const fr: Translation = {
     "projset.archiveHint": "L'archivage le retire de la liste latérale (vous pouvez le désarchiver quand vous voulez).",
     "projset.delete": "Supprimer le projet",
     "projset.deleteHint": "Supprime le projet et toutes ses tâches (utilisez Archiver si vous voulez les garder).",
+    "projset.deleteFailed": "Impossible de supprimer le projet.",
+    "projset.deleteFailedWhy": "Impossible de supprimer le projet : {reason}",
     "projset.confirmArchive": "Archiver le projet « {name} » ?",
     "projset.confirmUnarchive": "Désarchiver le projet « {name} » ?",
     "projset.confirmDelete": "Supprimer le projet « {name} » ? Toutes ses tâches sont supprimées aussi.",

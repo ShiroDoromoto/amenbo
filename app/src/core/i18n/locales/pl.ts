@@ -62,6 +62,8 @@ export const pl: Translation = {
     "projset.archiveHint": "Archiwizacja usuwa go z listy na pasku bocznym (możesz go przywrócić w każdej chwili).",
     "projset.delete": "Usuń projekt",
     "projset.deleteHint": "Usuwa projekt razem ze wszystkimi jego zadaniami (jeśli chcesz je zachować, użyj archiwizacji).",
+    "projset.deleteFailed": "Nie udało się usunąć projektu.",
+    "projset.deleteFailedWhy": "Nie udało się usunąć projektu: {reason}",
     "projset.confirmArchive": "Zarchiwizować projekt „{name}”?",
     "projset.confirmUnarchive": "Przywrócić projekt „{name}” z archiwum?",
     "projset.confirmDelete": "Usunąć projekt „{name}”? Wszystkie jego zadania też znikną.",

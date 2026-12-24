@@ -294,6 +294,8 @@ pub enum DueFilter {
     Week,
     /// No deadline at all.
     None,
+    /// Any deadline, a day or an instant, whether or not it is past.
+    Any,
     /// Due on the named day.
     On(NaiveDate),
     /// Due from the first day through the last, both included, whether or not it is past.
@@ -310,6 +312,7 @@ impl DueFilter {
             "overdue" => DueFilter::Overdue,
             "week" => DueFilter::Week,
             "none" => DueFilter::None,
+            "any" => DueFilter::Any,
             other => match other.split_once("..") {
                 None => DueFilter::On(time::parse_date(other, today)?),
                 Some((from, to)) => {

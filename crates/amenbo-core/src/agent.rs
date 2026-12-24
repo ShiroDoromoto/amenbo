@@ -81,7 +81,7 @@ fn spec_as_authored() -> Value {
             "keys": {
                 "done": ["true", "false", "(closed = done or rejected — not \"was it carried out\")"],
                 "status": ["todo", "in_progress", "done", "blocked", "rejected", "todo,in_progress (comma = any-of)"],
-                "due": ["today", "overdue", "week", "none", "YYYY-MM-DD", "YYYY-MM-DD..YYYY-MM-DD (both days included, past or not)"],
+                "due": ["today", "overdue", "week", "none", "any", "YYYY-MM-DD", "YYYY-MM-DD..YYYY-MM-DD (both days included, past or not)"],
                 "start": ["today", "future", "none"],
                 "priority": ["high", "medium", "low", "none", "high,low (comma = any-of)"],
                 "project": ["<id>", "<name (exact)>", "(human only — an AI's list is already its bound project)"],

@@ -22,7 +22,7 @@ import { addDays, compareDue, scheduleDay } from "./calendar";
 import { DUE_OVERDUE, DUE_TODAY, DUE_TOMORROW, DUE_WINDOWS, type DueCounts } from "./due";
 import { isClosed } from "./status";
 import type { Schedule, TaskCard } from "../mock/types";
-import type { ArchivedProjectDto, AttachmentDto, DecisionCommentDto, MadeInDto, SearchHitDto, SearchResultDto, TaskCommitDto, TaskPageDto, DecisionPageDto, RefTargetDto } from "../bindings/bindings";
+import type { ArchivedProjectDto, AttachmentDto, DecisionCommentDto, MadeInDto, SearchHitDto, SearchResultDto, TaskCommitDto, TaskDependenciesDto, TaskPageDto, DecisionPageDto, RefTargetDto } from "../bindings/bindings";
 
 // "Today" for the browser mock only. On the Tauri path core's today() resolves due:today, so this is unused.
 const TODAY = "2026-06-21";
@@ -92,11 +92,11 @@ export function useTaskPage(q: TaskPageQuery): TaskPage & { loading: boolean } {
 }
 
 /**
- * {@link useTaskPage} for a list turned page by page, and for a board being searched: the last answer stands
- * until the next one arrives, so neither the rows nor the pager blink out between two reads. It stands only
- * within one project and one page size — another project's rows are not an answer about this one, and neither is
- * a count read with `limit: 0`. A read that failed holds nothing either: the rows of an earlier query would pass
- * for its answer.
+ * {@link useTaskPage} for a view turned page by page, or month by month, and for a board being searched: the last
+ * answer stands until the next one arrives, so neither the rows nor the pager blink out between two reads. It
+ * stands only within one project and one page size — another project's rows are not an answer about this one, and
+ * neither is a count read with `limit: 0`. A read that failed holds nothing either: the rows of an earlier query
+ * would pass for its answer.
  */
 export function useHeldTaskPage(q: TaskPageQuery): TaskPage {
   const { data, error } = useQuery<TaskPage>(taskPageKey(q), () => fetchTaskPage(q));
@@ -197,11 +197,11 @@ export function useDecisionSearchIds(
  *
  * A card carries no comment body (only the count), no label and no attachment name, so a client-side
  * substring match reaches two of the five faces the word index carries. The typed text therefore goes to
- * `task_search` — the same match the read-model runs — and comes back as ids: the list and the
- * board hand them to `task_page` ({@link TaskPageQuery.ids}), and the calendar and the timeline narrow the
- * tasks they hold by them. It goes as a term rather than through the page's filter expression: the grammar
- * carries no words at all, and could not carry a phrase if it did — it splits on whitespace, so everything
- * after the first word would be dropped (`AMB-D-449`).
+ * `task_search` — the same match the read-model runs — and comes back as ids: the list, the board and the
+ * calendar hand them to `task_page` ({@link TaskPageQuery.ids}), and the timeline narrows the tasks it holds by
+ * them. It goes as a term rather than through the page's filter expression: the grammar carries no words at
+ * all, and could not carry a phrase if it did — it splits on whitespace, so everything after the first word
+ * would be dropped (`AMB-D-449`).
  *
  * The three states, and the error, are exactly {@link useDecisionSearchIds}'s — see there.
  */
@@ -562,6 +562,32 @@ export function useTaskCommits(taskId: number | null): TaskCommit[] {
   return data ?? [];
 }
 
+/** The tasks on both ends of a task's dependencies, ended ones included (generated DTO). */
+export type TaskDependencies = TaskDependenciesDto;
+
+/** Fetch both ends of a task's dependencies (Tauri: `task_dependencies`; browser: from fixtures, whose
+ *  only record of a dependency is each card's `blockedBy`). */
+export async function fetchTaskDependencies(taskId: number): Promise<TaskDependencies> {
+  if (inTauri()) return invoke<TaskDependenciesDto>("task_dependencies", { taskId });
+  const tasks = getSnapshot().tasks;
+  const linked = (t: TaskCard) => ({ id: t.id, name: t.title, ref: taskRef(t.id), status: t.status });
+  const waitsOn = tasks.find((t) => t.id === taskId)?.blockedBy.map((b) => b.id) ?? [];
+  return {
+    blockers: (await fetchTasksByIds(waitsOn)).map(linked),
+    dependents: tasks.filter((t) => t.blockedBy.some((b) => b.id === taskId)).map(linked),
+  };
+}
+
+/** Subscribing read of both ends of a task's dependencies. Any task write refetches it: a row shows the
+ *  other task's title and status, so the task that changed is usually not the one it is read for. */
+export function useTaskDependencies(taskId: number): TaskDependencies | null {
+  const { data } = useQuery<TaskDependencies>(
+    ["taskDependencies", taskId],
+    () => fetchTaskDependencies(taskId),
+  );
+  return data ?? null;
+}
+
 /** The session a task or a decision was made in (generated DTO) — the pane, and what it was called then. */
 export type MadeIn = MadeInDto;
 
@@ -762,6 +788,8 @@ function assigneeIs(t: TaskCard, value: string): boolean {
 /** The mock's reading of one `due:` value against a task's day (the fixtures' TODAY stands in for the store's). */
 function mockDueMatches(due: Schedule | null, value: string): boolean {
   const day = due ? scheduleDay(due) : "";
+  const span = /^(\S+)\.\.(\S+)$/.exec(value);
+  if (span) return !!day && span[1] <= day && day <= span[2];
   switch (value) {
     case "none": return !day;
     case "today": return day === TODAY;
@@ -785,9 +813,9 @@ function mockMatches(t: TaskCard, q: TaskPageQuery): boolean {
       case "status": if (!anyOf(value, (v) => t.status === v)) return false; break;
       // `done:` asks whether the task is **closed**, not whether it was carried out (`AMB-D-397`).
       case "done": if (isClosed(t.status) !== (value === "true")) return false; break;
-      // The mock's day arms, read against the fixtures' fixed TODAY: the three the due view asks for, and
-      // the "no day at all" one. An arm left unhandled would silently match everything, which reads on
-      // screen as a badge counting the whole backlog.
+      // The mock's day arms: the three the due view asks for, read against the fixtures' fixed TODAY, and
+      // the calendar's two — a span of days, and "no day at all". An arm left unhandled would silently match
+      // everything, which reads on screen as a badge counting the whole backlog.
       case "due": if (!mockDueMatches(t.due, value)) return false; break;
       case "priority": if (!anyOf(value, (v) => (t.priority ?? "none") === v)) return false; break;
       case "assignee": if (!anyOf(value, (v) => assigneeIs(t, v))) return false; break;

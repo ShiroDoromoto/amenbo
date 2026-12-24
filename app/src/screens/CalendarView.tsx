@@ -1,8 +1,8 @@
 import { useState } from "react";
-import type { TaskCard } from "../mock/types";
 import {
-  monthMatrix, groupByDue, todayStr, shiftMonth, dueKind, parseYmd,
+  monthMatrix, gridDueToken, groupByDue, todayStr, shiftMonth, dueKind, parseYmd,
 } from "../core/calendar";
+import { useHeldTaskPage } from "../core/reads";
 import { monthLabel, t, tf, weekdayLabels } from "../core/i18n";
 import { BlockedChips } from "../components/atoms";
 import { isClosed } from "../core/status";
@@ -11,17 +11,24 @@ import { Icon } from "../components/Icon";
 // How many tasks a single day cell will stack; the overflow becomes an "N more" line pointing at the
 // list/detail view. Keeps a month row from growing without bound.
 const DAY_CAP = 3;
-// Cap on the chips laid out in the no-due bucket, so a backlog that is mostly undated stays cheap in the DOM.
+// How many undated tasks the no-due bucket reads and lays out; the rest are only counted, so a backlog that is
+// mostly undated stays cheap.
 const NODUE_CAP = 24;
 
 /**
  * The month-grid calendar view. Tasks with a `due` land in that day's cell; the view can page
  * between months, jump to today, and highlights today's cell. Tasks with no due date go to a
- * dedicated bucket under the grid, since the month grid has nowhere to put them. The caller has
- * already applied the project/filter selection to `tasks`.
+ * dedicated bucket under the grid, since the month grid has nowhere to put them.
+ *
+ * It reads for itself, and only what it draws: the tasks due on the days of the grid, and the head of the
+ * undated ones with their total. Both go to core with the caller's narrowing — the filter chips as `filter`,
+ * the ids a word search found (`null` when nothing was searched) and the task pinned by its number.
  */
-export function CalendarView({ tasks, selectedTaskId, onSelectTask }: {
-  tasks: TaskCard[];
+export function CalendarView({ projectId, filter, ids, pin, selectedTaskId, onSelectTask }: {
+  projectId: number;
+  filter: string;
+  ids: readonly number[] | null;
+  pin: number | null;
   selectedTaskId: number | null;
   onSelectTask: (id: number) => void;
 }) {
@@ -31,8 +38,14 @@ export function CalendarView({ tasks, selectedTaskId, onSelectTask }: {
   const [{ year, month }, setYM] = useState({ year: ty, month: tm - 1 });
 
   const weeks = monthMatrix(year, month);
-  const byDue = groupByDue(tasks);
-  const noDue = tasks.filter((tk) => !tk.due);
+  // Held over a turn of the month: a chip is placed by its own day, so the month before cannot land on a wrong one.
+  const dated = useHeldTaskPage({
+    projectId, filter: `${gridDueToken(weeks)} ${filter}`.trim(), sort: "order", ids, pin,
+  });
+  const noDue = useHeldTaskPage({
+    projectId, filter: `due:none ${filter}`.trim(), sort: "order", limit: NODUE_CAP, ids, pin,
+  });
+  const byDue = groupByDue(dated.tasks);
   const weekdays = weekdayLabels();
 
   const go = (delta: number) => setYM((s) => shiftMonth(s.year, s.month, delta));
@@ -91,10 +104,10 @@ export function CalendarView({ tasks, selectedTaskId, onSelectTask }: {
         })}
       </div>
 
-      {noDue.length > 0 && (
+      {noDue.totalMatched > 0 && (
         <div className="cal__nodue">
-          <span className="cal__nodue-label">{tf("cal.noDue", { n: noDue.length })}</span>
-          {noDue.slice(0, NODUE_CAP).map((tk) => (
+          <span className="cal__nodue-label">{tf("cal.noDue", { n: noDue.totalMatched })}</span>
+          {noDue.tasks.map((tk) => (
             <button
               key={tk.id}
               className={`cal__chip ${tk.id === selectedTaskId ? "cal__chip--selected" : ""}`.trim()}
@@ -106,8 +119,8 @@ export function CalendarView({ tasks, selectedTaskId, onSelectTask }: {
               {tk.title}
             </button>
           ))}
-          {noDue.length > NODUE_CAP && (
-            <span className="cal__more">{tf("cal.more", { n: noDue.length - NODUE_CAP })}</span>
+          {noDue.totalMatched > NODUE_CAP && (
+            <span className="cal__more">{tf("cal.more", { n: noDue.totalMatched - NODUE_CAP })}</span>
           )}
         </div>
       )}

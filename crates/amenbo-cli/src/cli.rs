@@ -3128,7 +3128,7 @@ pub struct TaskFilterArgs {
     /// `taskfilter`: whether it is closed — true | false
     #[arg(long, value_name = "VALUE")]
     pub done: Vec<String>,
-    /// `taskfilter`: when it is due — today | overdue | week | none | YYYY-MM-DD |
+    /// `taskfilter`: when it is due — today | overdue | week | none | any | YYYY-MM-DD |
     /// YYYY-MM-DD..YYYY-MM-DD (both days included)
     #[arg(long, value_name = "VALUE")]
     pub due: Vec<String>,

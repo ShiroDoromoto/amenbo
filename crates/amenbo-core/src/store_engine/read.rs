@@ -384,6 +384,41 @@ pub fn task_count(conn: &Connection, q: &TaskQuery) -> Result<usize> {
     Ok(count.max(0) as usize)
 }
 
+/// **The first and the last day a task `q` matches is due** — `None` when none of them has a deadline.
+/// It covers every match, not a page: `q.sort`, `q.limit` and `q.offset` are not read.
+///
+/// A deadline is `due_on` or `due_at` (`AMB-D-1082`), and the two columns are never compared with each
+/// other as text: each gives its own ends, and an instant counts as the reader's day it falls on.
+pub fn due_span(conn: &Connection, q: &TaskQuery) -> Result<Option<(NaiveDate, NaiveDate)>> {
+    let started = std::time::Instant::now();
+    let scope = [q.reach.project(), q.project_id]
+        .into_iter()
+        .flatten()
+        .map(|pid| Pred::eq(T.project_id, pid));
+    let pred = Pred::all(scope.chain(filter_preds(q)));
+
+    let mut sel = Select::new();
+    let count = sel.count_all();
+    // `NULLIF` keeps the not-yet-written `''` from being the smallest value of a column; over no deadline
+    // at all each end is NULL.
+    let mut end = |of: &str, col: String| sel.expr::<Option<String>>(format!("{of}(NULLIF({col}, ''))"));
+    let on = [end("MIN", T.due_on.to_sql()), end("MAX", T.due_on.to_sql())];
+    let at = [end("MIN", T.due_at.to_sql()), end("MAX", T.due_at.to_sql())];
+    let mut sql = from_tasks(&sel, q);
+    sql.push_where(pred.as_ref());
+
+    let (count, on, at) = conn
+        .query_row(sql.text(), rusqlite::params_from_iter(sql.params()), |r| {
+            Ok((count.get(r)?, [on[0].get(r)?, on[1].get(r)?], [at[0].get(r)?, at[1].get(r)?]))
+        })
+        .map_err(StoreEngineError::from)?;
+    crate::perf::record_count_query("engine.due_span", count.max(0) as usize, started.elapsed());
+    let on = on.iter().flatten().filter_map(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
+    let at = at.iter().flatten().filter_map(|t| crate::time::Timestamp::parse_rfc3339(t)).map(|t| t.local_date());
+    let days: Vec<NaiveDate> = on.chain(at).collect();
+    Ok(days.iter().min().copied().zip(days.iter().max().copied()))
+}
+
 /// **Whether `q` matches any task at all** — one id read, with no count and no order. For a caller
 /// that asks the same question again and again and only needs a yes: a page would count every match
 /// and sort them to hand back the first. `q.sort`, `q.limit` and `q.offset` are not read.
@@ -855,6 +890,7 @@ fn due_pred(due: &DueFilter, today: NaiveDate, now: crate::time::Timestamp) -> P
                 .or(at_within(now, last))
         }
         DueFilter::None => Pred::is_blank(T.due_on).and(Pred::is_blank(T.due_at)),
+        DueFilter::Any => (!Pred::is_blank(T.due_on)).or(at()),
         DueFilter::On(d) => Pred::eq(T.due_on, d.to_string()).or(at_within(day_start(*d), *d)),
         DueFilter::Between(from, to) => Pred::cmp(T.due_on, ">=", from.to_string())
             .and(Pred::cmp(T.due_on, "<=", to.to_string()))
@@ -9548,6 +9584,68 @@ mod tests {
             let in_reach = TaskQuery { reach, ..narrowed(&every, Some(&found), Some(5), "title") };
             assert_eq!(ids(&in_reach), vec![1]);
         }
+    }
+
+    /// The span runs over every match and only the matches, whichever column holds the deadline: the page
+    /// does not cut it, and `ids`, `pin`, the filter, the project and the reach narrow it as they do a list.
+    #[test]
+    fn the_due_span_covers_every_task_the_query_matches() {
+        let e = narrowing_store();
+        let today = crate::time::today();
+        let day = |n| today + Duration::days(n);
+        let start_of = |n| crate::time::local_day_start_utc(day(n)).0;
+        let due_on = |id, n| e.put_record("task", id, &[("due_on", text(&day(n).to_string()))]).unwrap();
+        let due_at = |id, t| {
+            e.put_record("task", id, &[("due_at", text(&crate::time::Timestamp(t).to_rfc3339_z()))]).unwrap()
+        };
+        let every = Filter::default();
+        let span = |q: TaskQuery| due_span(e.conn(), &q).unwrap();
+        let of = |ids: &[i64], pin| span(narrowed(&every, Some(ids), pin, "due"));
+
+        assert_eq!(span(narrowed(&every, None, None, "due")), None, "no task has a deadline");
+
+        // Task 1 has none. The two instants are the first and the last second of the reader's day.
+        due_at(2, start_of(-3));
+        due_on(3, 2);
+        due_at(4, start_of(6) - Duration::seconds(1));
+        due_on(5, 9);
+
+        assert_eq!(span(narrowed(&every, None, None, "due")), Some((day(-3), day(9))));
+        assert_eq!(of(&[3, 5], None), Some((day(2), day(9))), "days alone");
+        assert_eq!(of(&[2, 4], None), Some((day(-3), day(5))), "instants alone, on the reader's day");
+        assert_eq!(of(&[1, 3], None), Some((day(2), day(2))), "one deadline is both ends");
+        assert_eq!(of(&[1], None), None);
+        assert_eq!(of(&[], None), None, "nothing found is nothing spanned");
+        assert_eq!(of(&[3], Some(4)), Some((day(2), day(5))), "the pinned task counts");
+
+        let paged = TaskQuery { limit: Some(1), offset: Some(1), ..narrowed(&every, None, None, "due") };
+        assert_eq!(span(paged), Some((day(-3), day(9))), "a page is not what is spanned");
+        let open = Filter::parse("status:todo", today).unwrap();
+        assert_eq!(span(narrowed(&open, Some(&[3, 4]), None, "due")), Some((day(2), day(2))));
+        let in_project = TaskQuery { project_id: Some(1), ..narrowed(&every, None, None, "due") };
+        assert_eq!(span(in_project), Some((day(-3), day(5))));
+        let in_reach =
+            TaskQuery { reach: crate::reach::Reach::binding(1), ..narrowed(&every, None, None, "due") };
+        assert_eq!(span(in_reach), Some((day(-3), day(5))));
+    }
+
+    /// `due:any` sorted by `due` pages through the tasks that have a deadline, earliest first.
+    #[test]
+    fn tasks_with_a_deadline_are_paged_in_due_order() {
+        let e = narrowing_store();
+        let today = crate::time::today();
+        let at = crate::time::local_day_start_utc(today).to_rfc3339_z();
+        e.put_record("task", 2, &[("due_on", text(&(today + Duration::days(1)).to_string()))]).unwrap();
+        e.put_record("task", 3, &[("due_at", text(&at))]).unwrap();
+        e.put_record("task", 5, &[("due_on", text(&(today - Duration::days(1)).to_string()))]).unwrap();
+        let dated = Filter::parse("due:any", today).unwrap();
+        let page = |offset| {
+            let q = TaskQuery { limit: Some(2), offset: Some(offset), ..narrowed(&dated, None, None, "due") };
+            let page = list_task_ids(e.conn(), &q).unwrap();
+            assert_eq!(page.total_matched, 3);
+            page.ids
+        };
+        assert_eq!((page(0), page(2)), (vec![5, 3], vec![2]));
     }
 
     /// The pinned task leads the first page and is not met again on a later one.

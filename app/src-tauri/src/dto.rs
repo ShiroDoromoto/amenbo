@@ -404,8 +404,9 @@ pub struct DecisionDto {
     pub(crate) updated_at: String,
 }
 
-/// A reference to a task a decision spawned. A [`DecisionRefDto`] plus **status**, so the screen can
-/// answer "is this decision's work finished yet?". Completed ones are muted on the screen side.
+/// A reference to a task from a record tied to it — the decision it came out of, or a task on the
+/// other end of a dependency. A [`TaskRefDto`] plus its ref and **status**, so the screen can say
+/// whether that work is finished without reading the task.
 #[derive(Serialize, TS)]
 #[ts(export, export_to = "../../src/bindings/bindings.ts")]
 #[serde(rename_all = "camelCase")]
@@ -525,8 +526,8 @@ pub struct TaskCardDto {
     /// day arrived, and the creation finished: the reasons
     /// [`amenbo_core::view::ReserveBlocker`] enumerates.
     pub(crate) ready: bool,
-    /// Dependencies: blockers that are not done yet (id + name). Drives the "waiting on X" line in
-    /// the detail pane. Empty means it can be started.
+    /// Dependencies: blockers that are not done yet (id + name). Drives the chip on a card that says
+    /// why it cannot start. The ended ones are in [`TaskDependenciesDto`].
     pub(crate) blocked_by: Vec<TaskRefDto>,
     /// Where the task sits (with the project's display name), so the detail pane's project row
     /// renders from real data. Absent when the task is unplaced (inbox).
@@ -1396,6 +1397,18 @@ pub struct TaskCommitDto {
     pub(crate) sha: String,
     #[ts(type = "\"human\" | \"ai\" | null")]
     pub(crate) created_by_kind: Option<String>,
+}
+
+/// Every task one task is directly tied to by a dependency, **ended or not** — what the detail pane
+/// lists, read for the one task that is open and never carried on a card.
+#[derive(Serialize, Default, TS)]
+#[ts(export, export_to = "../../src/bindings/bindings.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct TaskDependenciesDto {
+    /// The tasks this one waits on, in the order the dependencies were made.
+    pub(crate) blockers: Vec<LinkedTaskRefDto>,
+    /// The tasks that wait on this one, in the same order.
+    pub(crate) dependents: Vec<LinkedTaskRefDto>,
 }
 
 /// The payload of the `data-progress` event: the camelCase DTO of core's

@@ -92,15 +92,16 @@ function closedFromHeads(done: TaskPage, rejected: TaskPage, pin: number | null)
  * The board surface for one project: the view switcher (list/board/…) plus the tasks/decisions tabs. The initial
  * view is the project's default (`project.view`, persisted from the settings screen); switching views from the
  * header is transient and does not rewrite `project.view`. Tasks are fetched one project at a time via task_page
- * (the whole store is never held). The list reads the one page it shows, and the board's closed column its counts
- * and its newest `DONE_COLUMN_CAP` cards, both with the filter chips written into core's query. Everywhere else
- * the chips are layered on client-side (bounded by the size of a project).
+ * (the whole store is never held). The list reads the one page it shows, the calendar the month it shows
+ * (`CalendarView`), and the board's closed column its counts and its newest `DONE_COLUMN_CAP` cards, all with the
+ * filter chips written into core's query. Everywhere else the chips are layered on client-side (bounded by the
+ * size of a project).
  *
  * **The search is core's, not the client's.** A task ref (`AMB-T-<n>`, the bare `#<n>` / `T-<n>`, or — this
  * box reading the task side — a number alone) pins that task without asking core at all. The pin is added
  * rather than substituted (`AMB-D-833`): the query still goes to `task_search`
- * ({@link useTaskSearchIds}) and comes back as the ids to narrow the tasks by — in core's query for the list and
- * the board, client-side for the calendar and the timeline — so a number written in someone's notes reaches
+ * ({@link useTaskSearchIds}) and comes back as the ids to narrow the tasks by — in core's query for the list,
+ * the board and the calendar, client-side for the timeline — so a number written in someone's notes reaches
  * them below the task it names. It has to: the word index spans
  * five faces — title, notes, raw comment bodies, the labels the task was placed on, and the names of what is
  * attached to it — and a card carries only the first two (a comment is a count here, not a body). The term
@@ -217,16 +218,17 @@ export function BoardScreen({
   // column is read as its counts and its first DONE_COLUMN_CAP cards (`closed`, below), and `openRead` holds
   // only what is open. What a search found goes into those reads, and their last answer stands until the next one
   // arrives, so the columns do not blink out between two keystrokes.
-  // The calendar and the timeline draw the closed too, so they read the project whole (`whole`) and match the
-  // search's ids here. The list reads a page of its own (`listRead`, below). A Hook cannot be skipped, so a
-  // read the view does not use asks for the count alone, which is the same read as `projectSize`.
+  // The timeline draws the closed too, so it reads the project whole (`whole`) and matches the search's ids
+  // here. The list and the calendar read for themselves (`listRead`, below, and `CalendarView`). A Hook cannot
+  // be skipped, so a read the view does not use asks for the count alone, which is the same read as
+  // `projectSize`.
   const listing = view === "list";
   const boarding = view === "board";
   const count = { projectId, limit: 0 };
   const openRead = useHeldTaskPage(
     boarding ? { projectId, sort: "order", filter: "done:false", ...searched } : count,
   );
-  const whole = useTaskPage(listing || boarding ? count : { projectId, sort: "order" });
+  const whole = useTaskPage(view === "timeline" ? { projectId, sort: "order" } : count);
   // Whether the project holds anything at all, asked of the store rather than of `openRead`, which
   // is the open part only.
   const { totalMatched: projectSize } = useTaskPage(count);
@@ -299,6 +301,8 @@ export function BoardScreen({
   const closed = closedFromHeads(
     wanted("done") ? doneHead : NO_PAGE, wanted("rejected") ? rejectedHead : NO_PAGE, pinnedId,
   );
+  // The narrowing as core takes it, for the views that read for themselves.
+  const filter = selectionFilter(dims, sel);
   // view=list (the flat list) is read a page at a time: the filter chips, the ids the search found and the
   // pinned task all go to core, and the total comes back beside the rows. The pager resets to the first page
   // when the project, the view, the filters or the search change. While another view is up the read is the
@@ -311,7 +315,7 @@ export function BoardScreen({
   const listRead = useHeldTaskPage(
     listing
       ? {
-          projectId, filter: selectionFilter(dims, sel), sort: "order",
+          projectId, filter, sort: "order",
           limit: listAt.pageSize, offset: listAt.offset, ...searched,
         }
       : count,
@@ -556,7 +560,13 @@ export function BoardScreen({
       )}
 
       {view === "calendar" && (
-        <CalendarView tasks={tasks} selectedTaskId={selectedTaskId} onSelectTask={onSelectTask} />
+        <CalendarView
+          projectId={projectId}
+          filter={filter}
+          {...searched}
+          selectedTaskId={selectedTaskId}
+          onSelectTask={onSelectTask}
+        />
       )}
 
       {view === "timeline" && (

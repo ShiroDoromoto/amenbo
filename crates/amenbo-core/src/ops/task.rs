@@ -1642,6 +1642,9 @@ mod tests {
                 "due:week = today through seven days on, not yet past"
             );
             assert_eq!(matches(tx, "due:none"), vec![undeclared], "due:none = neither a day nor an instant");
+            let mut dated = matches(tx, "");
+            dated.retain(|id| *id != undeclared);
+            assert_eq!(matches(tx, "due:any"), dated, "due:any = a day or an instant, past or not");
 
             // A range holds both of its end days whole, and what is already past with them.
             assert_eq!(

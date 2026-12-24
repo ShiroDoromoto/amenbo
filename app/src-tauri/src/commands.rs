@@ -1553,6 +1553,8 @@ pub fn task_page(
             reach: store.reach(),
             project_id,
             filter: &parsed,
+            ids: None,
+            pin: None,
             sort: &sort,
             today,
             now: Timestamp::now(),

@@ -4885,9 +4885,9 @@ fn facet_display(kind: Option<&str>) -> String {
 /// Everything a GUI task card (`TaskCardDto`) needs, read for a page of ids at once off the indexed
 /// read-model ([`task_card_rows`]) so a page of cards costs O(result) instead of a full-store pass per
 /// tick. What one row carries: the task's placement (absent when it is unplaced), open blockers (id +
-/// title), the live comment count, and the actors with fallback-to-id names. The command layer derives
-/// the top-level project id, `is_mine`/`is_my_other_session`, and `ready` (= `blocked_by` and
-/// `blocked_by_decisions` both empty).
+/// title), the live comment count, the values it is classified by, and the actors with fallback-to-id
+/// names. The command layer derives the top-level project id, `is_mine`/`is_my_other_session`, and
+/// `ready` (= `blocked_by` and `blocked_by_decisions` both empty).
 pub struct TaskCardRow {
     pub id: i64,
     pub title: String,
@@ -4922,6 +4922,10 @@ pub struct TaskCardRow {
     /// The values ordered before the task's own that are not closed yet ([`waiting_on_values`]) — the
     /// fifth premise of `ready`.
     pub waiting_on_values: Vec<crate::view::WaitingOnValue>,
+    /// The `(dimension_id, value_id)` pairs the task is classified by, every value it has on every axis
+    /// ([`dimension_assignments_of_tasks`]). Which axes a card draws, and in what order, is the surface's
+    /// to say.
+    pub dimension_values: Vec<(i64, i64)>,
     /// When the row was written, and when it was last written to (RFC3339 UTC, as stored). Carried for
     /// the reader alone — how long a task has been sitting there is a question nothing else on the card
     /// answers. Never a judgement input: what a face may decide from is an intent column (`AMB-D-372`).
@@ -4938,8 +4942,8 @@ pub fn task_card_row(conn: &Connection, task_id: i64) -> Result<Option<TaskCardR
 /// Hydrate a set of GUI task cards from the read-model (see [`TaskCardRow`]), keyed by task id; an id
 /// no row carries has no entry. Each part of a card is one indexed query over the whole set, so a page
 /// of cards costs a fixed handful of queries however many cards it holds — not a handful per card.
-/// What a card carries in order (blockers by dependency id, decisions by link id) is the order a single
-/// card read gives.
+/// What a card carries in order (blockers by dependency id, decisions by link id, classification values by
+/// assignment id) is the order a single card read gives.
 pub fn task_card_rows(conn: &Connection, task_ids: &[i64]) -> Result<HashMap<i64, TaskCardRow>> {
     let started = std::time::Instant::now();
     const T: col::task::Cols = col::task::of("t");
@@ -4981,6 +4985,7 @@ pub fn task_card_rows(conn: &Connection, task_ids: &[i64]) -> Result<HashMap<i64
                 linked_decisions: Vec::new(),
                 blocked_by_decisions: Vec::new(),
                 waiting_on_values: Vec::new(),
+                dimension_values: Vec::new(),
             };
             Ok((row.id, row))
         })
@@ -4997,6 +5002,7 @@ pub fn task_card_rows(conn: &Connection, task_ids: &[i64]) -> Result<HashMap<i64
     let mut blockers = open_blockers_of(conn, &found)?;
     let mut comments = comment_counts(conn, &found)?;
     let mut waiting = waiting_on_values(conn, found.iter().copied())?;
+    let mut classified = dimension_assignments_of_tasks(conn, &found)?;
 
     // Live links → live decisions, in link-`id` order, each with its `D-n` ref (the reverse of
     // `decision_card_row`'s linked_tasks).
@@ -5039,6 +5045,7 @@ pub fn task_card_rows(conn: &Connection, task_ids: &[i64]) -> Result<HashMap<i64
         row.blocked_by = blockers.remove(task_id).unwrap_or_default();
         row.num_comments = comments.remove(task_id).unwrap_or(0);
         row.waiting_on_values = waiting.remove(task_id).unwrap_or_default();
+        row.dimension_values = classified.remove(task_id).unwrap_or_default();
     }
     crate::perf::record_query("engine.task_card_rows", task_ids.len(), rows.len(), started.elapsed());
     Ok(rows)
@@ -5522,28 +5529,36 @@ fn archived(p: col::project::Cols) -> Pred {
     Pred::eq(p.archived, true)
 }
 
-/// The `(dimension_id, value_id)` assignments a single task carries, one row per dimension it is placed
-/// on — served from the read-model so the GUI detail pane can reflect a task's current axis values. Live
-/// task↔value links to live values only, in `task_dimension_value`-`id` order.
+/// The `(dimension_id, value_id)` assignments a single task carries — served from the read-model so the GUI
+/// detail pane can reflect a task's current axis values. The one-id case of
+/// [`dimension_assignments_of_tasks`].
 pub fn task_dimension_assignments(conn: &Connection, task_id: i64) -> Result<Vec<(i64, i64)>> {
+    Ok(dimension_assignments_of_tasks(conn, &[task_id])?.remove(&task_id).unwrap_or_default())
+}
+
+/// The `(dimension_id, value_id)` assignments each of these tasks carries, by task id — every value it has
+/// on every axis (`AMB-D-826`), read for a page of them at once. Live task↔value links to live values only,
+/// in `task_dimension_value`-`id` order; a task with none has no entry.
+pub fn dimension_assignments_of_tasks(
+    conn: &Connection,
+    task_ids: &[i64],
+) -> Result<HashMap<i64, Vec<(i64, i64)>>> {
     const TV: col::task_dimension_value::Cols = col::task_dimension_value::of("tv");
-    let mut sel = Select::new();
     const V: col::dimension_value::Cols = col::dimension_value::of("v");
-    let (dimension, value) = (sel.col(TV.dimension_id), sel.col(TV.value_id));
+    let mut sel = Select::new();
+    let (task, dimension, value) = (sel.col(TV.task_id), sel.col(TV.dimension_id), sel.col(TV.value_id));
     // The value is joined to drop an assignment whose value is gone, not for a column of its own.
     let mut sql = Sql::from(&sel, TV.table);
     sql.join(V.table, same(V.id, TV.value_id))
-        .push_where(Some(&Pred::eq(TV.task_id, task_id)))
+        .push_where(Some(&among(TV.task_id, task_ids)))
         .order_by([Sort::by(TV.id)]);
     let mut stmt = conn.prepare(sql.text()).map_err(StoreEngineError::from)?;
-    let rows = stmt
-        .query_map(rusqlite::params_from_iter(sql.params()), |r| {
-            Ok((dimension.get(r)?, value.get(r)?))
-        })
-        .map_err(StoreEngineError::from)?
-        .collect::<rusqlite::Result<Vec<(i64, i64)>>>()
-        .map_err(StoreEngineError::from)?;
-    Ok(rows)
+    let mut rows = stmt.query(rusqlite::params_from_iter(sql.params())).map_err(StoreEngineError::from)?;
+    let mut out: HashMap<i64, Vec<(i64, i64)>> = HashMap::new();
+    while let Some(r) = rows.next().map_err(StoreEngineError::from)? {
+        out.entry(task.get(r)?).or_default().push((dimension.get(r)?, value.get(r)?));
+    }
+    Ok(out)
 }
 
 /// What one task is classified as, in words: `(dimension, value)` names, one pair per axis it sits on.
@@ -11068,11 +11083,11 @@ mod tests {
 
     /// `task_card_rows` reads a page of cards in one query per part, and each card it gives back is the
     /// card `task_card_row` gives for that id alone — placement, blockers in dependency order, decisions in
-    /// link order split by settlement, the comment count and the values waited on. An id no row carries
-    /// has no entry, and an empty set reads nothing.
+    /// link order split by settlement, the comment count, the values waited on and every value the task has
+    /// on an axis. An id no row carries has no entry, and an empty set reads nothing.
     #[test]
     fn task_card_rows_reads_each_card_the_way_a_single_read_does() {
-        use crate::model::{ActorKind, DimensionRole, TaskStatus};
+        use crate::model::{ActorKind, DimensionCardinality, DimensionRole, TaskStatus};
         use crate::ops::{comment, decision, dependency, dimension, task};
         use crate::ops::test_support::{mk_project, mk_task_in};
 
@@ -11131,6 +11146,22 @@ mod tests {
         dimension::set(&tx, held, second.id).unwrap();
         dimension::update(&tx, axis.id, None, None, None, None, None, None, None, None, None, Some(true)).unwrap();
 
+        // And it answers a multi-select axis with two values, the later-made one first.
+        let area = dimension::add(
+            &tx,
+            pid,
+            dimension::NewDimension {
+                name: "領域".into(),
+                cardinality: DimensionCardinality::Multi,
+                ..dimension::NewDimension::default()
+            },
+        )
+        .unwrap();
+        let core = dimension::value_add(&tx, area.id, "core", None).unwrap();
+        let gui = dimension::value_add(&tx, area.id, "gui", None).unwrap();
+        dimension::set(&tx, held, gui.id).unwrap();
+        dimension::set(&tx, held, core.id).unwrap();
+
         type Face = (
             Option<(i64, Option<String>, String)>,
             Vec<(i64, String)>,
@@ -11138,6 +11169,7 @@ mod tests {
             Vec<i64>,
             usize,
             Vec<crate::view::WaitingOnValue>,
+            Vec<(i64, i64)>,
             String,
         );
         let face = |r: &TaskCardRow| -> Face {
@@ -11149,6 +11181,7 @@ mod tests {
                 r.blocked_by_decisions.iter().map(|d| d.id).collect(),
                 r.num_comments,
                 r.waiting_on_values.clone(),
+                r.dimension_values.clone(),
                 r.title.clone(),
             )
         };
@@ -11160,6 +11193,8 @@ mod tests {
         for id in [held, plain, inbox] {
             let one = task_card_row(tx.conn(), id).unwrap().unwrap();
             assert_eq!(face(&many[&id]), face(&one), "card {id} reads the same one at a time");
+            let alone = task_dimension_assignments(tx.conn(), id).unwrap();
+            assert_eq!(many[&id].dimension_values, alone, "task {id}'s values");
         }
 
         let card = &many[&held];
@@ -11168,6 +11203,13 @@ mod tests {
         assert_eq!(card.blocked_by_decisions.iter().map(|d| d.id).collect::<Vec<_>>(), vec![open]);
         assert_eq!(card.num_comments, 2);
         assert_eq!(card.waiting_on_values.iter().map(|w| w.value.as_str()).collect::<Vec<_>>(), vec!["v1"]);
+        assert_eq!(
+            card.dimension_values,
+            vec![(axis.id, second.id), (area.id, gui.id), (area.id, core.id)],
+            "every value of a multi-select axis, in the order they were given"
+        );
+        assert_eq!(many[&plain].dimension_values, vec![(axis.id, first.id)]);
+        assert!(many[&inbox].dimension_values.is_empty(), "a task with no values carries none");
         assert!(many[&inbox].placement.is_none(), "an unplaced task has no placement");
         assert_eq!(many[&inbox].num_comments, 1);
         assert_eq!(many[&plain].num_comments, 0);

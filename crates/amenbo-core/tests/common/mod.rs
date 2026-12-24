@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use amenbo_core::model::{
     ActorKind, Database, Decision, DecisionStatus, Dimension, DimensionValue, Priority, Project,
-    Schedule, Task, TaskComment, TaskDimensionValue, TaskStatus, View,
+    Schedule, Task, TaskComment, TaskDependency, TaskDimensionValue, TaskStatus, View,
 };
 use amenbo_core::store_engine::{self, StoreEngine};
 use amenbo_core::query::Filter;
@@ -288,6 +288,80 @@ pub fn seed(bulk: usize) -> Seeded {
     store_engine::record::seed_database(&engine, db).unwrap();
 
     Seeded { engine, project_id, total_tasks, tmp }
+}
+
+/// How many tasks each group of [`seed_grouped`] holds, one waiting on the next.
+const GROUP_TASKS: usize = 4;
+
+/// Seed a project of `groups` groups of open tasks tied by dependencies and as many closed tasks as open
+/// ones — apart from [`seed`], whose open tasks are a fixed few with no dependency among them, so that
+/// here the tasks and the dependencies a grouped page chooses from both grow.
+pub fn seed_grouped(groups: usize) -> Seeded {
+    let (tmp, _) = temp_paths();
+    let mut database = Database::default();
+    let db = &mut database;
+    let now = Timestamp::now();
+    let project_id: i64 = 1;
+    db.projects.push(Project {
+        id: project_id,
+        name: "Grouped".to_string(),
+        default_view: View::Board,
+        order_key: "m".to_string(),
+        created_at: now,
+        updated_at: now,
+        ..Default::default()
+    });
+    let open = groups * GROUP_TASKS;
+    for idx in 0..open * 2 {
+        let id = (idx + 1) as i64;
+        let ended = idx >= open;
+        db.tasks.push(Task {
+            id,
+            title: format!("grouped #{idx}"),
+            status: if ended { TaskStatus::Done } else { TaskStatus::Todo },
+            completed_at: ended.then_some(now),
+            project_id: Some(project_id),
+            order_key: Some(format!("{idx:010}")),
+            created_at: now,
+            updated_at: now,
+            ..Default::default()
+        });
+        if !ended && idx % GROUP_TASKS > 0 {
+            db.task_dependencies.push(TaskDependency {
+                id: (db.task_dependencies.len() + 1) as i64,
+                task_id: id,
+                blocked_by_id: id - 1,
+                created_by_kind: Some(ActorKind::Ai),
+                established_at: Some(now),
+                created_at: now,
+                updated_at: now,
+            });
+        }
+    }
+    let engine = StoreEngine::open_in_memory().unwrap();
+    store_engine::record::seed_database(&engine, db).unwrap();
+    Seeded { engine, project_id, total_tasks: open * 2, tmp }
+}
+
+/// A grouped read, as [`run_grouped`] is handed it.
+pub type GroupedRead =
+    fn(&rusqlite::Connection, &store_engine::GroupedQuery) -> store_engine::Result<store_engine::GroupedPage>;
+
+/// Run a grouped read ([`store_engine::grouped_list_page`] / [`store_engine::grouped_todo_page`]) once for
+/// its first page, with nothing narrowed.
+pub fn run_grouped(s: &Seeded, read: GroupedRead) -> store_engine::GroupedPage {
+    let filter = Filter::parse("", time::today()).unwrap();
+    let q = store_engine::GroupedQuery {
+        reach: amenbo_core::reach::Reach::All,
+        project_id: s.project_id,
+        filter: &filter,
+        ids: None,
+        pin: None,
+        today: time::today(),
+        now: time::Timestamp::now(),
+        offset: 0,
+    };
+    read(s.engine.conn(), &q).unwrap()
 }
 
 /// The GUI mailbox query as a [`amenbo_core::store_engine::TaskQuery`]-ready filter.

@@ -3954,6 +3954,20 @@ pub fn project_dimension_assignments(project_id: i64, dimension_id: i64) -> Resu
         .collect())
 }
 
+/// How many of a project's tasks answer one dimension with one value. The management panel reads it
+/// before removing a value from a required axis, to know whether to ask where the tasks move to.
+#[tauri::command]
+pub fn dimension_value_task_count(project_id: i64, dimension_id: i64, value_id: i64) -> Result<usize, CmdError> {
+    let store = open_store_read()?;
+    let read_model = store.read_model();
+    Ok(amenbo_core::store_engine::read::dimension_value_task_count(
+        read_model.conn(),
+        project_id,
+        dimension_id,
+        value_id,
+    )?)
+}
+
 /// Every decision assignment (`decisionId`→`valueId`) for one project on one dimension, in a single
 /// read — [`project_dimension_assignments`] on the decision side. The decisions tab holds the whole
 /// project's decisions already, so its filters narrow what it has rather than asking core per chip.

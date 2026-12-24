@@ -810,6 +810,71 @@ fn a_board_reads_only_its_own_project_and_only_the_axis_it_asked_for() {
         vec![(t.id, doing.id)],
         "only the requested axis and project's assignments (no neighboring axis, no other project mixed in)"
     );
+    let count = |axis, value| {
+        crate::store_engine::read::dimension_value_task_count(s.engine.conn(), p.id, axis, value).unwrap()
+    };
+    assert_eq!(count(axis.id, doing.id), 1, "the count keeps to the project as the rows do");
+    assert_eq!(count(axis.id, bug.id), 0, "and to the axis: a neighbor's value is not on it");
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// The count of tasks on a value (`dimension_value_task_count`) is the number of rows
+/// `project_dimension_assignments` gives for it, whatever became of the tasks, the value or the axis:
+/// it decides whether the panel asks where a removed value's tasks go, and core refuses the removal over
+/// those same rows.
+#[test]
+fn the_count_on_a_value_is_the_number_of_its_assignments() {
+    use crate::model::{DimensionAppliesTo, DimensionCardinality, DimensionRole};
+    use crate::ops::dimension::NewDimension;
+    use crate::store_engine::read;
+
+    let (mut s, dir) = fresh_store("value-count");
+    let p = s.project_add(project("PJ")).unwrap();
+    let axis = s
+        .dimension_add(
+            p.id,
+            NewDimension {
+                name: "区分".into(),
+                cardinality: DimensionCardinality::Multi,
+                role: DimensionRole::Closable,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let bug = s.dimension_value_add(axis.id, "バグ", None, None).unwrap();
+    let infra = s.dimension_value_add(axis.id, "基盤", None, None).unwrap();
+    let unused = s.dimension_value_add(axis.id, "未使用", None, None).unwrap();
+
+    let unfinished = s.add_task(task("作成途中", Some(p.id))).unwrap();
+    let open = filed(&mut s, task("未着手", Some(p.id)));
+    let done = filed(&mut s, task("完了", Some(p.id)));
+    let rejected = filed(&mut s, task("却下", Some(p.id)));
+    for t in [&unfinished, &open, &done, &rejected] {
+        s.set_task_dimension_value(t.id, bug.id).unwrap();
+    }
+    // One task answers with both values, and counts once on each.
+    s.set_task_dimension_value(open.id, infra.id).unwrap();
+    s.set_task_completed(done.id, true, ActorKind::Human).unwrap();
+    s.reject_task_with_reason(rejected.id, "見送り", ActorKind::Human).unwrap();
+
+    let check = |s: &Store, when: &str| {
+        let rows = read::project_dimension_assignments(s.engine.conn(), p.id, axis.id).unwrap();
+        for (value, expected) in [(bug.id, 4), (infra.id, 1), (unused.id, 0)] {
+            let count = read::dimension_value_task_count(s.engine.conn(), p.id, axis.id, value).unwrap();
+            assert_eq!(count, expected, "{when}");
+            assert_eq!(count, rows.iter().filter(|(_, v)| *v == value).count(), "{when}: as the rows say");
+        }
+    };
+    check(&s, "tasks in every state");
+    s.dimension_value_set_closed(bug.id, true).unwrap();
+    check(&s, "a closed value");
+    s.dimension_update(
+        axis.id, None, None, None, None, None, None, Some(true), Some(DimensionAppliesTo::Decision), None, None,
+    )
+    .unwrap();
+    check(&s, "a required axis narrowed to decisions");
+    assert!(s.dimension_value_delete(bug.id, None).is_err(), "core refuses the removal over the same tasks");
+
     fs::remove_dir_all(&dir).ok();
 }
 

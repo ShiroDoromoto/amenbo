@@ -5834,6 +5834,37 @@ pub fn project_dimension_assignments(
     Ok(rows)
 }
 
+/// How many of a project's tasks answer one dimension with one value — the rows
+/// [`project_dimension_assignments`] would give for it, counted instead of read out. Which entity the axis
+/// classifies is not asked: an axis narrowed off tasks keeps the assignments it had (`AMB-D-789`), and
+/// those still hold a required axis's value against removal.
+pub fn dimension_value_task_count(
+    conn: &Connection,
+    project_id: i64,
+    dimension_id: i64,
+    value_id: i64,
+) -> Result<usize> {
+    const TV: col::task_dimension_value::Cols = col::task_dimension_value::of("tv");
+    const T: col::task::Cols = col::task::of("t");
+    const V: col::dimension_value::Cols = col::dimension_value::of("v");
+    let started = std::time::Instant::now();
+    let mut sel = Select::new();
+    let count = sel.count_all();
+    let mut sql = Sql::from(&sel, TV.table);
+    sql.join(T.table, same(T.id, TV.task_id))
+        .join(V.table, same(V.id, TV.value_id))
+        .push_where(Some(
+            &Pred::eq(TV.dimension_id, dimension_id)
+                .and(Pred::eq(TV.value_id, value_id))
+                .and(Pred::eq(T.project_id, project_id)),
+        ));
+    let count = conn
+        .query_row(sql.text(), rusqlite::params_from_iter(sql.params()), |r| count.get(r))
+        .map_err(StoreEngineError::from)?;
+    crate::perf::record_count_query("engine.dimension_value_task_count", count.max(0) as usize, started.elapsed());
+    Ok(count.max(0) as usize)
+}
+
 /// The `(decision_id, value_id)` assignments for one dimension across a project — [`project_dimension_assignments`]'s
 /// twin on the decision side (`AMB-D-781`), so the decisions tab can narrow by classification out of what it
 /// already holds instead of asking core again on every chip. Live links to live values only, scoped to the

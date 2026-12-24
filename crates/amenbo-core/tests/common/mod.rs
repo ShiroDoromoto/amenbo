@@ -21,6 +21,8 @@
 #![allow(dead_code)] // each consumer (bench / guard) uses a different subset of these helpers.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use amenbo_core::model::{
@@ -30,6 +32,7 @@ use amenbo_core::model::{
 use amenbo_core::store_engine::{self, StoreEngine};
 use amenbo_core::query::Filter;
 use amenbo_core::time::{self, Timestamp};
+use rusqlite::trace::{TraceEvent, TraceEventCodes};
 
 /// Size of the fixed hot carve-out — the set the selective reads (mailbox list, decisions) match,
 /// regardless of N. Above [`amenbo_core::perf::COMPLEXITY_MIN_ROWS`]'s noise floor would defeat the
@@ -578,6 +581,38 @@ pub fn run_count_only_list(s: &Seeded) -> (usize, usize) {
     };
     let page = store_engine::list_task_ids(s.engine.conn(), &q).unwrap();
     (page.total_matched, page.ids.len())
+}
+
+/// Count the tasks on each value of the first axis ([`store_engine::read::dimension_value_task_count`]),
+/// and beside each count how many rows SQLite handed back for it.
+pub fn run_value_counts(s: &mut Seeded) -> Vec<(usize, usize)> {
+    let rows = Arc::new(AtomicUsize::new(0));
+    let stepped = rows.clone();
+    s.engine
+        .conn_mut()
+        .trace_v2(
+            TraceEventCodes::SQLITE_TRACE_ROW,
+            Some(move |_: TraceEvent<'_>| {
+                stepped.fetch_add(1, Ordering::SeqCst);
+            }),
+        )
+        .unwrap();
+    let counts = (0..VALUES_PER_AXIS)
+        .map(|value| {
+            rows.store(0, Ordering::SeqCst);
+            let count = store_engine::read::dimension_value_task_count(
+                s.engine.conn(),
+                s.project_id,
+                axis_id(0),
+                value_id(0, value),
+            )
+            .unwrap();
+            (count, rows.load(Ordering::SeqCst))
+        })
+        .collect();
+    // The store is shared with the timed guards, so the hook does not outlive the counting.
+    s.engine.conn_mut().trace_v2(TraceEventCodes::empty(), None::<fn(TraceEvent<'_>)>).unwrap();
+    counts
 }
 
 /// Run the **whole word search** ([`amenbo_core::query::search`]) once for one term. The term is the

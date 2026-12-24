@@ -541,6 +541,12 @@ pub fn run_task_page_rows(s: &Seeded, filter: &str, text: &str) -> TaskPageRows 
     }
 }
 
+/// Hydrate the cards of a grouped page's tasks: how many cards came out, and how many blockers they name.
+pub fn run_card_rows(s: &Seeded, ids: &[i64]) -> (usize, usize) {
+    let cards = store_engine::read::task_card_rows(s.engine.conn(), ids).unwrap();
+    (cards.len(), cards.values().map(|c| c.blocked_by.len()).sum())
+}
+
 /// Run the calendar read ([`store_engine::first_tasks_by_due_day`]) once over the whole grid the bulk is
 /// due in, searched for `text` (blank = not searched).
 pub fn run_calendar(s: &Seeded, text: &str) -> Vec<store_engine::DayTasks> {

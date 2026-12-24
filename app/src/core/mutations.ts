@@ -121,6 +121,7 @@ export const ACK_WATCHERS: Readonly<Record<string, AckWatcher>> = {
   // themselves, acks with the "tasks" scope — which is what keeps the chips on the cards, and a page
   // narrowed by an axis, from standing on what was there before.
   taskPage: (_k, scopes) => scopes.has("tasks"),
+  boardPage: (_k, scopes) => scopes.has("tasks"),
   taskDueSpan: (_k, scopes) => scopes.has("tasks"),
   taskDueDays: (_k, scopes) => scopes.has("tasks"),
   taskSearch: (_k, scopes) => scopes.has("tasks"),

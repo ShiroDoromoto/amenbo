@@ -2,8 +2,9 @@
 //
 // Views never hold every task in React state; they come through here for **just the window they show**
 // (bounded memory). Inside Tauri that means invoking core's `task_page` (indexed SQLite projection +
-// LIMIT/OFFSET) and `tasks_by_ids` (hydrating a set of ids); outside Tauri (`npm run dev` in a browser)
-// the mock fixtures are filtered with a subset of the same grammar.
+// LIMIT/OFFSET), `board_page` (the first cards of the board's open columns) and `tasks_by_ids` (hydrating a set
+// of ids); outside Tauri (`npm run dev` in a browser) the mock fixtures are filtered with a subset of the same
+// grammar.
 //
 // Refetching is invalidation-driven, and invalidation is explicit. Our own writes touch only the keys the
 // WriteAck names via its scope/affected ids (mutations.applyAck); an external write (`store-changed`) touches
@@ -20,7 +21,7 @@ import { addDays, compareDue, scheduleDay } from "./calendar";
 import { DUE_OVERDUE, DUE_TODAY, DUE_TOMORROW, DUE_WINDOWS, type DueCounts } from "./due";
 import { isClosed } from "./status";
 import type { Schedule, TaskCard } from "../mock/types";
-import type { ArchivedProjectDto, AttachmentDto, DecisionCommentDto, InboxPageDto, InboxStandingDto, MadeInDto, SearchHitDto, SearchResultDto, TaskCommitDto, TaskDependenciesDto, TaskDueDayDto, TaskDueSpanDto, TaskPageDto, TaskDependencyEndsDto, DecisionOrderDto, DecisionPageDto, DecisionStateDto, RefTargetDto } from "../bindings/bindings";
+import type { ArchivedProjectDto, AttachmentDto, BoardColumnDto, BoardPageDto, DecisionCommentDto, InboxPageDto, InboxStandingDto, MadeInDto, SearchHitDto, SearchResultDto, TaskCommitDto, TaskDependenciesDto, TaskDueDayDto, TaskDueSpanDto, TaskPageDto, TaskDependencyEndsDto, DecisionOrderDto, DecisionPageDto, DecisionStateDto, RefTargetDto } from "../bindings/bindings";
 
 // "Today" for the browser mock only. On the Tauri path core's today() resolves due:today, so this is unused.
 const TODAY = "2026-06-21";
@@ -106,6 +107,46 @@ export function useHeldTaskPage(q: TaskPageQuery): TaskPage {
   if (data) held.current = { scope, page: data };
   else if (error !== undefined || held.current?.scope !== scope) held.current = null;
   return held.current?.page ?? NO_TASKS;
+}
+
+/** What the board's open columns are read for. The filter is only what the reader chose: anything in it narrows. */
+export type BoardPageQuery = { projectId: number } & Pick<TaskPageQuery, "filter" | "ids" | "pin">;
+
+const NO_CARDS: BoardColumnDto = { tasks: [], total: 0, dependencies: [] };
+/** The open columns with no task in them. */
+const NO_BOARD: BoardPageDto = { todo: NO_CARDS, inProgress: NO_CARDS, blocked: NO_CARDS };
+/** How many cards of a column the browser mock gives, as core does. */
+const MOCK_COLUMN_FIRST = 50;
+
+/** Fetch the first cards of each open column, with the column's total (Tauri: `board_page`; browser: from fixtures). */
+export async function fetchBoardPage(q: BoardPageQuery): Promise<BoardPageDto> {
+  if (inTauri()) {
+    return invoke<BoardPageDto>("board_page", {
+      projectId: q.projectId, filter: q.filter ?? "", ids: q.ids ?? null, pin: q.pin ?? null,
+    });
+  }
+  const matched = mockTaskPage(q).tasks;
+  const column = (status: TaskCard["status"]): BoardColumnDto => {
+    const tasks = matched.filter((t) => t.status === status);
+    return { tasks: tasks.slice(0, MOCK_COLUMN_FIRST), total: tasks.length, dependencies: [] };
+  };
+  return { todo: column("todo"), inProgress: column("in_progress"), blocked: column("blocked") };
+}
+
+/**
+ * Subscribing hook around {@link fetchBoardPage}. The last answer stands until the next one, within one project,
+ * as {@link useHeldTaskPage}'s does. `null` is a board that is not up: nothing is asked, and nothing held.
+ */
+export function useHeldBoardPage(q: BoardPageQuery | null): BoardPageDto {
+  const { data, error } = useQuery<BoardPageDto>(
+    ["boardPage", q?.projectId ?? null, q?.filter ?? "", q?.ids?.join(",") ?? null, q?.pin ?? null],
+    () => (q ? fetchBoardPage(q) : Promise.resolve(NO_BOARD)),
+  );
+  const scope = q?.projectId ?? null;
+  const held = useRef<{ scope: number | null; page: BoardPageDto } | null>(null);
+  if (data) held.current = { scope, page: data };
+  else if (error !== undefined || held.current?.scope !== scope) held.current = null;
+  return held.current?.page ?? NO_BOARD;
 }
 
 /** Fetch the days the matching tasks are due between, whatever page is up. `null` when none has a due. */

@@ -112,6 +112,12 @@ export function monthMatrix(year: number, month: number, weekStart = 0): string[
   return weeks;
 }
 
+// The `due:` token that asks core for the tasks due on the days a month grid draws, both ends included.
+export function gridDueToken(weeks: string[][]): string {
+  const days = weeks.flat();
+  return `due:${days[0]}..${days[days.length - 1]}`;
+}
+
 // Where a date stands relative to today. Tomorrow is a step of its own because the colour ladder needs it:
 // a day that has come is a stop (nothing but doing the work moves it), and the last day it can still be
 // heeded is the one before — see `--c-due-*` in styles/tokens.css.

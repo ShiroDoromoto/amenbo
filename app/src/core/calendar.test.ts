@@ -1,7 +1,8 @@
 import { describe, it, expect } from "vitest";
 import {
   parseYmd, fmtDate, todayStr, daysBetween, addDays, shiftMonth,
-  monthMatrix, dueKind, groupByDue, timelineModel, scheduleDay, scheduleText, scheduleTime, parseSchedule, compareDue,
+  monthMatrix, gridDueToken, dueKind, groupByDue, timelineModel,
+  scheduleDay, scheduleText, scheduleTime, parseSchedule, compareDue,
 } from "./calendar";
 import type { Schedule, TaskCard } from "../mock/types";
 
@@ -146,6 +147,13 @@ describe("groupByDue", () => {
     const m = groupByDue([task(1, at(2026, 6, 21, 23, 30)), task(2, at(2026, 6, 22, 0, 30))]);
     expect(m.get("2026-06-21")?.map((t) => t.id)).toEqual([1]);
     expect(m.get("2026-06-22")?.map((t) => t.id)).toEqual([2]);
+  });
+});
+
+describe("gridDueToken", () => {
+  it("runs from the first day drawn to the last, the neighbouring months' days included", () => {
+    expect(gridDueToken(monthMatrix(2026, 6))).toBe("due:2026-06-28..2026-08-01"); // July 2026
+    expect(gridDueToken(monthMatrix(2026, 1))).toBe("due:2026-02-01..2026-02-28"); // exactly four weeks
   });
 });
 

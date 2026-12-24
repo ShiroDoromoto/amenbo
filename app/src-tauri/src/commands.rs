@@ -1623,10 +1623,9 @@ pub fn task_due_span(
 /// would silently lose everything after the first (`AMB-D-449` takes `text:` out of the grammar for
 /// exactly that kind of reason; the match itself stays).
 ///
-/// It returns ids and not cards because the search is not a second listing: the list and the timeline
-/// hand the ids to [`task_page`], which reads one page of them, and the other views narrow the tasks
-/// they hold. Both faces run the same match the read-model carries, so they cannot come to disagree
-/// about what a word matches.
+/// It returns ids and not cards because the search is not a second listing: the list, the board, the
+/// calendar and the timeline hand the ids to [`task_page`], which reads only what they show. Both faces
+/// run the same match the read-model carries, so they cannot come to disagree about what a word matches.
 #[tauri::command]
 pub fn task_search(project_id: i64, text: String) -> Result<Vec<i64>, CmdError> {
     let _perf = amenbo_core::perf::Timer::start("task_search");

@@ -193,6 +193,12 @@ impl Store {
         crate::query::task_detail(self.engine.conn(), task_id)
     }
 
+    /// Every task this one is directly tied to by a dependency, with its status and ended ones included
+    /// ([`crate::query::task_dependencies`]). Pass an already-resolved `task_id`.
+    pub fn task_dependencies(&self, task_id: i64) -> Result<crate::view::TaskDependencies> {
+        crate::query::task_dependencies(self.engine.conn(), task_id)
+    }
+
     /// The read behind the holder-side surface of `AMB-D-366`: premises a task acquired **after its current
     /// status began** — a blocker or unsettled decision pinned on after it was reserved, which silently
     /// dropped `ready`. Read-only; the caller (a quiet note on `task show`, a firm warn at completion) picks

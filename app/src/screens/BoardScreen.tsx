@@ -48,9 +48,9 @@ const NO_ASSIGNMENTS: DimAssignments = {};
 
 // Rank of the todo column: what can be reserved now comes first. Ties keep `order_key` — sort is stable, so
 // the waiting cards follow further down the same column, `BlockedChips` and all, rather than moving to a column
-// of their own. Tasks that wait on each other are then gathered from this rank (`chainColumn`). Only todo is
-// ranked this way: in_progress is already reserved, so readiness has nothing left to say about it, and blocked
-// is a physical stop rather than a premise the reader clears by taking the card.
+// of their own. On a board nothing narrows, tasks that wait on each other are then gathered from this rank
+// (`chainColumn`). Only todo is ranked this way: in_progress is already reserved, so readiness has nothing left
+// to say about it, and blocked is a physical stop rather than a premise the reader clears by taking the card.
 function byReadyFirst(a: TaskCard, b: TaskCard): number {
   if (a.ready === b.ready) return 0;
   return a.ready ? -1 : 1;
@@ -67,7 +67,8 @@ const DONE_COLUMN_CAP = 20;
 // column's count, and the rejected beside it (`AMB-D-397`).
 type ClosedColumn = { cards: TaskCard[]; done: number; rejected: number };
 const NO_PAGE: TaskPage = { tasks: [], totalMatched: 0 };
-// The closed column is not chained: it stays newest completion first.
+// For the columns that are not chained: the closed one, which stays newest completion first, and every column
+// while a filter or a search narrows the board.
 const NO_LINKS: ReadonlyMap<number, ChainLink> = new Map();
 
 // The task named by its number goes ahead of the rest, which keep the order they came in (the sort is stable).
@@ -294,6 +295,9 @@ export function BoardScreen({
   );
   // The narrowing as core takes it, for the views that read for themselves.
   const filter = selectionFilter(dims, sel);
+  // Whether a filter or a search is on. A task between two others may then be hidden, and a line drawn over what
+  // is left would read as though nothing else joined them, so the columns are not chained.
+  const narrowed = filter !== "" || rawQ !== "";
   // view=list (the flat list) is read a page at a time: the filter chips, the ids the search found and the
   // pinned task all go to core, and the total comes back beside the rows. The pager resets to the first page
   // when the project, the view, the filters or the search change. While another view is up the read is the
@@ -483,11 +487,11 @@ export function BoardScreen({
             const isDone = st === "done";
             // Newest completion first, the rejected below the done (`closed`, above). The todo column is read
             // top-down as "what to take next", so there what is ready rises above what is still waiting on a
-            // premise. Every column but the closed one then draws the tasks that wait on each other together.
-            const colTasks = isDone ? [] : tasks.filter((t) => t.status === st);
-            const { cards, links } = isDone
-              ? { cards: closed.cards, links: NO_LINKS }
-              : chainColumn(st === "todo" ? colTasks.slice().sort(byReadyFirst) : colTasks);
+            // premise. Unless the board is narrowed, every column but the closed one then draws the tasks that wait
+            // on each other together.
+            const colTasks = isDone ? closed.cards : tasks.filter((t) => t.status === st);
+            const ranked = st === "todo" ? colTasks.slice().sort(byReadyFirst) : colTasks;
+            const { cards, links } = isDone || narrowed ? { cards: ranked, links: NO_LINKS } : chainColumn(ranked);
             const closedTotal = closed.done + closed.rejected;
             const overflow = isDone && closedTotal > DONE_COLUMN_CAP
               ? {

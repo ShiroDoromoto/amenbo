@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
-// The board's columns while a search is up. What these guard is the question sent to core — the closed never
-// read whole, the ids the search found and the pinned task written into every read — and what the columns draw
-// from the answers, up to and including the moment before the next one arrives.
+// The board's columns while a search or a filter is up. What these guard is the question a search sends to core —
+// the closed never read whole, the ids the search found and the pinned task written into every read — and what the
+// columns draw from the answers, up to and including the moment before the next one arrives.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { tf } from "../core/i18n";
+import { priorityLabel, tf } from "../core/i18n";
 import { tasks as fixtures } from "../mock/data";
 import type { Status, TaskCard } from "../mock/types";
 
@@ -216,5 +216,78 @@ describe("the board being searched", () => {
     await settle();
     expect(cards("todo")).toEqual([`T${TODO[1]}`]);
     expect(cards("done")).toEqual([`T${doneId(4)}`]);
+  });
+});
+
+describe("the lines between tasks that wait on each other", () => {
+  const [FIRST, SECOND, FREE] = [1001, 1002, 1003];
+  const [LATE, EARLY] = [1101, 1102];
+  /** What the board draws with nothing narrowing it: each blocker with what waits on it right below. */
+  const CHAINED = { todo: [FIRST, SECOND, FREE], doing: [EARLY, LATE], links: 4 };
+  /** What it draws narrowed: list order, with what is ready first in the todo column. */
+  const PLAIN = { todo: [FIRST, FREE, SECOND], doing: [LATE, EARLY], links: 0 };
+
+  const ids = (st: Status) => cards(st).map((title) => Number(title?.slice(1)));
+  const drawn = () => ({
+    todo: ids("todo"),
+    doing: ids("in_progress"),
+    links: container.querySelectorAll(".chain--first, .chain--middle, .chain--last").length,
+  });
+  const dots = () => container.querySelectorAll(".chain__dot").length;
+  /** The cards that say they are waiting, through their own chip. */
+  const waiting = () => container.querySelectorAll(".card .chip--block").length;
+  const click = (el: Element | null | undefined) => {
+    if (!el) throw new Error("nothing to press");
+    act(() => { (el as HTMLElement).click(); });
+  };
+
+  beforeEach(() => {
+    const task = (id: number, status: Status, blocker?: number): TaskCard => ({
+      ...fixtures[0], id, title: `T${id}`, projectId: 1, status, priority: "high", ready: blocker === undefined,
+      blockedBy: blocker === undefined ? [] : [{ id: blocker, name: `T${blocker}` }],
+    });
+    hoisted.tasks = [
+      task(FIRST, "todo"), task(SECOND, "todo", FIRST), task(FREE, "todo"),
+      task(LATE, "in_progress", EARLY), task(EARLY, "in_progress"),
+    ];
+  });
+
+  it.each([
+    ["words are", "配色"],
+    ["a number is", String(SECOND)],
+  ])("go while %s searched for, and come back after", async (_, text) => {
+    await open();
+    expect(drawn()).toEqual(CHAINED);
+    expect(dots()).toBe(4);
+    expect(waiting()).toBe(2);
+
+    hoisted.found = hoisted.tasks.map((t) => t.id);
+    type(text);
+    await settle();
+    expect(drawn()).toEqual(PLAIN);
+    expect(dots()).toBe(0);
+    expect(waiting()).toBe(2);
+
+    type("");
+    await settle();
+    expect(drawn()).toEqual(CHAINED);
+  });
+
+  it("go while a filter value is chosen, and come back once it is let go", async () => {
+    await open();
+    click(header.querySelector(".filtertoggle"));
+    expect(drawn()).toEqual(CHAINED);
+
+    const high = () => [...container.querySelectorAll(".filterpanel .filterchip")]
+      .find((b) => b.textContent === priorityLabel("high"));
+    click(high());
+    await settle();
+    expect(drawn()).toEqual(PLAIN);
+    expect(dots()).toBe(0);
+    expect(waiting()).toBe(2);
+
+    click(high());
+    await settle();
+    expect(drawn()).toEqual(CHAINED);
   });
 });

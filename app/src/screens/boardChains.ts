@@ -1,8 +1,9 @@
 // How the board draws the tasks of one column that wait on each other: next to one another, blockers first,
 // joined by a line in the margin left of the cards (`AMB-D-1295`).
 //
-// Only what the column holds counts. A blocker in another column, or one a filter or a search has hidden,
-// joins nothing — the card still says it is waiting, through its own chips (`BlockedChips`).
+// Only what the column holds counts. A blocker in another column joins nothing — the card still says it is
+// waiting, through its own chips (`BlockedChips`). While a filter or a search is on, the board does not chain its
+// columns at all.
 //
 // It lives apart from BoardScreen so the order and the line can be read and tested without a board around them.
 import type { TaskCard } from "../mock/types";

@@ -20,7 +20,7 @@ import { addDays, compareDue, scheduleDay } from "./calendar";
 import { DUE_OVERDUE, DUE_TODAY, DUE_TOMORROW, DUE_WINDOWS, type DueCounts } from "./due";
 import { isClosed } from "./status";
 import type { Schedule, TaskCard } from "../mock/types";
-import type { ArchivedProjectDto, AttachmentDto, DecisionCommentDto, InboxPageDto, InboxStandingDto, MadeInDto, SearchHitDto, SearchResultDto, TaskCommitDto, TaskDependenciesDto, TaskDueDayDto, TaskDueSpanDto, TaskPageDto, DecisionOrderDto, DecisionPageDto, DecisionStateDto, RefTargetDto } from "../bindings/bindings";
+import type { ArchivedProjectDto, AttachmentDto, DecisionCommentDto, InboxPageDto, InboxStandingDto, MadeInDto, SearchHitDto, SearchResultDto, TaskCommitDto, TaskDependenciesDto, TaskDueDayDto, TaskDueSpanDto, TaskPageDto, TaskDependencyEndsDto, DecisionOrderDto, DecisionPageDto, DecisionStateDto, RefTargetDto } from "../bindings/bindings";
 
 // "Today" for the browser mock only. On the Tauri path core's today() resolves due:today, so this is unused.
 const TODAY = "2026-06-21";
@@ -31,6 +31,7 @@ const SUPERSET_CAP = 500;
 export interface TaskPageQuery {
   projectId?: number | null;
   filter?: string;
+  /** `list` is the order of the board's list view. It needs a project, and comes 50 tasks to the page. */
   sort?: string;
   limit?: number | null;
   offset?: number;
@@ -43,9 +44,12 @@ export interface TaskPageQuery {
 export interface TaskPage {
   tasks: TaskCard[];
   totalMatched: number;
+  /** What joins the page's tasks, for the `list` sort with nothing narrowing it; empty for any other read. */
+  dependencies: TaskDependencyEndsDto[];
 }
 
-const NO_TASKS: TaskPage = { tasks: [], totalMatched: 0 };
+/** The page with no task on it. */
+export const NO_TASKS: TaskPage = { tasks: [], totalMatched: 0, dependencies: [] };
 
 /** Fetch one page of tasks (Tauri: `task_page`; browser: mock fixtures filtered with the same grammar). */
 export async function fetchTaskPage(q: TaskPageQuery): Promise<TaskPage> {
@@ -59,7 +63,7 @@ export async function fetchTaskPage(q: TaskPageQuery): Promise<TaskPage> {
       ids: q.ids ?? null,
       pin: q.pin ?? null,
     });
-    return { tasks: r.tasks, totalMatched: r.totalMatched };
+    return { tasks: r.tasks, totalMatched: r.totalMatched, dependencies: r.dependencies };
   }
   return mockTaskPage(q);
 }
@@ -85,7 +89,7 @@ function taskPageKey(q: TaskPageQuery): QueryKey {
 /** Subscribing hook around a paged query (refetches when the query, the page, or the data changes). */
 export function useTaskPage(q: TaskPageQuery): TaskPage & { loading: boolean } {
   const { data, loading } = useQuery<TaskPage>(taskPageKey(q), () => fetchTaskPage(q));
-  return { tasks: data?.tasks ?? [], totalMatched: data?.totalMatched ?? 0, loading };
+  return { ...(data ?? NO_TASKS), loading };
 }
 
 /**
@@ -935,7 +939,7 @@ function mockSort(tasks: TaskCard[], sort: string): TaskCard[] {
         return compareDue(a.due, b.due);
       }
       case "title": return a.title.localeCompare(b.title);
-      default: return 0;       // order/created keep the fixture order (stable in the mock).
+      default: return 0;       // order/created/list keep the fixture order (stable in the mock).
     }
   };
   const out = [...tasks].sort(cmp);
@@ -981,5 +985,5 @@ function mockTaskPage(q: TaskPageQuery): TaskPage {
   ).sort((a, b) => Number(b.id === q.pin) - Number(a.id === q.pin));
   const offset = q.offset ?? 0;
   const limit = q.limit ?? matched.length;
-  return { tasks: matched.slice(offset, offset + limit), totalMatched: matched.length };
+  return { tasks: matched.slice(offset, offset + limit), totalMatched: matched.length, dependencies: [] };
 }

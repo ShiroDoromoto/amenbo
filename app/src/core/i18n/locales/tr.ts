@@ -280,6 +280,7 @@ export const tr: Translation = {
     "board.seeClosedInList": "Kapanmış {n} kaydın hepsini listede gör",
     "board.rejectedCount": "{n} reddedilmiş",
     "board.seeMoreInList": "{n} tane daha listede gör",
+    "board.moreLines": "Diğer çizgiler: {n}",
     "board.notFound": "Proje bulunamadı",
     "cal.today": "Bugün", "cal.prevMonth": "Önceki ay", "cal.nextMonth": "Sonraki ay",
     "cal.noDue": "Son tarih yok ({n})", "cal.empty": "Son tarihi olan iş yok",

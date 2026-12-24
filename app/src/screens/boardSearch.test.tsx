@@ -45,7 +45,7 @@ vi.mock("../core/ipc", async (importOriginal) => ({
     if (q.sort === "-completed") matched.sort((a, b) => (b.completedAt ?? "").localeCompare(a.completedAt ?? ""));
     matched.sort((a, b) => Number(b.id === q.pin) - Number(a.id === q.pin));
     const end = q.limit === null ? undefined : q.offset + q.limit;
-    return { tasks: matched.slice(q.offset, end), totalMatched: matched.length, offset: q.offset, limit: q.limit };
+    return { tasks: matched.slice(q.offset, end), totalMatched: matched.length, offset: q.offset, limit: q.limit, dependencies: [] };
   },
 }));
 

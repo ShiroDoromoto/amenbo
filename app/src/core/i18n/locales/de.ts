@@ -280,6 +280,7 @@ export const de: Translation = {
     "board.seeClosedInList": "Alle {n} abgeschlossenen in einer Liste ansehen",
     "board.rejectedCount": "{n} verworfen",
     "board.seeMoreInList": "{n} weitere in einer Liste ansehen",
+    "board.moreLines": "Weitere Linien: {n}",
     "board.notFound": "Projekt nicht gefunden",
     "cal.today": "Heute", "cal.prevMonth": "Voriger Monat", "cal.nextMonth": "Nächster Monat",
     "cal.noDue": "Kein Fälligkeitsdatum ({n})", "cal.empty": "Keine Aufgaben mit Fälligkeitsdatum",

@@ -2,10 +2,10 @@
 # check-token-contrast.sh — hold the colour tokens to the contrast they were chosen for.
 #
 # Every `--c-*` value is set so that both themes clear WCAG AA: 4.5:1 for anything read as text,
-# 3.0:1 for the outline of a control. Those numbers were worked out by hand, once, and nothing has
-# held them since. A theme swaps a dozen values at a time, and a colour nudged for one screen lands
-# on every ground the token is used over — so the value that breaks AA is rarely the one being
-# looked at while it is edited.
+# 3.0:1 for the outline of a control and for a mark that is drawn, not read. Those numbers were
+# worked out by hand, once, and nothing has held them since. A theme swaps a dozen values at a time,
+# and a colour nudged for one screen lands on every ground the token is used over — so the value
+# that breaks AA is rarely the one being looked at while it is edited.
 #
 # Nothing goes red when that happens. The screen still renders, the tests still pass, and the loss
 # is that some readers can no longer read it — which no build can notice on its own. So it is asked
@@ -15,7 +15,7 @@
 # Four pairings, because those are the four a token is read in:
 #   - a reading ink over each of the four grounds  (4.5:1)
 #   - a fill and the ink that fill carries          (4.5:1)
-#   - a control's outline over each ground          (3.0:1)
+#   - an outline or a mark over each ground         (3.0:1)
 #   - a colour a file's own text is drawn in, over the two grounds a file is read on  (4.5:1)
 #
 # A file's text is held apart from the reading inks because it lands on two grounds rather than all
@@ -71,8 +71,9 @@ CODE_INKS = [
     "--c-code-operator", "--c-code-string", "--c-code-tag", "--c-code-type", "--c-code-variable",
 ]
 CODE_GROUNDS = ["--c-surface", "--c-sunken"]
-# The outline of a control, which has to be found before the control can be used.
-OUTLINE = "--c-edge"
+# What is drawn rather than read: the outline of a control, which has to be found before the control can
+# be used, and the dot of a task in progress in the list view.
+OUTLINES = ["--c-edge", "--c-progress"]
 
 TEXT_FLOOR = 4.5
 OUTLINE_FLOOR = 3.0
@@ -150,11 +151,12 @@ for theme_name, theme in (("light", light), ("dark", dark)):
         checked += 1
         if ratio < TEXT_FLOOR:
             failures.append(f"{theme_name}: {on_fill} on {fill} is {ratio:.2f}, under {TEXT_FLOOR}")
-    for ground in GROUNDS:
-        ratio = contrast(colour(theme, OUTLINE), colour(theme, ground))
-        checked += 1
-        if ratio < OUTLINE_FLOOR:
-            failures.append(f"{theme_name}: {OUTLINE} on {ground} is {ratio:.2f}, under {OUTLINE_FLOOR}")
+    for outline in OUTLINES:
+        for ground in GROUNDS:
+            ratio = contrast(colour(theme, outline), colour(theme, ground))
+            checked += 1
+            if ratio < OUTLINE_FLOOR:
+                failures.append(f"{theme_name}: {outline} on {ground} is {ratio:.2f}, under {OUTLINE_FLOOR}")
 
 if failures:
     for line in failures:

@@ -538,7 +538,7 @@ pub const OPEN: &[&str] = &[
     "c-git-added", "c-git-modified", "c-git-untracked", "c-heed", "c-heed-weak", "c-hover", "c-human",
     "c-on-accent", "c-on-ai", "c-on-done", "c-on-heed", "c-on-stop", "c-on-unsaved", "c-pane-bg", "c-pane-cursor",
     "c-pane-frame", "c-pane-text",
-    "c-plain", "c-pri-high", "c-pri-low", "c-pri-med", "c-rule", "c-stop", "c-stop-weak", "c-sunken",
+    "c-plain", "c-pri-high", "c-pri-low", "c-pri-med", "c-progress", "c-rule", "c-stop", "c-stop-weak", "c-sunken",
     "c-surface", "c-text", "c-text-faint", "c-text-muted", "c-unsaved", "font", "font-mono", "font-smooth",
     "fw-bold", "fw-medium", "fw-normal", "icon-lg", "icon-md", "icon-sm", "identicon-l",
     "identicon-s", "lh",

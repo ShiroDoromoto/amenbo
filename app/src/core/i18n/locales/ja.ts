@@ -281,6 +281,7 @@ export const ja: Translation = {
     "board.seeClosedInList": "閉じたものをリストで見る（全 {n} 件）",
     "board.rejectedCount": "却下 {n}",
     "board.seeMoreInList": "他 {n} 件をリストで見る",
+    "board.moreLines": "ほか {n}本",
     "board.notFound": "プロジェクトが見つかりません",
     "cal.today": "今日", "cal.prevMonth": "前の月", "cal.nextMonth": "次の月",
     "cal.noDue": "期日なし（{n}）", "cal.empty": "期日付きのタスクがありません",

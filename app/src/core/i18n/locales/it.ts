@@ -284,6 +284,7 @@ export const it: Translation = {
     "board.seeClosedInList": "Vedi tutte le {n} chiuse in un elenco",
     "board.rejectedCount": "{n} scartate",
     "board.seeMoreInList": "Vedi altre {n} in un elenco",
+    "board.moreLines": "Altre linee: {n}",
     "board.notFound": "Progetto non trovato",
     "cal.today": "Oggi", "cal.prevMonth": "Mese precedente", "cal.nextMonth": "Mese successivo",
     "cal.noDue": "Senza scadenza ({n})", "cal.empty": "Nessuna attività con una scadenza",

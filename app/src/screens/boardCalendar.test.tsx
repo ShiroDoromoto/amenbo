@@ -64,7 +64,7 @@ vi.mock("../core/ipc", async (importOriginal) => ({
     if (hoisted.gate && q.limit !== 0) await hoisted.gate;
     const matched = matching(q);
     const end = q.limit === null ? undefined : q.offset + q.limit;
-    return { tasks: matched.slice(q.offset, end), totalMatched: matched.length, offset: q.offset, limit: q.limit };
+    return { tasks: matched.slice(q.offset, end), totalMatched: matched.length, offset: q.offset, limit: q.limit, dependencies: [] };
   },
 }));
 

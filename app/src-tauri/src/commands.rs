@@ -1529,6 +1529,11 @@ pub fn task_activity(task_id: i64, limit: Option<usize>) -> Result<Vec<ActivityI
 /// `ids` narrows to what a word search found ([`task_search`]): left out it narrows nothing, and an
 /// empty list matches nothing. `pin` is the task named by its number, let in beside `ids` and put
 /// first; the filter holds it like any other task.
+///
+/// `sort` is one of the engine's, or `list`: the order of the board's list view
+/// ([`amenbo_core::store_engine::grouped_list_page`]), which comes with the dependencies its lines are
+/// drawn from. That order is one project's, so it needs `project_id`, and its page holds 50 tasks at
+/// most, whatever `limit` says.
 #[tauri::command]
 pub fn task_page(
     project_id: Option<i64>,
@@ -1539,7 +1544,7 @@ pub fn task_page(
     ids: Option<Vec<i64>>,
     pin: Option<i64>,
 ) -> Result<TaskPageDto, CmdError> {
-    use amenbo_core::store_engine::{self, TaskQuery};
+    use amenbo_core::store_engine::{self, GroupedQuery, TaskQuery, GROUPED_PAGE};
 
     let _perf = amenbo_core::perf::Timer::start("task_page");
     let store = open_store_read()?;
@@ -1548,37 +1553,62 @@ pub fn task_page(
     let filter_expr = filter.unwrap_or_default();
     let mut parsed = query::Filter::parse(&filter_expr, today)?;
     let sort = sort.unwrap_or_else(|| "order".to_string());
+    let now = Timestamp::now();
 
     let read_model = store.read_model();
 
     parsed.resolve(read_model.conn())?;
 
-    let page = store_engine::list_task_ids(
-        read_model.conn(),
-        &TaskQuery {
-            reach: store.reach(),
-            project_id,
-            filter: &parsed,
-            ids: ids.as_deref(),
-            pin,
-            sort: &sort,
-            today,
-            now: Timestamp::now(),
-            limit,
-            offset,
-        },
-    )
-    ?;
+    let mut query = TaskQuery {
+        reach: store.reach(),
+        project_id,
+        filter: &parsed,
+        ids: ids.as_deref(),
+        pin,
+        sort: &sort,
+        today,
+        now,
+        limit,
+        offset,
+    };
+    let (page_ids, total_matched, limit, dependencies) = if sort == "list" {
+        let project_id = project_id.ok_or_else(|| CmdError::from("the list order needs a project"))?;
+        let grouped = store_engine::grouped_list_page(
+            read_model.conn(),
+            &GroupedQuery {
+                reach: store.reach(),
+                project_id,
+                filter: &parsed,
+                ids: ids.as_deref(),
+                pin,
+                today,
+                now,
+                offset: offset.unwrap_or(0),
+            },
+        )?;
+        // The grouped read does not count its matches, so they are counted apart.
+        query.sort = "order";
+        query.limit = Some(0);
+        let total = store_engine::list_task_ids(read_model.conn(), &query)?.total_matched;
+        (grouped.ids, total, Some(GROUPED_PAGE), grouped.dependencies)
+    } else {
+        let page = store_engine::list_task_ids(read_model.conn(), &query)?;
+        (page.ids, page.total_matched, limit, Vec::new())
+    };
 
-    let mut rows = amenbo_core::store_engine::read::task_card_rows(read_model.conn(), &page.ids)?;
-    let tasks: Vec<TaskCardDto> = page
-        .ids
+    let mut rows = amenbo_core::store_engine::read::task_card_rows(read_model.conn(), &page_ids)?;
+    let tasks: Vec<TaskCardDto> = page_ids
         .iter()
         .filter_map(|id| rows.remove(id))
         .map(|row| task_card_from_row(&store, row))
         .collect();
 
-    Ok(TaskPageDto { tasks, total_matched: page.total_matched, offset: offset.unwrap_or(0), limit })
+    let dependencies = dependencies
+        .into_iter()
+        .map(|d| TaskDependencyEndsDto { task_id: d.task_id, blocked_by_id: d.blocked_by_id })
+        .collect();
+
+    Ok(TaskPageDto { tasks, total_matched, offset: offset.unwrap_or(0), limit, dependencies })
 }
 
 /// The first and the last day the matching tasks are due, or nothing when none of them has a deadline.
@@ -2053,7 +2083,7 @@ pub fn inbox_archived_page(limit: usize, offset: usize) -> Result<TaskPageDto, C
         .filter_map(|id| rows.remove(id))
         .map(|row| task_card_from_row(&store, row))
         .collect();
-    Ok(TaskPageDto { tasks, total_matched: page.total, offset, limit: Some(limit) })
+    Ok(TaskPageDto { tasks, total_matched: page.total, offset, limit: Some(limit), dependencies: Vec::new() })
 }
 
 /// How many tasks the inbox holds, and which of them this machine has yet to raise an OS notification for.
@@ -8304,6 +8334,82 @@ pub(crate) mod tests {
             "the filter holds the pin too"
         );
 
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// The `list` sort lays the page out in groups and gives the dependencies with it, counts every match, and
+    /// gives no dependency once something narrows it. The order itself is covered by the tests on core's read layer.
+    #[test]
+    fn task_page_in_list_order_comes_with_its_dependencies() {
+        let _env = env_guard();
+        let tmp = amenbo_scratch::scratch("app-tasklist");
+        std::env::set_var("AMENBO_HOME", &tmp);
+
+        let (project_id, ids) = {
+            let mut store = Store::open().unwrap();
+            let p = store
+                .project_add(amenbo_core::ops::project::NewProject {
+                    name: "ListPJ".into(),
+                    view: View::List,
+                    notes: String::new(),
+                    color: None,
+                })
+                .unwrap();
+            let ids: Vec<i64> = (0..4)
+                .map(|i| {
+                    let id = store
+                        .add_task(amenbo_core::ops::task::NewTask {
+                            title: format!("T{i}"),
+                            project_id: Some(p.id),
+                            due: None,
+                            start: None,
+                            priority: None,
+                            notes: String::new(),
+                            created_by_kind: Some(ActorKind::Human),
+                            at_binding_id: None,
+                            role_id: None,
+                            made_in_run_step_id: None,
+                            made_in: None,
+                        })
+                        .unwrap()
+                        .id;
+                    store.finish_task_creation(id, ActorKind::Human).unwrap();
+                    id
+                })
+                .collect();
+            store.depend_task(ids[3], ids[0], Some(ActorKind::Human)).unwrap();
+            store.set_task_completed(ids[2], true, ActorKind::Human).unwrap();
+            (p.id, ids)
+        };
+
+        let list = |filter: &str, offset: usize, found: Option<Vec<i64>>, pin: Option<i64>| {
+            task_page(Some(project_id), Some(filter.into()), Some("list".into()), Some(50), Some(offset), found, pin)
+                .unwrap()
+        };
+        let shown = |page: &TaskPageDto| page.tasks.iter().map(|t| t.id).collect::<Vec<i64>>();
+
+        let page = list("", 0, None, None);
+        assert_eq!(shown(&page), vec![ids[1], ids[0], ids[3], ids[2]], "newest ready first, then what waits on it");
+        assert_eq!((page.total_matched, page.offset, page.limit), (4, 0, Some(50)));
+        let ends: Vec<(i64, i64)> = page.dependencies.iter().map(|d| (d.task_id, d.blocked_by_id)).collect();
+        assert_eq!(ends, vec![(ids[3], ids[0])]);
+
+        let past = list("", 50, None, None);
+        assert_eq!((shown(&past), past.total_matched), (Vec::new(), 4), "the total does not depend on the page");
+
+        for (narrowed, total) in [
+            (list("done:false", 0, None, None), 3),
+            (list("", 0, Some(vec![ids[0], ids[3]]), None), 2),
+            (list("", 0, Some(vec![ids[0]]), Some(ids[3])), 2),
+        ] {
+            assert_eq!((narrowed.tasks.len(), narrowed.total_matched), (total, total));
+            assert!(narrowed.dependencies.is_empty(), "a narrowed page may hold one end alone");
+        }
+
+        assert!(
+            task_page(None, None, Some("list".into()), None, None, None, None).is_err(),
+            "the order is one project's"
+        );
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

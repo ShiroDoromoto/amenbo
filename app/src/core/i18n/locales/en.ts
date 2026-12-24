@@ -315,7 +315,10 @@ const ui = {
   "detail.role": "Role", "detail.roleNone": "No role (worked in a session)", "detail.roleRequiredMark": "Required", "detail.roleFrom": "Choose from the roles of {name}",
   "detail.roleRequired": "Choose a role. If no automation round should take it, choose “No role”.",
   "detail.project": "Project", "detail.none": "None",
-  "detail.blockedBy": "Waiting on", "detail.blockedByHint": "blocked (dependency)",
+  "detail.blockers": "Preceding tasks", "detail.dependents": "Following tasks",
+  "detail.blockersOpen.one": "Cannot start: {n} is not finished", "detail.blockersOpen.other": "Cannot start: {n} are not finished",
+  "detail.depsAllEnded": "All finished", "detail.dependentsWaiting": "Waiting for this task to finish",
+  "detail.blockedByHint": "blocked (dependency)",
   "detail.notStarted": "Starts on",
   "detail.waitingOnValues": "Waiting for earlier values", "detail.waitingOnValuesHint": "Cannot start until this value is closed — press to open the classification it is closed in",
   // The fourth premise, and the move that ends it. Never "publish" or "approve": the one who created the

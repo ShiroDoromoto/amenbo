@@ -732,6 +732,7 @@ pub fn run() {
       commands::task_commits,
       commands::task_commit_add,
       commands::task_commit_remove,
+      commands::task_dependencies,
       commands::task_made_in,
       commands::decision_made_in,
       commands::task_pane_opens_again,

@@ -2656,6 +2656,27 @@ pub fn task_commits(task_id: i64) -> Result<Vec<TaskCommitDto>, CmdError> {
     Ok(found.unwrap_or_default())
 }
 
+/// The tasks this one waits on and the tasks that wait on it, ended ones included. A direct
+/// read-model query for the one task the detail pane has open.
+#[tauri::command]
+pub fn task_dependencies(task_id: i64) -> Result<TaskDependenciesDto, CmdError> {
+    let _perf = amenbo_core::perf::Timer::start("task_dependencies");
+    let to_dto = |t: amenbo_core::view::LinkedTaskRef| LinkedTaskRefDto {
+        id: t.id,
+        name: t.name,
+        r#ref: Some(amenbo_core::idref::task(t.id)),
+        status: t.status.as_str().to_string(),
+    };
+    let found = find_in_store(|store| {
+        let deps = store.task_dependencies(task_id)?;
+        Ok(Some(TaskDependenciesDto {
+            blockers: deps.blockers.into_iter().map(to_dto).collect(),
+            dependents: deps.dependents.into_iter().map(to_dto).collect(),
+        }))
+    })?;
+    Ok(found.unwrap_or_default())
+}
+
 /// The session a task was made in, or nothing for one nobody made in a pane (`AMB-D-897`).
 ///
 /// The handle the pane is resumed from is left behind here. It is read on this side, by the door the
@@ -6305,6 +6326,63 @@ pub(crate) mod tests {
         task_status(blocker, "done".into()).unwrap();
         task_status(dependent, "in_progress".into()).expect("reservation succeeds once the premise clears");
         assert_eq!(card(dependent).status, "in_progress");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// The detail pane lists both ends of a task's dependencies, and an ended task stays on the list
+    /// with the status it ended in — where the card's own `blocked_by` lets go of it.
+    #[test]
+    fn task_dependencies_reads_both_ends_with_ended_tasks_kept() {
+        let _env = env_guard();
+        let tmp = amenbo_scratch::scratch("taskdeps");
+        std::env::set_var("AMENBO_HOME", &tmp);
+
+        let project_id = {
+            let mut store = Store::open().unwrap();
+            store
+                .project_add(amenbo_core::ops::project::NewProject {
+                    name: "テストPJ".into(),
+                    view: View::List,
+                    notes: String::new(),
+                    color: None,
+                })
+                .unwrap()
+                .id
+        };
+        let add = |name: &str| {
+            let id = task_add(Some(project_id), name.into(), None, None, None, None, None, None).unwrap().tasks[0];
+            finish_creating(id);
+            id
+        };
+        let (finished, dropped, open) = (add("完了した先行"), add("却下した先行"), add("未完了の先行"));
+        let (task, after) = (add("本体"), add("後続"));
+        {
+            let mut store = Store::open().unwrap();
+            for blocker in [finished, dropped, open] {
+                store.depend_task(task, blocker, Some(ActorKind::Human)).unwrap();
+            }
+            store.depend_task(after, task, Some(ActorKind::Human)).unwrap();
+        }
+        task_status(finished, "done".into()).unwrap();
+        task_status(dropped, "rejected".into()).unwrap();
+
+        let rows = |list: Vec<LinkedTaskRefDto>| {
+            list.into_iter().map(|t| (t.id, t.name, t.r#ref, t.status)).collect::<Vec<_>>()
+        };
+        let row = |id: i64, name: &str, status: &str| {
+            (id, name.to_string(), Some(amenbo_core::idref::task(id)), status.to_string())
+        };
+        let deps = task_dependencies(task).unwrap();
+        assert_eq!(
+            rows(deps.blockers),
+            [
+                row(finished, "完了した先行", "done"),
+                row(dropped, "却下した先行", "rejected"),
+                row(open, "未完了の先行", "todo"),
+            ]
+        );
+        assert_eq!(rows(deps.dependents), [row(after, "後続", "todo")]);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

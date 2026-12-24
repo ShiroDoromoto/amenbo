@@ -3545,8 +3545,9 @@ license: string,
 thirdPartyNotices: string, };
 
 /**
- * A reference to a task a decision spawned. A [`DecisionRefDto`] plus **status**, so the screen can
- * answer "is this decision's work finished yet?". Completed ones are muted on the screen side.
+ * A reference to a task from a record tied to it — the decision it came out of, or a task on the
+ * other end of a dependency. A [`TaskRefDto`] plus its ref and **status**, so the screen can say
+ * whether that work is finished without reading the task.
  */
 export type LinkedTaskRefDto = { id: number, name: string, ref?: string, status: "todo" | "in_progress" | "done" | "blocked" | "rejected", };
 
@@ -4973,8 +4974,8 @@ completedAt: string | null, comments: number,
  */
 ready: boolean, 
 /**
- * Dependencies: blockers that are not done yet (id + name). Drives the "waiting on X" line in
- * the detail pane. Empty means it can be started.
+ * Dependencies: blockers that are not done yet (id + name). Drives the chip on a card that says
+ * why it cannot start. The ended ones are in [`TaskDependenciesDto`].
  */
 blockedBy: Array<TaskRefDto>, 
 /**
@@ -5042,6 +5043,20 @@ export type TaskCommitDto = { id: number,
  * The full commit SHA, lower-case hex (40 for SHA-1, 64 for SHA-256).
  */
 sha: string, createdByKind: "human" | "ai" | null, };
+
+/**
+ * Every task one task is directly tied to by a dependency, **ended or not** — what the detail pane
+ * lists, read for the one task that is open and never carried on a card.
+ */
+export type TaskDependenciesDto = { 
+/**
+ * The tasks this one waits on, in the order the dependencies were made.
+ */
+blockers: Array<LinkedTaskRefDto>, 
+/**
+ * The tasks that wait on this one, in the same order.
+ */
+dependents: Array<LinkedTaskRefDto>, };
 
 /**
  * One task × dimension assignment (`valueId` is set on the `dimensionId` axis). The detail pane

@@ -1624,14 +1624,14 @@ mod tests {
             let on_today = with_due(tx, "due today", Schedule::Day(today));
             let tomorrow = with_due(tx, "due tomorrow", Schedule::Day(day(1)));
             let week_end = with_due(tx, "due in seven days", Schedule::Day(day(7)));
-            let _past_week = with_due(tx, "due in eight days", Schedule::Day(day(8)));
+            let past_week = with_due(tx, "due in eight days", Schedule::Day(day(8)));
             // An instant just gone is overdue whether it fell today or, just after midnight, yesterday.
             let at = |t| Schedule::At(Timestamp(t));
             let passed_at = with_due(tx, "due a second ago", at(Timestamp::now().0 - second));
             let later_today_at = with_due(tx, "due at the end of today", at(start_of(1) - second));
             let tomorrow_at = with_due(tx, "due tomorrow at one", at(start_of(1) + chrono::Duration::hours(1)));
             let week_end_at = with_due(tx, "due at the end of the seventh day", at(start_of(8) - second));
-            let _past_week_at = with_due(tx, "due as the eighth day begins", at(start_of(8)));
+            let past_week_at = with_due(tx, "due as the eighth day begins", at(start_of(8)));
 
             assert_eq!(matches(tx, "due:overdue"), sorted(vec![yesterday, passed_at]), "due:overdue");
             assert_eq!(matches(tx, "due:today"), sorted(vec![on_today, later_today_at]), "due:today");
@@ -1642,6 +1642,28 @@ mod tests {
                 "due:week = today through seven days on, not yet past"
             );
             assert_eq!(matches(tx, "due:none"), vec![undeclared], "due:none = neither a day nor an instant");
+
+            // A range holds both of its end days whole, and what is already past with them.
+            assert_eq!(
+                matches(tx, "due:yesterday..today"),
+                sorted(vec![yesterday, on_today, passed_at, later_today_at]),
+                "a range keeps what is past"
+            );
+            assert_eq!(
+                matches(tx, "due:+1d..+7d"),
+                sorted(vec![tomorrow, week_end, tomorrow_at, week_end_at]),
+                "the last second of the last day is in, the start of the day after is not"
+            );
+            assert_eq!(
+                matches(tx, &format!("due:{}..{}", day(8), day(9))),
+                sorted(vec![past_week, past_week_at]),
+                "the instant the first day begins is in"
+            );
+            assert_eq!(
+                matches(tx, "due:today..today"),
+                matches(tx, &format!("due:{today}")),
+                "a range of one day is that day"
+            );
         });
     }
 

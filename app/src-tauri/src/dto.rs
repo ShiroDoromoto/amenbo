@@ -788,6 +788,16 @@ pub struct TaskPageDto {
     pub(crate) limit: Option<usize>,
 }
 
+/// What `task_due_span` returns: the first and the last day (`YYYY-MM-DD`) the matching tasks are due.
+/// A deadline at an instant counts as the reader's day it falls on.
+#[derive(Serialize, TS)]
+#[ts(export, export_to = "../../src/bindings/bindings.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct TaskDueSpanDto {
+    pub(crate) first: String,
+    pub(crate) last: String,
+}
+
 /// What a write command returns: the ids it touched and the scopes to invalidate, and nothing else
 /// (the output contract for writes — affected ids only, never bodies or secrets). The GUI takes this
 /// and invalidates exactly those query keys (there is no optimistic update). `scopes` are the

@@ -1581,16 +1581,51 @@ pub fn task_page(
     Ok(TaskPageDto { tasks, total_matched: page.total_matched, offset: offset.unwrap_or(0), limit })
 }
 
+/// The first and the last day the matching tasks are due, or nothing when none of them has a deadline.
+/// The timeline draws its axis from it, so it covers every match and not the page [`task_page`] is on;
+/// a read apart, so turning a page does not count it again. `filter` and `ids` narrow as they do there.
+#[tauri::command]
+pub fn task_due_span(
+    project_id: Option<i64>,
+    filter: Option<String>,
+    ids: Option<Vec<i64>>,
+) -> Result<Option<TaskDueSpanDto>, CmdError> {
+    use amenbo_core::store_engine::{self, TaskQuery};
+
+    let _perf = amenbo_core::perf::Timer::start("task_due_span");
+    let store = open_store_read()?;
+    let today = amenbo_core::time::today();
+    let mut parsed = query::Filter::parse(&filter.unwrap_or_default(), today)?;
+    let read_model = store.read_model();
+    parsed.resolve(read_model.conn())?;
+
+    let span = store_engine::due_span(
+        read_model.conn(),
+        &TaskQuery {
+            reach: store.reach(),
+            project_id,
+            filter: &parsed,
+            ids: ids.as_deref(),
+            pin: None,
+            sort: "due",
+            today,
+            now: Timestamp::now(),
+            limit: None,
+            offset: None,
+        },
+    )?;
+    Ok(span.map(|(first, last)| TaskDueSpanDto { first: first.to_string(), last: last.to_string() }))
+}
+
 /// The ids of a project's tasks matching a free-text search — the task twin of [`decision_search`],
 /// and the board's own door to the match. The term is passed **structurally**, not spelled into a
 /// filter expression: the grammar splits on whitespace, so a search box that hands over two words
 /// would silently lose everything after the first (`AMB-D-449` takes `text:` out of the grammar for
 /// exactly that kind of reason; the match itself stays).
 ///
-/// It returns ids and not cards because the search is not a second listing: the list, the board and the
-/// calendar hand the ids to [`task_page`], which reads only what they show, and the timeline narrows the
-/// tasks it holds. Both faces run the same match the read-model carries, so they cannot come to disagree
-/// about what a word matches.
+/// It returns ids and not cards because the search is not a second listing: the list, the board, the
+/// calendar and the timeline hand the ids to [`task_page`], which reads only what they show. Both faces
+/// run the same match the read-model carries, so they cannot come to disagree about what a word matches.
 #[tauri::command]
 pub fn task_search(project_id: i64, text: String) -> Result<Vec<i64>, CmdError> {
     let _perf = amenbo_core::perf::Timer::start("task_search");
@@ -8123,6 +8158,65 @@ pub(crate) mod tests {
             (vec![open], 1),
             "the filter holds the pin too"
         );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// `task_due_span` answers for every match, whatever page is up, and takes the project, the filter
+    /// and the ids of a search. How the two due columns make one span is covered by the tests on core's
+    /// read layer.
+    #[test]
+    fn task_due_span_covers_every_match_and_takes_the_narrowing() {
+        let _env = env_guard();
+        let tmp = amenbo_scratch::scratch("app-duespan");
+        std::env::set_var("AMENBO_HOME", &tmp);
+
+        let (project_id, ids) = {
+            let mut store = Store::open().unwrap();
+            let p = store
+                .project_add(amenbo_core::ops::project::NewProject {
+                    name: "SpanPJ".into(),
+                    view: View::Timeline,
+                    notes: String::new(),
+                    color: None,
+                })
+                .unwrap();
+            let ids: Vec<i64> = [Some("2026-07-10"), None, Some("2026-07-01"), Some("2026-08-20")]
+                .into_iter()
+                .map(|due| {
+                    store
+                        .add_task(amenbo_core::ops::task::NewTask {
+                            title: "T".into(),
+                            project_id: Some(p.id),
+                            due: day_arg(due).unwrap().map(amenbo_core::model::Schedule::Day),
+                            start: None,
+                            priority: None,
+                            notes: String::new(),
+                            created_by_kind: Some(ActorKind::Human),
+                            at_binding_id: None,
+                            role_id: None,
+                            made_in_run_step_id: None,
+                            made_in: None,
+                        })
+                        .unwrap()
+                        .id
+                })
+                .collect();
+            store.finish_task_creation(ids[3], ActorKind::Human).unwrap();
+            store.set_task_completed(ids[3], true, ActorKind::Human).unwrap();
+            (p.id, ids)
+        };
+
+        let span = |project: i64, filter: &str, ids: Option<Vec<i64>>| {
+            task_due_span(Some(project), Some(filter.into()), ids).unwrap().map(|s| (s.first, s.last))
+        };
+        let days = |first: &str, last: &str| Some((first.to_string(), last.to_string()));
+        assert_eq!(span(project_id, "", None), days("2026-07-01", "2026-08-20"));
+        assert_eq!(span(project_id, "status:todo", None), days("2026-07-01", "2026-07-10"), "the filter narrows it");
+        assert_eq!(span(project_id, "", Some(vec![ids[0], ids[1]])), days("2026-07-10", "2026-07-10"), "so do the ids");
+        assert_eq!(span(project_id, "", Some(vec![ids[1]])), None, "no deadline spans nothing");
+        assert_eq!(span(project_id, "", Some(Vec::new())), None, "nothing found spans nothing");
+        assert_eq!(span(project_id + 1, "", None), None, "another project's deadlines are not this one's");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

@@ -2469,6 +2469,12 @@ CREATE INDEX IF NOT EXISTS project_notify_target_by_target ON project_notify_tar
 -- `project_id` — placement is folded onto the task — scopes every list to one project.
 CREATE INDEX IF NOT EXISTS task_by_status    ON task(status);
 CREATE INDEX IF NOT EXISTS task_by_project   ON task(project_id);
+-- A project's tasks in the order they are laid out, for the pages that keep tasks tied by dependencies
+-- together (`read::grouped_list_page`). Led by the status, it finds the first of the open tasks without
+-- reading the closed ones; without it, the last of the closed ones. Read in order off the index, a page
+-- stops at the tasks it needs, however many the project has.
+CREATE INDEX IF NOT EXISTS task_by_project_status_order ON task(project_id, status, order_key);
+CREATE INDEX IF NOT EXISTS task_by_project_order ON task(project_id, order_key);
 -- The tasks that carry a due day, and only those. Partial, because the question every read of it puts
 -- is about dated work — "is anything still owed a warning" (the tick's banner, `AMB-D-718`), and the
 -- warning's own windows — so the tasks with no day on them are not a smaller answer, they are no part of

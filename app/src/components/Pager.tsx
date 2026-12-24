@@ -1,6 +1,6 @@
-// Paging for the flat lists (the smart views in ListScreen, and a board with view=list) keeps the rendered DOM down to
-// one page: a stable position, predictable memory, and the ability to jump. The ever-growing Done and All-tasks lists
-// are read through this pager too.
+// Paging for the flat lists (the smart views in ListScreen, and a board with view=list) and for the timeline's rows
+// keeps the rendered DOM down to one page: a stable position, predictable memory, and the ability to jump. The
+// ever-growing Done and All-tasks lists are read through this pager too.
 import { useCallback, useEffect, useState } from "react";
 import { tf } from "../core/i18n";
 import { Icon } from "./Icon";

@@ -1938,6 +1938,19 @@ pub const STEPS: &[Step] = &[
              CREATE INDEX IF NOT EXISTS automation_run_value_by_from_step ON automation_run_value(from_run_step_id);",
         ),
     },
+    Step {
+        to: 178,
+        name: "index a project's tasks in order, by status and across them",
+        // A page that keeps tasks tied by dependencies together takes the first of a project's open tasks
+        // and of its closed ones, and unindexed it reads and sorts every task of the project to find them.
+        // The columns are there from the table's first shape, so the indexes are declared in
+        // `schema::EXTRA_SQL` as well, as at v174. No row is touched. The statements are repeated in
+        // frozen text rather than referenced, as every step's are.
+        apply: Apply::Sql(
+            "CREATE INDEX IF NOT EXISTS task_by_project_status_order ON task(project_id, status, order_key); \
+             CREATE INDEX IF NOT EXISTS task_by_project_order ON task(project_id, order_key);",
+        ),
+    },
 ];
 
 /// v176: `automation_trigger.at_binding_id`, the folder the task a trigger files is worked in
@@ -17852,6 +17865,36 @@ mod tests {
         }
         let dir = scratch("role-task-and-step-indexes-born");
         assert_indexed_as_at_v177(&current_store(&dir), "born now");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// v178: a store from before it gains the two indexes, and a store born now has them.
+    #[test]
+    fn a_projects_tasks_are_indexed_in_order_from_v178() {
+        let assert_indexed = |engine: &StoreEngine, whose: &str| {
+            for (index, columns) in [
+                ("task_by_project_status_order", vec!["project_id", "status", "order_key"]),
+                ("task_by_project_order", vec!["project_id", "order_key"]),
+            ] {
+                let mut stmt =
+                    engine.conn().prepare("SELECT name FROM pragma_index_info(?1) ORDER BY seqno").unwrap();
+                let found: Vec<String> =
+                    stmt.query_map([index], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+                assert_eq!(found, columns, "{whose}: {index}");
+            }
+        };
+        for version in [OLDEST_FROZEN_VERSION, 177] {
+            let dir = scratch(&format!("task-order-indexes-v{version}"));
+            let engine = store_at(&dir, version);
+
+            run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+
+            assert_eq!(engine.format_version().unwrap(), LATEST_VERSION, "from v{version}");
+            assert_indexed(&engine, &format!("from v{version}"));
+            std::fs::remove_dir_all(&dir).ok();
+        }
+        let dir = scratch("task-order-indexes-born");
+        assert_indexed(&current_store(&dir), "born now");
         std::fs::remove_dir_all(&dir).ok();
     }
 

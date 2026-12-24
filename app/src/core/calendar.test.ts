@@ -159,35 +159,52 @@ describe("gridDueToken", () => {
 
 describe("timelineModel", () => {
   const today = "2026-06-21";
+  const span = { first: "2026-06-18", last: "2026-06-25" };
 
-  it("orders by ascending due and separates no-due tasks into noDue", () => {
-    const tasks = [task(1, "2026-06-25", "future"), task(2, null, "none"), task(3, "2026-06-18", "past")];
-    const m = timelineModel(tasks, today);
-    expect(m.rows.map((r) => r.task.id)).toEqual([3, 1]);
-    expect(m.noDue.map((t) => t.id)).toEqual([2]);
+  it("keeps the order the tasks were read in, and leaves out a task with no due", () => {
+    const tasks = [task(3, "2026-06-18", "past"), task(2, null, "none"), task(5, "2026-06-25"), task(1, "2026-06-25")];
+    const m = timelineModel(tasks, span, today);
+    expect(m.rows.map((r) => r.task.id)).toEqual([3, 5, 1]);
   });
 
-  it("within one day puts the instants first, in time order, and the bare day last", () => {
-    const tasks = [task(1, "2026-06-25"), task(2, at(2026, 6, 25, 15)), task(3, at(2026, 6, 25, 9))];
-    const m = timelineModel(tasks, today);
-    expect(m.rows.map((r) => r.task.id)).toEqual([3, 2, 1]);
-    expect(m.rows.map((r) => r.due)).toEqual(["2026-06-25", "2026-06-25", "2026-06-25"]);
+  it("places an instant on the reader's day", () => {
+    const m = timelineModel([task(3, at(2026, 6, 25, 9)), task(1, "2026-06-25")], span, today);
+    expect(m.rows.map((r) => r.due)).toEqual(["2026-06-25", "2026-06-25"]);
   });
 
-  it("the axis window spans all dues and today, padded by one day on each side", () => {
-    const tasks = [task(3, "2026-06-18", "past"), task(1, "2026-06-25", "future")];
-    const m = timelineModel(tasks, today);
-    expect(m.axisStart).toBe("2026-06-17"); // min(due, today) - 1
-    expect(m.axisEnd).toBe("2026-06-26"); // max(due, today) + 1
+  it("the axis window covers the span and today, padded by one day on each side", () => {
+    const m = timelineModel([task(3, "2026-06-18", "past"), task(1, "2026-06-25", "future")], span, today);
+    expect(m.axisStart).toBe("2026-06-17"); // min(span, today) - 1
+    expect(m.axisEnd).toBe("2026-06-26"); // max(span, today) + 1
     expect(m.spanDays).toBe(9);
     // the today line sits inside the window (0..100)
     expect(m.todayPct).toBeGreaterThan(0);
     expect(m.todayPct).toBeLessThan(100);
   });
 
+  it("the axis is the same whichever page of the span the tasks are", () => {
+    const axis = (due: string) => {
+      const { axisStart, axisEnd, todayPct } = timelineModel([task(1, due)], span, today);
+      return { axisStart, axisEnd, todayPct };
+    };
+    expect(axis("2026-06-18")).toEqual(axis("2026-06-25"));
+  });
+
+  it("today widens a span that is all past, or all ahead", () => {
+    const past = timelineModel([], { first: "2026-06-01", last: "2026-06-10" }, today);
+    expect([past.axisStart, past.axisEnd]).toEqual(["2026-05-31", "2026-06-22"]);
+    const ahead = timelineModel([], { first: "2026-07-01", last: "2026-07-10" }, today);
+    expect([ahead.axisStart, ahead.axisEnd]).toEqual(["2026-06-20", "2026-07-11"]);
+  });
+
+  it("a task outside the span widens the axis, so its bar stays on it", () => {
+    const m = timelineModel([task(1, "2026-07-10")], span, today);
+    expect(m.axisEnd).toBe("2026-07-11");
+    expect(m.rows[0].leftPct + m.rows[0].widthPct).toBeLessThanOrEqual(100);
+  });
+
   it("a bar spans the interval between today and due and carries a kind", () => {
-    const tasks = [task(1, "2026-06-25", "future"), task(3, "2026-06-18", "past")];
-    const m = timelineModel(tasks, today);
+    const m = timelineModel([task(3, "2026-06-18", "past"), task(1, "2026-06-25", "future")], span, today);
     const past = m.rows.find((r) => r.task.id === 3)!;
     const future = m.rows.find((r) => r.task.id === 1)!;
     expect(past.kind).toBe("overdue");
@@ -199,14 +216,13 @@ describe("timelineModel", () => {
   });
 
   it("a same-day due (a point) still has a minimum width", () => {
-    const m = timelineModel([task(1, today, "now")], today);
+    const m = timelineModel([task(1, today, "now")], { first: today, last: today }, today);
     expect(m.rows[0].widthPct).toBeGreaterThanOrEqual(1.5);
   });
 
-  it("with only no-due tasks, rows is empty and the axis is a minimal window centered on today", () => {
-    const m = timelineModel([task(2, null, "none")], today);
+  it("with no due at all, rows is empty and the axis is a minimal window centered on today", () => {
+    const m = timelineModel([], null, today);
     expect(m.rows).toHaveLength(0);
-    expect(m.noDue).toHaveLength(1);
     expect(m.axisStart).toBe("2026-06-20");
     expect(m.axisEnd).toBe("2026-06-22");
   });

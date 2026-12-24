@@ -156,26 +156,28 @@ export interface TimelineRow {
 }
 
 export interface TimelineModel {
-  rows: TimelineRow[]; // ascending by due (`compareDue`)
-  noDue: TaskCard[]; // no due date, so nothing to place on the axis
+  rows: TimelineRow[]; // in the order the tasks were given
   axisStart: string; // the day at the left edge of the axis
   axisEnd: string; // the day at the right edge
   spanDays: number; // length of the axis in days (at least 1)
   todayPct: number; // where the "today" line falls (%)
 }
 
-// The gantt model: tasks with a due date laid out along time. Each bar spans today and the due date — a future
-// due date runs right from today (the time left), a past one runs left from today back to the due date (the
-// overrun). The axis window covers every due date and today, padded by a day at each end. Tasks with no due date
-// go to noDue and are never placed on the axis.
-export function timelineModel(tasks: TaskCard[], today: string, now: number = Date.now()): TimelineModel {
+// The gantt model: one page of tasks with a due date laid out along time, in the order core read them. Each bar
+// spans today and the due date — a future due date runs right from today (the time left), a past one runs left
+// from today back to the due date (the overrun). The axis window covers `span` and today, padded by a day at each
+// end. `span` is the first and the last due day over every page, which is what keeps the axis the same from page
+// to page. It is read apart from the tasks, so for a moment the two can disagree: the days of the tasks given
+// widen the window too, and no bar falls outside it. A task with no due date has no place on the axis and is
+// left out.
+export function timelineModel(
+  tasks: TaskCard[], span: { first: string; last: string } | null, today: string, now: number = Date.now(),
+): TimelineModel {
   const dued = tasks.flatMap((t) => (t.due ? [{ task: t, schedule: t.due, due: scheduleDay(t.due) }] : []));
-  const noDue = tasks.filter((t) => !t.due);
-  dued.sort((a, b) => compareDue(a.schedule, b.schedule));
 
-  const dues = dued.map((x) => x.due);
-  const lo = dues.reduce((m, d) => (d < m ? d : m), today);
-  const hi = dues.reduce((m, d) => (d > m ? d : m), today);
+  const days = [today, ...(span ? [span.first, span.last] : []), ...dued.map((x) => x.due)].sort();
+  const lo = days[0];
+  const hi = days[days.length - 1];
   const axisStart = addDays(lo, -1);
   const axisEnd = addDays(hi, 1);
   const spanDays = Math.max(1, daysBetween(axisStart, axisEnd));
@@ -189,5 +191,5 @@ export function timelineModel(tasks: TaskCard[], today: string, now: number = Da
     return { task, due, leftPct, widthPct, kind: dueKind(schedule, today, now) };
   });
 
-  return { rows, noDue, axisStart, axisEnd, spanDays, todayPct: pctOf(today) };
+  return { rows, axisStart, axisEnd, spanDays, todayPct: pctOf(today) };
 }

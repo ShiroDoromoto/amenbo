@@ -445,6 +445,49 @@ fn parse_any_of<T: PartialEq>(
 }
 
 impl Filter {
+    /// Whether no condition is written, so that every task matches. Each field is named here, so one added
+    /// to the filter does not compile until this says when it narrows.
+    pub fn is_empty(&self) -> bool {
+        let Filter {
+            done,
+            status,
+            due,
+            start,
+            priority,
+            project_ref,
+            project_id,
+            text,
+            number,
+            assignee,
+            ai,
+            ready,
+            draft,
+            waiting_on_values,
+            dimensions,
+            decision,
+            commit,
+            roles,
+        } = self;
+        done.is_none()
+            && status.is_none()
+            && due.is_none()
+            && start.is_none()
+            && priority.is_none()
+            && project_ref.is_none()
+            && project_id.is_none()
+            && text.as_deref().is_none_or(|t| t.trim().is_empty())
+            && number.is_none()
+            && assignee.is_none()
+            && ai.is_none()
+            && ready.is_none()
+            && draft.is_none()
+            && waiting_on_values.is_none()
+            && dimensions.is_empty()
+            && decision.is_none()
+            && commit.is_none()
+            && roles.is_none()
+    }
+
     /// Resolve the `project:` reference (an id, or an exact name) to a single project id. Parsing
     /// only looks at grammar (it has no `conn`), so the entry point of the read — which does have a
     /// `conn` — runs this once, right after parsing. A reference that fails to resolve is an

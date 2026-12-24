@@ -1,14 +1,16 @@
 // @vitest-environment jsdom
-// The board's columns while a search or a filter is up. What these guard is the question a search sends to core —
-// the closed never read whole, the ids the search found and the pinned task written into every read — and what the
-// columns draw from the answers, up to and including the moment before the next one arrives.
+// The board's columns, while a search or a filter is up and while none is. What these guard is the question the
+// board sends to core — no column read whole, the ids a search found and the pinned task written into every read —
+// and what the columns draw from the answers, up to and including the moment before the next one arrives.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { priorityLabel, tf } from "../core/i18n";
 import { tasks as fixtures } from "../mock/data";
+import type { TaskDependencyEndsDto } from "../bindings/bindings";
 import type { Status, TaskCard } from "../mock/types";
 
+type BoardArgs = { projectId: number; filter: string; ids: number[] | null; pin: number | null };
 type PageArgs = {
   projectId: number | null; filter: string; sort: string; limit: number | null; offset: number;
   ids: number[] | null; pin: number | null;
@@ -17,10 +19,14 @@ type PageArgs = {
 const hoisted = vi.hoisted(() => ({
   /** Every page asked of core, in order. */
   asked: [] as PageArgs[],
+  /** Every read of the open columns asked of core, in order. */
+  boards: [] as BoardArgs[],
   /** What a word search finds. */
   found: [] as number[],
-  /** The project's tasks, in list order. */
+  /** The project's tasks, in the order core gives them. */
   tasks: [] as TaskCard[],
+  /** What joins them, given with every read of the open columns, whether or not it was narrowed. */
+  dependencies: [] as TaskDependencyEndsDto[],
   /** While set, no page of rows is answered until it resolves; the counts still are. */
   gate: null as Promise<void> | null,
   /** Every command asked for, by name. */
@@ -41,18 +47,35 @@ vi.mock("../core/ipc", async (importOriginal) => ({
     if (cmd === "project_bound_folders") {
       return [{ id: 1, path: "/repo", exists: true, mismatch: null, legacy: false, pointerMissing: false, foreign: null }];
     }
+    const matching = (q: BoardArgs | PageArgs) => {
+      const status = /status:(\S+)/.exec(q.filter)?.[1].split(",");
+      const values = [...q.filter.matchAll(/dim:1=(\d+)/g)].map((m) => Number(m[1]));
+      return hoisted.tasks
+        .filter((t) => !status || status.includes(t.status))
+        .filter((t) => values.length === 0 || t.dimensionValues.some((v) => values.includes(v.valueId)))
+        .filter((t) => q.ids === null || q.ids.includes(t.id) || t.id === q.pin)
+        .sort((a, b) => Number(b.id === q.pin) - Number(a.id === q.pin));
+    };
+    if (cmd === "board_page") {
+      const q = args as BoardArgs;
+      hoisted.boards.push(q);
+      if (hoisted.gate) await hoisted.gate;
+      const matched = matching(q);
+      const column = (st: Status) => {
+        const held = matched.filter((t) => t.status === st);
+        const inColumn = (id: number) => held.some((t) => t.id === id);
+        return {
+          tasks: held.slice(0, 50), total: held.length,
+          dependencies: hoisted.dependencies.filter((d) => inColumn(d.taskId) && inColumn(d.blockedById)),
+        };
+      };
+      return { todo: column("todo"), inProgress: column("in_progress"), blocked: column("blocked") };
+    }
     if (cmd !== "task_page") return [];
     const q = args as PageArgs;
     hoisted.asked.push(q);
     if (hoisted.gate && q.limit !== 0) await hoisted.gate;
-    const status = /status:(\S+)/.exec(q.filter)?.[1].split(",");
-    const openOnly = q.filter.includes("done:false");
-    const values = [...q.filter.matchAll(/dim:1=(\d+)/g)].map((m) => Number(m[1]));
-    const matched = hoisted.tasks
-      .filter((t) => !status || status.includes(t.status))
-      .filter((t) => !openOnly || (t.status !== "done" && t.status !== "rejected"))
-      .filter((t) => values.length === 0 || t.dimensionValues.some((v) => values.includes(v.valueId)))
-      .filter((t) => q.ids === null || q.ids.includes(t.id) || t.id === q.pin);
+    const matched = matching(q);
     if (q.sort === "-completed") matched.sort((a, b) => (b.completedAt ?? "").localeCompare(a.completedAt ?? ""));
     matched.sort((a, b) => Number(b.id === q.pin) - Number(a.id === q.pin));
     const end = q.limit === null ? undefined : q.offset + q.limit;
@@ -146,7 +169,9 @@ beforeEach(() => {
   // The cache outlives a mount, and a page another test read would be painted without being asked for.
   (__queryCache as unknown as Map<string, unknown>).clear();
   hoisted.asked = [];
+  hoisted.boards = [];
   hoisted.found = [];
+  hoisted.dependencies = [];
   hoisted.gate = null;
   hoisted.commands.clear();
   const task = (id: number, status: Status, completedAt: string | null = null): TaskCard =>
@@ -169,7 +194,7 @@ afterEach(() => {
 });
 
 describe("the board being searched", () => {
-  it("reads the open and the head of the closed, narrowed to what the search found", async () => {
+  it("reads the head of the open and of the closed, narrowed to what the search found", async () => {
     await open();
     hoisted.asked = [];
     const ids = hoisted.tasks.map((t) => t.id).filter((id) => id !== TODO[1]);
@@ -177,12 +202,12 @@ describe("the board being searched", () => {
     type("配色");
     await settle();
 
+    expect(hoisted.boards.filter((q) => q.ids !== null)).toEqual([{ projectId: 1, filter: "", ids, pin: null }]);
     expect(pagesAsked().filter((q) => q.ids !== null).map((q) => [q.filter, q.sort, q.limit, q.ids])).toEqual([
-      ["done:false", "order", null, ids],
       ["status:done", "-completed", CAP, ids],
       ["status:rejected", "order", CAP, ids],
     ]);
-    expect(hoisted.asked.filter((q) => q.limit === null && q.filter !== "done:false")).toEqual([]);
+    expect(hoisted.asked.filter((q) => q.limit === null)).toEqual([]);
 
     expect(cards("todo")).toEqual([`T${TODO[0]}`]);
     expect(cards("done")).toEqual([...Array(CAP)].map((_, n) => `T${doneId(DONE - 1 - n)}`));
@@ -263,13 +288,14 @@ describe("the board's classification", () => {
     await open();
     act(() => { header.querySelector<HTMLElement>(".filtertoggle")!.click(); });
     hoisted.asked = [];
+    hoisted.boards = [];
     const chip = [...container.querySelectorAll<HTMLElement>(".filterpanel .filterchip")]
       .find((b) => b.textContent === "本体")!;
     act(() => { chip.click(); });
     await settle();
 
-    expect(pagesAsked().map((q) => q.filter))
-      .toEqual(["done:false dim:1=11", "status:done dim:1=11", "status:rejected dim:1=11"]);
+    expect(hoisted.boards.map((q) => q.filter)).toEqual(["dim:1=11"]);
+    expect(pagesAsked().map((q) => q.filter)).toEqual(["status:done dim:1=11", "status:rejected dim:1=11"]);
     expect(cards("todo")).toEqual([`T${TODO[0]}`]);
     expect(cards("done")).toEqual([`T${doneId(DONE - 1)}`]);
     expect(count("done")).toBe("1");
@@ -279,10 +305,9 @@ describe("the board's classification", () => {
 describe("the lines between tasks that wait on each other", () => {
   const [FIRST, SECOND, FREE] = [1001, 1002, 1003];
   const [LATE, EARLY] = [1101, 1102];
-  /** What the board draws with nothing narrowing it: each blocker with what waits on it right below. */
+  /** What the board draws with nothing narrowing it, and narrowed: the cards core gave, without the lines. */
   const CHAINED = { todo: [FIRST, SECOND, FREE], doing: [EARLY, LATE], links: 4 };
-  /** What it draws narrowed: list order, with what is ready first in the todo column. */
-  const PLAIN = { todo: [FIRST, FREE, SECOND], doing: [LATE, EARLY], links: 0 };
+  const PLAIN = { ...CHAINED, links: 0 };
 
   const ids = (st: Status) => cards(st).map((title) => Number(title?.slice(1)));
   const drawn = () => ({
@@ -305,14 +330,18 @@ describe("the lines between tasks that wait on each other", () => {
     });
     hoisted.tasks = [
       task(FIRST, "todo"), task(SECOND, "todo", FIRST), task(FREE, "todo"),
-      task(LATE, "in_progress", EARLY), task(EARLY, "in_progress"),
+      task(EARLY, "in_progress"), task(LATE, "in_progress", EARLY),
+    ];
+    hoisted.dependencies = [
+      { taskId: SECOND, blockedById: FIRST }, { taskId: LATE, blockedById: EARLY },
     ];
   });
 
   it.each([
-    ["words are", "配色"],
-    ["a number is", String(SECOND)],
-  ])("go while %s searched for, and come back after", async (_, text) => {
+    ["words are", "配色", PLAIN],
+    // The task the number names comes first.
+    ["a number is", String(SECOND), { ...PLAIN, todo: [SECOND, FIRST, FREE] }],
+  ])("go while %s searched for, and come back after", async (_, text, narrowed) => {
     await open();
     expect(drawn()).toEqual(CHAINED);
     expect(dots()).toBe(4);
@@ -321,7 +350,7 @@ describe("the lines between tasks that wait on each other", () => {
     hoisted.found = hoisted.tasks.map((t) => t.id);
     type(text);
     await settle();
-    expect(drawn()).toEqual(PLAIN);
+    expect(drawn()).toEqual(narrowed);
     expect(dots()).toBe(0);
     expect(waiting()).toBe(2);
 
@@ -349,38 +378,46 @@ describe("the lines between tasks that wait on each other", () => {
   });
 });
 
-describe("the todo column's order", () => {
-  const [AI, NOBODY, HUMAN, HELD, HEAD, TAIL] = [1201, 1202, 1203, 1204, 1205, 1206];
-  const human: TaskCard["assignee"] = { name: "Alice", kind: "human" };
-  const ai: TaskCard["assignee"] = { name: "Alice", kind: "ai" };
-  const ids = (st: Status) => cards(st).map((title) => Number(title?.slice(1)));
+describe("an open column", () => {
+  const TOTAL = 60;
+  const CARDS = 50;
+  const id = (n: number) => 4000 + n;
+  const todo = (n: number, over: Partial<TaskCard> = {}): TaskCard =>
+    ({ ...fixtures[0], id: id(n), title: `T${id(n)}`, projectId: 1, status: "todo", ready: true, blockedBy: [], ...over });
+  const seeMore = () => column("todo").querySelector<HTMLElement>(".column__seeall");
 
-  beforeEach(() => {
-    const task = (id: number, assignee: TaskCard["assignee"], over: Partial<TaskCard> = {}): TaskCard => ({
-      ...fixtures[0], id, title: `T${id}`, projectId: 1, status: "todo", ready: true, blockedBy: [], assignee, ...over,
-    });
-    const waitsOn = (id: number): Partial<TaskCard> => ({ ready: false, blockedBy: [{ id, name: `T${id}`, status: "todo" }] });
+  it("draws the cards in the order core gave them", async () => {
     hoisted.tasks = [
-      task(HELD, human, waitsOn(9999)),
-      task(AI, ai), task(NOBODY, null),
-      task(TAIL, ai, waitsOn(HEAD)),
-      task(HUMAN, human), task(HEAD, human),
-      task(1301, ai, { status: "in_progress" }), task(1302, human, { status: "in_progress" }),
+      todo(3, { ready: false, assignee: { name: "Alice", kind: "ai" } }),
+      todo(1, { assignee: null }),
+      todo(2, { assignee: { name: "Alice", kind: "human" } }),
     ];
+    await open();
+    expect(cards("todo")).toEqual([3, 1, 2].map((n) => `T${id(n)}`));
+    expect(count("todo")).toBe("3");
+    expect(seeMore()).toBeNull();
   });
 
-  it("puts a person's ready tasks first, a chain moving with its first task", async () => {
+  it("counts every task it holds, and sends the ones it was not given to the list", async () => {
+    hoisted.tasks = [...Array(TOTAL)].map((_, n) => todo(n));
     await open();
-    expect(ids("todo")).toEqual([HUMAN, HEAD, TAIL, AI, NOBODY, HELD]);
-    expect(ids("in_progress")).toEqual([1301, 1302]);
-  });
+    expect(cards("todo").length).toBe(CARDS);
+    expect(count("todo")).toBe(String(TOTAL));
+    expect(count("in_progress")).toBe("0");
+    expect(seeMore()?.textContent).toBe(tf("board.seeMoreInList", { n: TOTAL - CARDS }));
 
-  it("puts them first on a narrowed board too", async () => {
-    await open();
-    hoisted.found = hoisted.tasks.map((t) => t.id);
-    type("配色");
+    act(() => { seeMore()!.click(); });
     await settle();
-    expect(ids("todo")).toEqual([HUMAN, HEAD, AI, NOBODY, HELD, TAIL]);
-    expect(ids("in_progress")).toEqual([1301, 1302]);
+    expect(container.querySelector(".board")).toBeNull();
+    expect(container.querySelector(".list")).not.toBeNull();
+  });
+
+  it("runs the line on down from the last card where its chain goes on past it", async () => {
+    hoisted.tasks = [...Array(TOTAL)].map((_, n) => todo(n));
+    hoisted.dependencies = [{ taskId: id(CARDS), blockedById: id(CARDS - 1) }];
+    await open();
+    const joined = [...column("todo").querySelectorAll(".chain--first, .chain--middle, .chain--last")];
+    expect(joined.map((e) => [e.querySelector(".card__title")?.textContent, e.className]))
+      .toEqual([[`T${id(CARDS - 1)}`, "chain chain--first"]]);
   });
 });

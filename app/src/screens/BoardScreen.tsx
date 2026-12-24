@@ -2,13 +2,14 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProper
 import { createPortal } from "react-dom";
 import { dataAdapter } from "../mock/adapter";
 import { useStore } from "../store/store";
+import type { BoardColumnDto, BoardPageDto } from "../bindings/bindings";
 import type { Status, TaskCard } from "../mock/types";
 import {
   BlockedChips, CloseTaskModal, DueChip, FacetAvatar, PremiseChangedChip, PriorityDot, StatusSelect, TaskIdChip,
 } from "../components/atoms";
 import { isClosed, STATUS_COLUMNS } from "../core/status";
 import { Pager, usePageOffset, usePageWindow } from "../components/Pager";
-import { NO_TASKS, useHeldTaskPage, useTaskPage, useTaskSearchIds, type TaskPage } from "../core/reads";
+import { NO_TASKS, useHeldBoardPage, useHeldTaskPage, useTaskPage, useTaskSearchIds, type TaskPage } from "../core/reads";
 import { asTyped, isEnterSubmit } from "../core/keys";
 import { useSingleFlightPerKey } from "../core/singleFlight";
 import { FirstLoop } from "../components/FirstLoop";
@@ -30,8 +31,7 @@ import {
 } from "../core/filters";
 import { DimensionManager } from "./DimensionManager";
 import { BOARD_FLIP, useBoardFlip } from "./boardFlip";
-import { BOARD_COLUMN_CAP } from "./boardLayout";
-import { chainColumn, chainStep, type ChainLink } from "./boardChains";
+import { chainLinks, chainStep, type ChainLink } from "./boardChains";
 import { cardChips, type CardChip } from "./cardChips";
 import { listLines } from "./listChains";
 import { linesWidth, ListRowLines } from "./ListRowLines";
@@ -41,20 +41,6 @@ import { Icon } from "../components/Icon";
 type View = "list" | "board" | "calendar" | "timeline";
 const VIEWS: View[] = ["list", "board", "calendar", "timeline"];
 
-// Rank of the todo column: what can be reserved now comes first, and among that what a person is assigned to, so
-// people find their own next task above the rest — an AI's and the unassigned, which rank alike. A waiting card
-// is not raised by its assignee. Ties keep `order_key` — sort is stable, so the waiting cards follow further down
-// the same column, `BlockedChips` and all, rather than moving to a column of their own. On a board nothing
-// narrows, tasks that wait on each other are then gathered from this rank (`chainColumn`). Only todo is ranked
-// this way: in_progress is already reserved, so readiness has nothing left to say about it, and blocked is a
-// physical stop rather than a premise the reader clears by taking the card.
-function byTodoRank(a: TaskCard, b: TaskCard): number {
-  return todoRank(a) - todoRank(b);
-}
-function todoRank(t: TaskCard): number {
-  if (!t.ready) return 2;
-  return t.assignee?.kind === "human" ? 0 : 1;
-}
 // Which cards the status board lets go of: a task still being created has no status to move (`AMB-D-846`),
 // so its card takes no drag rather than being dropped into a refusal. Module-level, so the columns' memo
 // holds across a re-render.
@@ -66,9 +52,19 @@ const DONE_COLUMN_CAP = 20;
 // What the closed column draws: its first cards, and the two counts its head carries — the done as the
 // column's count, and the rejected beside it (`AMB-D-397`).
 type ClosedColumn = { cards: TaskCard[]; done: number; rejected: number };
-// For the columns that are not chained: the closed one, which stays newest completion first, and every column
+// For the columns no line is drawn in: the closed one, which stays newest completion first, and every column
 // while a filter or a search narrows the board.
 const NO_LINKS: ReadonlyMap<number, ChainLink> = new Map();
+
+// The open column a status stands for; none for the closed one.
+function openColumn(board: BoardPageDto, st: Status): BoardColumnDto | null {
+  switch (st) {
+    case "todo": return board.todo;
+    case "in_progress": return board.inProgress;
+    case "blocked": return board.blocked;
+    default: return null;
+  }
+}
 
 // The task named by its number goes ahead of the rest, which keep the order they came in (the sort is stable).
 function pinnedFirst(tasks: TaskCard[], pin: number | null): TaskCard[] {
@@ -85,17 +81,15 @@ function closedFromHeads(done: TaskPage, rejected: TaskPage, pin: number | null)
   };
 }
 
-// The other columns must not grow the DOM without bound either: the same cap-plus-affordance the closed column
-// uses keeps every task from being mounted (see BOARD_COLUMN_CAP in ./boardLayout).
-
 /**
  * The board surface for one project: the view switcher (list/board/…) plus the tasks/decisions tabs. The initial
  * view is the project's default (`project.view`, persisted from the settings screen); switching views from the
  * header is transient and does not rewrite `project.view`. Tasks are fetched one project at a time via task_page
- * (the whole store is never held). The list and the timeline (`TimelineView`) read the one page they show, the
- * calendar the first tasks of each day it shows (`CalendarView`), and the board's closed column its counts and
- * its newest `DONE_COLUMN_CAP` cards; its open columns read what is open in the project. The filter chips are
- * written into core's query for every one of them, and each card comes with the classification it draws.
+ * and board_page (the whole store is never held). The list and the timeline (`TimelineView`) read the one page
+ * they show, the calendar the first tasks of each day it shows (`CalendarView`), and the board the first cards of
+ * each column with the column's counts: `BOARD_COLUMN_CAP` of an open one, in the order core lays them out in, and
+ * the newest `DONE_COLUMN_CAP` of the closed one. The filter chips are written into core's query for every one of
+ * them, and each card comes with the classification it draws.
  *
  * **The search is core's, not the client's.** A task ref (`AMB-T-<n>`, the bare `#<n>` / `T-<n>`, or — this
  * box reading the task side — a number alone) pins that task without asking core at all. The pin is added
@@ -213,10 +207,9 @@ export function BoardScreen({
   // first row, and in the closed column the first card.
   const pinnedId = ref?.space === "task" ? ref.num : null;
   const searched = { ids: hits && [...hits], pin: pinnedId };
-  // What has closed grows without bound, so the board does not read it whole, searched or not: the closed
-  // column is read as its counts and its first DONE_COLUMN_CAP cards (`closed`, below), and `openRead` holds
-  // only what is open. What a search found goes into those reads, and their last answer stands until the next one
-  // arrives, so the columns do not blink out between two keystrokes.
+  // No column is read whole, searched or not: each is read as its counts and its first cards, the closed one in
+  // `closed` (below) and the open ones in `openRead`. What a search found goes into those reads, and their last
+  // answer stands until the next one arrives, so the columns do not blink out between two keystrokes.
   // The list, the calendar and the timeline read for themselves (`listRead`, below, `CalendarView` and
   // `TimelineView`). A Hook cannot be skipped, so a read the view does not use asks for the count alone, which
   // is the same read as `projectSize`.
@@ -233,9 +226,8 @@ export function BoardScreen({
   const narrowedAxes = dims.filter((d) => (sel[d.id]?.length ?? 0) > 0).length;
   // The narrowing as core takes it, for whichever view is up.
   const filter = selectionFilter(dims, sel);
-  const openRead = useHeldTaskPage(
-    boarding ? { projectId, sort: "order", filter: `done:false ${filter}`.trim(), ...searched } : count,
-  );
+  // The three open columns come in one answer, so a card moving between them is never in both or in neither.
+  const openRead = useHeldBoardPage(boarding ? { projectId, filter, ...searched } : null);
   // Whether the project holds anything at all, asked of the store rather than of `openRead`, which
   // is the open part only.
   const { totalMatched: projectSize } = useTaskPage(count);
@@ -266,8 +258,11 @@ export function BoardScreen({
   // came with. Memoised, and keyed on identities that only a write or another read moves, so the cards' own
   // memo holds: a fresh array per card per render would re-render every sibling card on a change of selection.
   const chips = useMemo(
-    () => cardChips(projectDims, [...openRead.tasks, ...doneHead.tasks, ...rejectedHead.tasks]),
-    [projectDims, openRead.tasks, doneHead.tasks, rejectedHead.tasks],
+    () => cardChips(projectDims, [
+      ...openRead.todo.tasks, ...openRead.inProgress.tasks, ...openRead.blocked.tasks,
+      ...doneHead.tasks, ...rejectedHead.tasks,
+    ]),
+    [projectDims, openRead, doneHead.tasks, rejectedHead.tasks],
   );
   // Whether a filter or a search is on. A task between two others may then be hidden, and a line drawn over what
   // is left would read as though nothing else joined them, so neither the columns nor the list draws any.
@@ -462,22 +457,25 @@ export function BoardScreen({
             // fifth one (`AMB-D-397`). It keeps the "done" heading and count — a rejected task is not an
             // achievement and must not be counted as one — and says how many rejected ride along beside it.
             const isDone = st === "done";
-            // Newest completion first, the rejected below the done (`closed`, above). The todo column is read
-            // top-down as "what to take next", so there what is ready rises above what is still waiting on a
-            // premise, a person's tasks first. Unless the board is narrowed, every column but the closed one then
-            // draws the tasks that wait on each other together.
-            const colTasks = isDone ? closed.cards : openRead.tasks.filter((t) => t.status === st);
-            const ranked = st === "todo" ? colTasks.slice().sort(byTodoRank) : colTasks;
-            const { cards, links } = isDone || narrowed ? { cards: ranked, links: NO_LINKS } : chainColumn(ranked);
+            // Newest completion first, the rejected below the done (`closed`, above). The open columns come in
+            // the order core lays them out in: the todo column is read top-down as "what to take next", so there
+            // what is ready stands above what is still waiting on a premise, a person's tasks first. `narrowed`
+            // is asked here too: the cards still up from before a search began come with their dependencies.
+            const open = openColumn(openRead, st);
+            const cards = open ? open.tasks : closed.cards;
+            const links = open && !narrowed ? chainLinks(cards.map((c) => c.id), open.dependencies) : NO_LINKS;
             const closedTotal = closed.done + closed.rejected;
-            const overflow = isDone && closedTotal > DONE_COLUMN_CAP
+            const hidden = open ? open.total - cards.length : 0;
+            const seeAll = isDone && closedTotal > DONE_COLUMN_CAP
               ? {
-                  total: closedTotal,
+                  label: tf("board.seeClosedInList", { n: closedTotal }),
                   // The list narrowed to what this column holds — both terminals, selected together, as
                   // the CLI would ask for them (`status:done,rejected`).
-                  onSeeAll: () => { setSel((s) => ({ ...s, status: ["done", "rejected"] })); setView("list"); },
+                  onPress: () => { setSel((s) => ({ ...s, status: ["done", "rejected"] })); setView("list"); },
                 }
-              : undefined;
+              : hidden > 0
+                ? { label: tf("board.seeMoreInList", { n: hidden }), onPress: () => setView("list") }
+                : undefined;
             return (
               <Column
                 key={st}
@@ -485,13 +483,12 @@ export function BoardScreen({
                 cards={cards}
                 links={links}
                 chips={chips}
-                count={isDone ? closed.done : undefined}
+                count={open ? open.total : closed.done}
                 note={isDone && closed.rejected > 0 ? tf("board.rejectedCount", { n: closed.rejected }) : undefined}
-                overflow={overflow}
+                seeAll={seeAll}
                 selectedTaskId={selectedTaskId}
                 onSelectTask={onSelectTask}
                 onStatus={setStatusAnimated}
-                onSeeAllList={() => setView("list")}
                 // Only the todo column offers "add". The plus in the column head composes in the right pane and
                 // adds the task directly under the project (a dimension value is assigned later, from the detail).
                 onAdd={st === "todo"
@@ -610,14 +607,14 @@ function AddDimension({ onAdd }: { onAdd: (name: string) => void }) {
 // the cards whose props are unchanged. The column itself usually does re-render (the card array and the drop
 // handlers are fresh each render); what matters is that a change of selection stops before the sibling cards.
 const Column = memo(function Column({
-  name, cards, links, chips, count, note, overflow, onSeeAllList, selectedTaskId, onSelectTask, onStatus, onAdd,
+  name, cards, links, chips, count, note, seeAll, selectedTaskId, onSelectTask, onStatus, onAdd,
   dropKey, over, draggingId, homeOf, canGrab, onPress,
 }: {
   name: string;
   cards: TaskCard[];
   /**
-   * How each card is joined to its neighbours, by task id (see `chainColumn`). Taken over the whole column,
-   * so a chain cut by the cap still runs down from the last card shown.
+   * How each card is joined to its neighbours, by task id (see `chainLinks`). A chain that goes on past the
+   * last card given runs down from it.
    */
   links: ReadonlyMap<number, ChainLink>;
   /**
@@ -626,16 +623,14 @@ const Column = memo(function Column({
    */
   chips: Record<string, CardChip[]>;
   /**
-   * What the head counts, where that is not simply what the column holds. The closed column needs it:
-   * it holds both terminals, and the figure under a "done" heading must count only the done.
+   * What the head counts: every task of the column, given as a card or not. The closed column holds both
+   * terminals, and the figure under a "done" heading must count only the done.
    */
-  count?: number;
+  count: number;
   /** A muted figure beside the count, for what the column holds and the count deliberately leaves out. */
   note?: string;
-  /** The done column past its cap: the true total, and the "see closed in list" affordance. */
-  overflow?: { total: number; onSeeAll: () => void };
-  // Where a non-done column past its cap sends the overflow (a switch to list view). Columns without it are uncapped.
-  onSeeAllList?: () => void;
+  /** The button under the cards of a column that holds more than it was given: the way to the list view. */
+  seeAll?: { label: string; onPress: () => void };
   selectedTaskId: number | null;
   onSelectTask: (id: number) => void;
   onStatus: (id: number, status: Status, reason?: string) => void;
@@ -666,11 +661,6 @@ const Column = memo(function Column({
   canGrab?: (card: TaskCard) => boolean;
   onPress?: (id: number, from: string, event: PointerEvent<HTMLElement>) => void;
 }) {
-  // Capping: for the done column the caller has already trimmed to N and passed `overflow`. Any other column is
-  // trimmed to its first N only when it exceeds BOARD_COLUMN_CAP and has somewhere to send the rest (onSeeAllList).
-  const capped = !overflow && !!onSeeAllList && cards.length > BOARD_COLUMN_CAP;
-  const shownCards = capped ? cards.slice(0, BOARD_COLUMN_CAP) : cards;
-  const hiddenCount = capped ? cards.length - BOARD_COLUMN_CAP : 0;
   return (
     <div
       className={`column ${dropKey ? "column--droppable" : ""} ${over ? "column--dragover" : ""}`.trim()}
@@ -680,13 +670,13 @@ const Column = memo(function Column({
     >
       <div className="column__head">
         <span className="column__name">{name}</span>
-        <span className="column__count">{count ?? (overflow ? overflow.total : cards.length)}</span>
+        <span className="column__count">{count}</span>
         {note && <span className="column__note">{note}</span>}
         {onAdd && (
           <button className="column__addbtn" title={t("card.addTaskTip")} onClick={onAdd}><Icon name="plus" /></button>
         )}
       </div>
-      {shownCards.map((t) => {
+      {cards.map((t) => {
         const link = links.get(Number(t.id));
         return (
           // The line and the dot are drawn on this box and not on the card, which clips what leaves its own
@@ -707,15 +697,7 @@ const Column = memo(function Column({
           </div>
         );
       })}
-      {overflow ? (
-        <button className="column__seeall" onClick={overflow.onSeeAll}>
-          {tf("board.seeClosedInList", { n: overflow.total })}
-        </button>
-      ) : hiddenCount > 0 ? (
-        <button className="column__seeall" onClick={onSeeAllList}>
-          {tf("board.seeMoreInList", { n: hiddenCount })}
-        </button>
-      ) : null}
+      {seeAll && <button className="column__seeall" onClick={seeAll.onPress}>{seeAll.label}</button>}
     </div>
   );
 });

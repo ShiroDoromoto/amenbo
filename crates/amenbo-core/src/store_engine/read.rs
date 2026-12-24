@@ -12,13 +12,14 @@
 //! record*, and leaves what a term means — the trigram index above three characters, a scan of the copy
 //! below it — to the index.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{Duration, NaiveDate};
 use rusqlite::Connection;
 use rusqlite::OptionalExtension;
 use rusqlite::Row;
 
+use super::chain::{chain_order, DependencyEnds};
 use super::schema::col;
 use super::search;
 use super::search::HitFace;
@@ -292,6 +293,10 @@ pub struct TaskQuery<'a> {
     pub pin: Option<i64>,
     /// Sort key: `order|due|priority|created|title`, optional leading `-` for descending.
     pub sort: &'a str,
+    /// Put tasks joined by dependencies one after another, blockers first, in place of `sort`. The order is
+    /// settled over every task of the project in its `order`, whatever the filter, `ids` and `pin` leave
+    /// out, so narrowing a list never rearranges it. Only [`list_task_ids`] reads this.
+    pub chained: bool,
     /// Today (referent of the relative `due:` filters), supplied by the caller.
     pub today: NaiveDate,
     /// Now, which a start or deadline at an instant is held to by `ready:`, `start:` and `due:` (`AMB-D-1082`),
@@ -304,10 +309,13 @@ pub struct TaskQuery<'a> {
 }
 
 /// One page of a task-list query: the total match count (before paging) and the page of ids in
-/// sort order.
+/// the order the query asks for.
 pub struct TaskPage {
     pub total_matched: usize,
     pub ids: Vec<i64>,
+    /// The dependencies between two matching tasks with at least one of them on this page, ended tasks
+    /// included, in dependency-`id` order. Read only for a [`TaskQuery::chained`] page; empty for any other.
+    pub dependencies: Vec<DependencyEnds>,
 }
 
 /// Run a `task list` query against the read-model: filter → indexed `WHERE`, sort → `ORDER BY`,
@@ -476,6 +484,11 @@ pub fn list_task_ids(conn: &Connection, q: &TaskQuery) -> Result<TaskPage> {
         .map(|pid| Pred::eq(T.project_id, pid));
     let pred = Pred::all(scope.chain(filter_preds(q)));
 
+    // A read of the total alone has no order to settle.
+    if q.chained && q.limit != Some(0) {
+        return chained_page(conn, q, pred.as_ref());
+    }
+
     // The same predicate value serves both statements — the count and the page cannot come to disagree
     // about what they are asking, and neither can bind a value the other's fragment expects.
     let mut counted = Select::new();
@@ -502,7 +515,73 @@ pub fn list_task_ids(conn: &Connection, q: &TaskQuery) -> Result<TaskPage> {
     } else {
         crate::perf::record_query("engine.list_task_ids", total, ids.len(), started.elapsed());
     }
-    Ok(TaskPage { total_matched: total, ids })
+    Ok(TaskPage { total_matched: total, ids, dependencies: Vec::new() })
+}
+
+/// The page of [`list_task_ids`] in [`TaskQuery::chained`] order. `pred` is what the whole query matches.
+///
+/// Three statements whatever the page: the ids in scope in their `order`, the dependencies among them, and
+/// the ids `pred` matches. The scope is the reach and the project alone, and a dependency that leaves it is
+/// not read.
+fn chained_page(conn: &Connection, q: &TaskQuery, pred: Option<&Pred>) -> Result<TaskPage> {
+    const D: col::task_dependency::Cols = col::task_dependency::of("d");
+    const B: col::task::Cols = col::task::of("b");
+    let started = std::time::Instant::now();
+    let projects = [q.reach.project(), q.project_id, q.filter.project_id];
+    let in_scope = |project: Col<Int, Nullable>| {
+        Pred::all(projects.into_iter().flatten().map(|pid| Pred::eq(project, pid)))
+    };
+
+    let mut sel = Select::new();
+    let id = sel.col(T.id);
+    let mut sql = Sql::from(&sel, T.table);
+    sql.push_where(in_scope(T.project_id).as_ref()).order_by(order_by("order")?);
+    let ranked = read_ids(conn, &sql, &id)?;
+
+    let mut sel = Select::new();
+    let (blocker, dependent) = (sel.col(D.blocked_by_id), sel.col(D.task_id));
+    let both_in_scope = Pred::all(in_scope(T.project_id).into_iter().chain(in_scope(B.project_id)));
+    let mut sql = Sql::from(&sel, D.table);
+    sql.join(T.table, same(T.id, D.task_id))
+        .join(B.table, same(B.id, D.blocked_by_id))
+        .push_where(both_in_scope.as_ref())
+        .order_by([Sort::by(D.id)]);
+    let mut stmt = conn.prepare(sql.text()).map_err(StoreEngineError::from)?;
+    let mut dependencies = stmt
+        .query_map(rusqlite::params_from_iter(sql.params()), |r| {
+            Ok(DependencyEnds { blocker: blocker.get(r)?, dependent: dependent.get(r)? })
+        })
+        .map_err(StoreEngineError::from)?
+        .collect::<rusqlite::Result<Vec<DependencyEnds>>>()
+        .map_err(StoreEngineError::from)?;
+
+    let mut sel = Select::new();
+    let id = sel.col(T.id);
+    let mut sql = from_tasks(&sel, q);
+    sql.push_where(pred);
+    let matched: HashSet<i64> = read_ids(conn, &sql, &id)?.into_iter().collect();
+
+    let mut ids = chain_order(&ranked, &dependencies);
+    ids.retain(|id| matched.contains(id));
+    let total = ids.len();
+    // The pinned task leads the whole list, so it is on the first page and on no other.
+    if let Some(at) = q.pin.and_then(|pin| ids.iter().position(|id| *id == pin)) {
+        ids[..=at].rotate_right(1);
+    }
+    let ids: Vec<i64> =
+        ids.into_iter().skip(q.offset.unwrap_or(0)).take(q.limit.unwrap_or(usize::MAX)).collect();
+
+    let on_page: HashSet<i64> = ids.iter().copied().collect();
+    dependencies.retain(|d| {
+        matched.contains(&d.blocker)
+            && matched.contains(&d.dependent)
+            && (on_page.contains(&d.blocker) || on_page.contains(&d.dependent))
+    });
+
+    // Every task in scope is read by design, since the order is settled over all of them: against a page the
+    // complexity ratio would always warn, so the read is held to the time budget alone.
+    crate::perf::record_query("engine.list_task_ids.chained", ranked.len(), ranked.len(), started.elapsed());
+    Ok(TaskPage { total_matched: total, ids, dependencies })
 }
 
 /// **The page of [`list_task_ids`] without its total** — the ids alone, in sort order, and nothing
@@ -532,10 +611,14 @@ fn page_ids(conn: &Connection, q: &TaskQuery, pred: Option<&Pred>) -> Result<Vec
         .order_by(pinned.into_iter().chain(order_by(q.sort)?))
         .limit(q.limit.map(|n| n as i64).unwrap_or(-1))
         .offset(q.offset.unwrap_or(0) as i64);
+    read_ids(conn, &page, &id)
+}
 
-    let mut stmt = conn.prepare(page.text()).map_err(StoreEngineError::from)?;
+/// The ids `sql` selects into `id`, in the order it gives them.
+fn read_ids(conn: &Connection, sql: &Sql, id: &Slot<i64>) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare(sql.text()).map_err(StoreEngineError::from)?;
     let ids = stmt
-        .query_map(rusqlite::params_from_iter(page.params()), |r| id.get(r))
+        .query_map(rusqlite::params_from_iter(sql.params()), |r| id.get(r))
         .map_err(StoreEngineError::from)?
         .collect::<rusqlite::Result<Vec<i64>>>()
         .map_err(StoreEngineError::from)?;
@@ -2735,6 +2818,7 @@ fn search_sides(q: &SearchQuery, project_id: Option<i64>) -> (Option<Pred>, Opti
             ids: None,
             pin: None,
             sort: "",
+            chained: false,
             today: q.today,
             now: q.now,
             limit: None,
@@ -9517,6 +9601,7 @@ mod tests {
             ids,
             pin,
             sort,
+            chained: false,
             today: crate::time::today(),
             now: crate::time::Timestamp::now(),
             limit: None,
@@ -9674,6 +9759,91 @@ mod tests {
         let found: Vec<i64> = (2..=40_000).collect();
         let page = list_task_ids(e.conn(), &narrowed(&every, Some(&found), Some(1), "-title")).unwrap();
         assert_eq!((page.total_matched, page.ids), (5, vec![1, 5, 4, 3, 2]));
+    }
+
+    /// [`narrowing_store`] with task 3 waiting on task 4 and task 1 on task 3, so the chain of project 1 runs
+    /// 4, 3, 1 from task 1's place, and task 5 of project 2 waiting on task 2.
+    fn chained_store() -> StoreEngine {
+        let e = narrowing_store();
+        for (id, order_key) in [(1, "a"), (2, "b"), (3, "c"), (4, "d"), (5, "e")] {
+            e.put_record("task", id, &[("order_key", text(order_key))]).unwrap();
+        }
+        for (id, waits, on) in [(1, "3", "4"), (2, "1", "3"), (3, "5", "2")] {
+            let cols = [("task_id", text(waits)), ("blocked_by_id", text(on))];
+            e.put_record("task_dependency", id, &cols).unwrap();
+        }
+        e
+    }
+
+    /// A chained page's ids, and its dependencies as `(blocker, dependent)`.
+    fn chained_read(e: &StoreEngine, q: TaskQuery) -> (Vec<i64>, Vec<(i64, i64)>) {
+        let page = list_task_ids(e.conn(), &TaskQuery { chained: true, ..q }).unwrap();
+        let plain = list_task_ids(e.conn(), &TaskQuery { chained: false, ..q }).unwrap();
+        assert_eq!(page.total_matched, plain.total_matched, "the order changes no total");
+        (page.ids, page.dependencies.iter().map(|d| (d.blocker, d.dependent)).collect())
+    }
+
+    /// Joined tasks stand together, blockers first and ended ones included, and only when asked for.
+    #[test]
+    fn a_chained_list_puts_joined_tasks_one_after_another() {
+        let e = chained_store();
+        let every = Filter::default();
+        let all = narrowed(&every, None, None, "order");
+        assert_eq!(chained_read(&e, all), (vec![4, 3, 1, 2, 5], vec![(4, 3), (3, 1), (2, 5)]));
+
+        let plain = list_task_ids(e.conn(), &narrowed(&every, None, None, "order")).unwrap();
+        assert_eq!(plain.ids, vec![1, 2, 3, 4, 5]);
+        assert!(plain.dependencies.is_empty());
+    }
+
+    /// Hiding a task moves none of the others, and takes with it the dependencies it is an end of.
+    #[test]
+    fn narrowing_a_chained_list_keeps_its_order() {
+        let e = chained_store();
+        let every = Filter::default();
+        let open = Filter::parse("status:todo", crate::time::today()).unwrap();
+        let of = |filter: &Filter, ids: Option<&[i64]>, pin| chained_read(&e, narrowed(filter, ids, pin, "order"));
+
+        assert_eq!(of(&open, None, None), (vec![3, 1, 2, 5], vec![(3, 1), (2, 5)]));
+        assert_eq!(of(&every, Some(&[1, 2, 4]), None), (vec![4, 1, 2], vec![]), "the one between is hidden");
+        assert_eq!(of(&every, Some(&[3, 4]), Some(1)), (vec![1, 4, 3], vec![(4, 3), (3, 1)]));
+        assert_eq!(of(&open, None, Some(4)), (vec![3, 1, 2, 5], vec![(3, 1), (2, 5)]), "a pin the filter hides");
+        assert_eq!(of(&every, Some(&[]), None), (vec![], vec![]));
+    }
+
+    /// A page is cut by its size alone, and names a dependency whose other end is on another page.
+    #[test]
+    fn a_chain_runs_across_pages() {
+        let e = chained_store();
+        let every = Filter::default();
+        let page = |pin, offset| {
+            let q = narrowed(&every, None, pin, "order");
+            chained_read(&e, TaskQuery { limit: Some(2), offset: Some(offset), ..q })
+        };
+        assert_eq!(page(None, 0), (vec![4, 3], vec![(4, 3), (3, 1)]));
+        assert_eq!(page(None, 2), (vec![1, 2], vec![(3, 1), (2, 5)]));
+        assert_eq!(page(None, 4), (vec![5], vec![(2, 5)]));
+        assert_eq!(page(None, 6), (vec![], vec![]));
+        assert_eq!((page(Some(1), 0).0, page(Some(1), 2).0), (vec![1, 4], vec![3, 2]), "pinned once");
+
+        let counted = TaskQuery { chained: true, limit: Some(0), ..narrowed(&every, None, None, "order") };
+        let counted = list_task_ids(e.conn(), &counted).unwrap();
+        assert_eq!((counted.total_matched, counted.ids.len(), counted.dependencies.len()), (5, 0, 0));
+    }
+
+    /// A dependency that leaves the project joins nothing inside it, however the project was named.
+    #[test]
+    fn a_chained_list_stays_inside_its_project() {
+        let e = chained_store();
+        let every = Filter::default();
+        let in_filter = Filter { project_id: Some(2), ..Filter::default() };
+        let all = || narrowed(&every, None, None, "order");
+        let first = (vec![4, 3, 1, 2], vec![(4, 3), (3, 1)]);
+
+        assert_eq!(chained_read(&e, TaskQuery { project_id: Some(1), ..all() }), first);
+        let reach = crate::reach::Reach::binding(1);
+        assert_eq!(chained_read(&e, TaskQuery { reach, ..all() }), first);
+        assert_eq!(chained_read(&e, narrowed(&in_filter, None, None, "order")), (vec![5], vec![]));
     }
 
     /// `premise_change_since` (`AMB-D-366`): a missing task is `None`; an added blocker/decision that

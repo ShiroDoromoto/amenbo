@@ -11,6 +11,7 @@
 //! migrated to this build's format: the parity tests take their in-memory oracle from it, and the
 //! `seed` binary reads a seeded store back through it. Nothing in production calls it.
 
+mod chain;
 mod engine;
 pub mod hydrate;
 pub mod migrate;
@@ -26,6 +27,7 @@ pub mod sql;
 mod tests;
 pub mod write;
 
+pub use chain::DependencyEnds;
 pub use engine::{
     at_rest_status, AtRestStatus,
     probe_format_stamp, probe_format_version, probe_is_database, probe_is_empty, probe_is_legacy_keyed,

@@ -1562,6 +1562,7 @@ pub fn task_page(
             ids: ids.as_deref(),
             pin,
             sort: &sort,
+            chained: false,
             today,
             now: Timestamp::now(),
             limit,

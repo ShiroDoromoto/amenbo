@@ -2364,6 +2364,12 @@ linkedTasks: Array<LinkedTaskRefDto>, createdAt: string,
 updatedAt: string, };
 
 /**
+ * The order a page of decisions comes in. `createdDesc` is what `decision_page` falls back on; the decision
+ * list offers the other four.
+ */
+export type DecisionOrderDto = "createdDesc" | "numberDesc" | "numberAsc" | "decidedDesc" | "decidedAsc";
+
+/**
  * What `decision_page` returns: the decisions on the page, plus the total count before paging.
  */
 export type DecisionPageDto = { decisions: Array<DecisionDto>, totalMatched: number, };
@@ -2381,12 +2387,10 @@ export type DecisionRefDto = { id: number,
 name: string | null, ref?: string, };
 
 /**
- * One assignment on one project × dimension (`decisionId`→`valueId`) — the decision side of
- * [`DimensionTaskValueDto`]. The decisions tab uses it to narrow its list by classification. One row
- * per assignment, so an axis admitting several values at once (`AMB-D-826`) sends several for the one
- * decision.
+ * One state the decision list can be narrowed to. Draft is a flag and superseded an edge, so a decision
+ * can be in more than one at once.
  */
-export type DimensionDecisionValueDto = { decisionId: number, valueId: number, };
+export type DecisionStateDto = "draft" | "decided" | "rejected" | "superseded";
 
 /**
  * One unified dimension (classification axis), values included, so the GUI's dimension editor and

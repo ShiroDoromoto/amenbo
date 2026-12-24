@@ -135,20 +135,6 @@ pub struct DecisionDimensionAssignmentDto {
     pub(crate) value_id: i64,
 }
 
-/// One assignment on one project × dimension (`decisionId`→`valueId`) — the decision side of
-/// [`DimensionTaskValueDto`]. The decisions tab uses it to narrow its list by classification. One row
-/// per assignment, so an axis admitting several values at once (`AMB-D-826`) sends several for the one
-/// decision.
-#[derive(Serialize, TS)]
-#[ts(export, export_to = "../../src/bindings/bindings.ts")]
-#[serde(rename_all = "camelCase")]
-pub struct DimensionDecisionValueDto {
-    #[ts(type = "number")]
-    pub(crate) decision_id: i64,
-    #[ts(type = "number")]
-    pub(crate) value_id: i64,
-}
-
 /// One assignment on one project × dimension (`taskId`→`valueId`). The board uses it to bundle tasks by
 /// value on the chosen dimension (browsing/grouping), and to draw the values its cards carry. One row per
 /// assignment, so an axis admitting several values at once (`AMB-D-826`) sends several for the one task —
@@ -1157,6 +1143,31 @@ pub struct ChangesDto {
 pub struct DecisionPageDto {
     pub(crate) decisions: Vec<DecisionDto>,
     pub(crate) total_matched: usize,
+}
+
+/// One state the decision list can be narrowed to. Draft is a flag and superseded an edge, so a decision
+/// can be in more than one at once.
+#[derive(Clone, Copy, Deserialize, TS)]
+#[ts(export, export_to = "../../src/bindings/bindings.ts")]
+#[serde(rename_all = "camelCase")]
+pub enum DecisionStateDto {
+    Draft,
+    Decided,
+    Rejected,
+    Superseded,
+}
+
+/// The order a page of decisions comes in. `createdDesc` is what `decision_page` falls back on; the decision
+/// list offers the other four.
+#[derive(Clone, Copy, Deserialize, TS)]
+#[ts(export, export_to = "../../src/bindings/bindings.ts")]
+#[serde(rename_all = "camelCase")]
+pub enum DecisionOrderDto {
+    CreatedDesc,
+    NumberDesc,
+    NumberAsc,
+    DecidedDesc,
+    DecidedAsc,
 }
 
 /// Which face of a record the words landed on — the wire form of

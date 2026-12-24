@@ -878,12 +878,11 @@ fn the_count_on_a_value_is_the_number_of_its_assignments() {
     fs::remove_dir_all(&dir).ok();
 }
 
-/// The decisions tab narrows by classification out of one query per axis
-/// (`project_decision_dimension_assignments`), so it owes the same two guarantees the board's does: the
-/// axis asked for and no other, the project asked for and no other. Either one wrong and the SQL still
-/// runs — the list just quietly narrows by someone else's rows.
+/// `project_decision_dimension_assignments` owes the same two guarantees the board's read does: the axis
+/// asked for and no other, the project asked for and no other. Either one wrong and the SQL still runs — it
+/// just quietly answers with someone else's rows.
 #[test]
-fn the_decision_list_reads_only_its_own_project_and_only_the_axis_it_asked_for() {
+fn the_decision_assignments_read_only_its_own_project_and_only_the_axis_it_asked_for() {
     let (mut s, dir) = fresh_store("decision-assignments");
     let p = s.project_add(project("こちら")).unwrap();
     let other = s.project_add(project("よそ")).unwrap();

@@ -5866,9 +5866,8 @@ pub fn dimension_value_task_count(
 }
 
 /// The `(decision_id, value_id)` assignments for one dimension across a project — [`project_dimension_assignments`]'s
-/// twin on the decision side (`AMB-D-781`), so the decisions tab can narrow by classification out of what it
-/// already holds instead of asking core again on every chip. Live links to live values only, scoped to the
-/// project's decisions.
+/// twin on the decision side (`AMB-D-781`). Live links to live values only, scoped to the project's
+/// decisions.
 pub fn project_decision_dimension_assignments(
     conn: &Connection,
     project_id: i64,

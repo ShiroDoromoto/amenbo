@@ -132,6 +132,9 @@ export const ACK_WATCHERS: Readonly<Record<string, AckWatcher>> = {
   decisionComments: (key, _s, _t, decisions) => decisions.has(key[1] as number),
   attachments: (key, _s, tasks, decisions) => tasks.has(Number(key[2])) || decisions.has(Number(key[2])),
   commits: (key, _s, tasks) => tasks.has(key[1] as number),
+  // By scope and not by id: the rows carry the other tasks' titles and statuses, and a write to one of
+  // those acks with that task's id rather than with the one the list is read for.
+  taskDependencies: (_k, scopes) => scopes.has("tasks"),
   // The library the "actions" tab draws. Rewriting a prompt acks with this scope, and what goes
   // stale is the whole list rather than one row: the prompt shown is the row's own, and the
   // count beside it is read off the steps pointing at it.

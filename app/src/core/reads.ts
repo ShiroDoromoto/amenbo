@@ -22,7 +22,7 @@ import { addDays, compareDue, scheduleDay } from "./calendar";
 import { DUE_OVERDUE, DUE_TODAY, DUE_TOMORROW, DUE_WINDOWS, type DueCounts } from "./due";
 import { isClosed } from "./status";
 import type { Schedule, TaskCard } from "../mock/types";
-import type { ArchivedProjectDto, AttachmentDto, DecisionCommentDto, MadeInDto, SearchHitDto, SearchResultDto, TaskCommitDto, TaskPageDto, DecisionPageDto, RefTargetDto } from "../bindings/bindings";
+import type { ArchivedProjectDto, AttachmentDto, DecisionCommentDto, MadeInDto, SearchHitDto, SearchResultDto, TaskCommitDto, TaskDependenciesDto, TaskPageDto, DecisionPageDto, RefTargetDto } from "../bindings/bindings";
 
 // "Today" for the browser mock only. On the Tauri path core's today() resolves due:today, so this is unused.
 const TODAY = "2026-06-21";
@@ -530,6 +530,32 @@ export function useTaskCommits(taskId: number | null): TaskCommit[] {
     () => (taskId !== null ? fetchTaskCommits(taskId) : Promise.resolve([])),
   );
   return data ?? [];
+}
+
+/** The tasks on both ends of a task's dependencies, ended ones included (generated DTO). */
+export type TaskDependencies = TaskDependenciesDto;
+
+/** Fetch both ends of a task's dependencies (Tauri: `task_dependencies`; browser: from fixtures, whose
+ *  only record of a dependency is each card's `blockedBy`). */
+export async function fetchTaskDependencies(taskId: number): Promise<TaskDependencies> {
+  if (inTauri()) return invoke<TaskDependenciesDto>("task_dependencies", { taskId });
+  const tasks = getSnapshot().tasks;
+  const linked = (t: TaskCard) => ({ id: t.id, name: t.title, ref: taskRef(t.id), status: t.status });
+  const waitsOn = tasks.find((t) => t.id === taskId)?.blockedBy.map((b) => b.id) ?? [];
+  return {
+    blockers: (await fetchTasksByIds(waitsOn)).map(linked),
+    dependents: tasks.filter((t) => t.blockedBy.some((b) => b.id === taskId)).map(linked),
+  };
+}
+
+/** Subscribing read of both ends of a task's dependencies. Any task write refetches it: a row shows the
+ *  other task's title and status, so the task that changed is usually not the one it is read for. */
+export function useTaskDependencies(taskId: number): TaskDependencies | null {
+  const { data } = useQuery<TaskDependencies>(
+    ["taskDependencies", taskId],
+    () => fetchTaskDependencies(taskId),
+  );
+  return data ?? null;
 }
 
 /** The session a task or a decision was made in (generated DTO) — the pane, and what it was called then. */

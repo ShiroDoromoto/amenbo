@@ -548,6 +548,31 @@ body.is-dragging { user-select: none; }
    of them is the six-character Japanese word for project, the longest label this pane puts here. A
    language whose word runs longer wraps, which it already did at the 64px this replaces. */
 .detail__flabel { width: 6em; flex: none; color: var(--c-text-muted); font-size: var(--fs-md); }
+/* The tasks on either end of the open one's dependencies, a box for each end. The box owns the columns
+   and a row takes them as a subgrid, so the refs line up whatever the statuses beside them say. */
+.deps {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; column-gap: var(--s-2);
+  border: var(--border-w) var(--border-style) var(--c-rule); border-radius: var(--r-sm); overflow: hidden;
+  background: var(--c-sunken-pic) var(--c-sunken); font-size: var(--fs-md);
+}
+.deps__h {
+  grid-column: 1 / -1; display: flex; align-items: baseline; justify-content: space-between;
+  gap: var(--s-1) var(--s-3); flex-wrap: wrap; padding: var(--s-2);
+}
+.deps__title { margin: 0; font-size: var(--fs-md); font-weight: var(--fw-bold); }
+.deps__note { font-size: var(--fs-xs); margin-inline-start: auto; }
+.deps__row {
+  grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: baseline;
+  padding: var(--s-2); border: 0; border-block-start: var(--border-w) var(--border-style) var(--c-rule);
+  background: none; text-align: start;
+}
+.deps__row:hover { background: var(--c-accent-weak); }
+/* The box clips what leaves it, so the ring a focused row wears is drawn inside the row. */
+.deps__row:focus-visible { outline-offset: -2px; }
+.deps__name { min-width: 0; overflow-wrap: anywhere; }
+.deps__ref { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--c-text-muted); white-space: nowrap; }
+.deps__status { font-size: var(--fs-xs); white-space: nowrap; text-align: end; padding-inline-start: var(--s-2); }
+.deps__tone--done { color: var(--c-done); }
 .detail__sep { height: 1px; background: var(--c-rule); }
 .detail__section-h { font-size: var(--fs-md); font-weight: var(--fw-bold); color: var(--c-text-muted); }
 

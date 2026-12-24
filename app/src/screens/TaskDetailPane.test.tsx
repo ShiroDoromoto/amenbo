@@ -10,10 +10,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { TaskDetailPane } from "./TaskDetailPane";
 import { StoreProvider } from "../store/store";
-import { getSnapshot, loadSnapshot } from "../core/snapshot";
+import { applySnapshot, getSnapshot, loadSnapshot } from "../core/snapshot";
 import { RefNavProvider, type RefNav } from "../core/refNav";
 import { addTask } from "../core/mutations";
-import { t } from "../core/i18n";
+import { statusLabel, t, tn } from "../core/i18n";
+import { taskRef } from "../core/idref";
+import type { Status, TaskCard } from "../mock/types";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -189,5 +191,82 @@ describe("TaskDetailPane waiting on values", () => {
     expect(value?.textContent).toContain("v1 (リリース)");
     act(() => value!.click());
     expect(opened).toEqual(["1:7"]);
+  });
+});
+
+describe("TaskDetailPane dependencies", () => {
+  // Numbered here rather than by `addTask`, whose browser mock takes the id from the clock: tasks made in
+  // the same millisecond would share one. The count runs on across tests, so no id is warm in the cache.
+  let lastId = 9000;
+
+  /** A task with these blockers and dependents, each named by its status and place, and the pane open on it. */
+  async function open(blockers: Status[], dependents: Status[], own: Status = "todo") {
+    const snap = getSnapshot();
+    const card = (title: string, status: Status, blockedBy: TaskCard["blockedBy"] = []): TaskCard => {
+      const id = ++lastId;
+      return { ...snap.tasks[0], id, ref: taskRef(id), title, status, blockedBy };
+    };
+    const ahead = blockers.map((s, i) => card(`先行${i}-${s}`, s));
+    const task = card("本体", own, ahead.map((b) => ({ id: b.id, name: b.title })));
+    const behind = dependents.map((s, i) => card(`後続${i}-${s}`, s, [{ id: task.id, name: task.title }]));
+    applySnapshot({ ...snap, tasks: [...snap.tasks, ...ahead, task, ...behind] });
+    const selected: number[] = [];
+    act(() => root.render(
+      createElement(RefNavProvider, {
+        value: { selectTask: (n: number) => { selected.push(n); } } as RefNav,
+        children: createElement(StoreProvider, null, createElement(TaskDetailPane, { taskId: task.id })),
+      }),
+    ));
+    await settle();
+    await settle();
+    return { before: ahead.map((b) => b.id), after: behind.map((d) => d.id), selected };
+  }
+
+  const boxes = () => [...container.querySelectorAll<HTMLElement>(".deps")];
+  const rows = (box: HTMLElement) => [...box.querySelectorAll<HTMLButtonElement>(".deps__row")];
+  const icons = (box: HTMLElement) => rows(box).map((r) => r.querySelector("svg")!.getAttribute("data-icon"));
+  const red = (box: HTMLElement) => rows(box).map((r) => r.querySelectorAll(".step-stop").length > 0);
+  const note = (box: HTMLElement) => box.querySelector(".deps__note")?.textContent ?? null;
+
+  it("lists both ends, ended tasks included, and reddens only the blocker still in the way", async () => {
+    const { before } = await open(["in_progress", "done", "rejected"], ["todo", "done"]);
+    const [blockers, dependents] = boxes();
+
+    expect(blockers.querySelector("h3")!.textContent).toBe(`${t("detail.blockers")} 3`);
+    expect(note(blockers)).toBe(tn("detail.blockersOpen", 1));
+    expect(icons(blockers)).toEqual(["blocked", "check", "close"]);
+    expect(red(blockers)).toEqual([true, false, false]);
+    expect(rows(blockers)[0].textContent)
+      .toBe(`先行0-in_progress${taskRef(before[0])}${statusLabel("in_progress")}`);
+
+    expect(dependents.querySelector("h3")!.textContent).toBe(`${t("detail.dependents")} 2`);
+    expect(note(dependents)).toBe(t("detail.dependentsWaiting"));
+    expect(icons(dependents)).toEqual(["circle", "check"]);
+    expect(red(dependents)).toEqual([false, false]);
+  });
+
+  it("keeps the box once every blocker has ended, and says so", async () => {
+    await open(["done", "rejected"], []);
+    expect(boxes()).toHaveLength(1);
+    expect(note(boxes()[0])).toBe(t("detail.depsAllEnded"));
+    expect(red(boxes()[0])).toEqual([false, false]);
+  });
+
+  it("holds nothing back on a task that has itself ended", async () => {
+    await open(["todo"], ["todo"], "done");
+    expect(boxes().map(note)).toEqual([null, null]);
+    expect(red(boxes()[0])).toEqual([false]);
+  });
+
+  it("opens the task a row names", async () => {
+    const { before, after, selected } = await open(["todo"], ["todo"]);
+    for (const box of boxes()) act(() => rows(box)[0].click());
+    expect(selected).toEqual([before[0], after[0]]);
+  });
+
+  it("draws no box for a task with neither", async () => {
+    await open([], []);
+    expect(container.textContent).toContain("本体");
+    expect(boxes()).toHaveLength(0);
   });
 });

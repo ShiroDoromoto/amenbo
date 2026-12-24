@@ -147,6 +147,8 @@ export const SCOPE_WATCHERS: Readonly<Record<string, readonly string[]>> = {
   // The commit SHAs recorded on a task, on its detail pane. `task commit add` is typed at the
   // terminal, and `task_commit` folds to "tasks" (`core/changes`).
   commits: ["tasks"],
+  // Both ends of a task's dependencies, on its detail pane, with each other task's title and status.
+  taskDependencies: ["tasks"],
   archivedProjects: ["projects", "tasks"],
   decisions: ["decisions"],
   decision: ["decisions"],

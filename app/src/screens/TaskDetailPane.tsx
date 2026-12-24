@@ -3,6 +3,7 @@ import { Markdown } from "../components/Markdown";
 import { Attachments } from "../components/Attachments";
 import { Commits } from "../components/Commits";
 import { MadeIn } from "../components/MadeIn";
+import { TaskDependencies } from "../components/TaskDependencies";
 import { CommentRow } from "../components/CommentRow";
 import { useStore } from "../store/store";
 import { dataAdapter } from "../mock/adapter";
@@ -422,24 +423,7 @@ export function TaskDetailPane({
               </span>
             </div>
           ))}
-          {task.blockedBy && task.blockedBy.length > 0 && (
-            <div className="detail__field">
-              <span className="detail__flabel">{t("detail.blockedBy")}</span>
-              <span title={t("detail.blockedByHint")}>
-                {task.blockedBy.map((b) => (
-                  <button
-                    type="button"
-                    className="feed__target"
-                    key={b.id}
-                    style={{ marginRight: 4 }}
-                    onClick={() => refNav.selectTask?.(b.id)}
-                  >
-                    <Icon name="blocked" /> {b.name}
-                  </button>
-                ))}
-              </span>
-            </div>
-          )}
+          <TaskDependencies taskId={taskId} status={task.status} onSelectTask={(id) => refNav.selectTask?.(id)} />
           {/* The fifth premise (`AMB-D-990`), beside the other things it waits on. Each value is a way to the
               axis it is closed in, since a person closing it is the only thing that clears it. */}
           {task.waitingOnValues && task.waitingOnValues.length > 0 && (

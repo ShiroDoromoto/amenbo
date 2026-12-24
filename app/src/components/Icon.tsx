@@ -72,6 +72,7 @@ export type IconName =
   | "person"
   | "robot"
   | "dot"
+  | "circle"
   | "pause"
   | "pauseTask"
   | "play"
@@ -405,6 +406,9 @@ const ART: Record<IconName, ReactNode> = {
   // It is the one entry that is filled rather than stroked, so `.icon[data-icon="dot"]`
   // (`components.css`) turns the convention round for it.
   dot: <circle cx="12" cy="12" r="5.4" />,
+  // An open ring — a task that has not ended, where nothing is stopping it. The barred circle without
+  // its bar, so the two read as one family down a list.
+  circle: <circle cx="12" cy="12" r="8.4" />,
   pause: drawn("pause"),
   // The pause drawn to the left of a small box — the run held once the task it is on is over
   // (`../shell/RunActs`), not at the end of the action under way.

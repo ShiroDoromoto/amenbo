@@ -613,6 +613,11 @@ datasets! {
         draft: bool_col,
         created_by_kind: actor_kind,
         assignee_kind: actor_kind,
+        // When the present assignee was put on the task: overwritten as the assignee changes and emptied as
+        // it is taken off (`ops::task::set_assignee`). One instant and no history (`AMB-D-59`) — the
+        // changes themselves are lines of the activity ledger. NULL is a task nobody is on, and one whose
+        // assignment the ledger no longer held when the column was added.
+        assigned_at: ts_opt,
         // When the task starts and when it is due, each a day or an instant and never both
         // (`AMB-D-1082`): the day in `_on`, the instant in `_at`. Read as one value, `model::Schedule`.
         start_on: date_opt,

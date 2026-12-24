@@ -1646,11 +1646,9 @@ pub fn task_search(project_id: i64, text: String) -> Result<Vec<i64>, CmdError> 
 
 /// Hydrate the given ids into `TaskCardDto` (input order preserved). `task_page` returns "the ids on
 /// this page" and `tasks_by_ids` returns "any set of ids" — a pair of reads that lets the front end
-/// get by without ever holding an array of every task. It is used (1) to fetch a single task for the
-/// detail pane (getTask), and (2) to hydrate the inbox's comment tasks (the ids
-/// `mailbox_comment_tasks` returns) so they can be unioned into the view's set. The cost is bounded
-/// by the number of ids, not by the size of the store. Ids that do not exist are dropped silently
-/// (the caller treats such a task as deleted or out of reach).
+/// get by without ever holding an array of every task. The detail pane fetches its task and the tasks it
+/// waits on through it. The cost is bounded by the number of ids, not by the size of the store. Ids that
+/// do not exist are dropped silently (the caller treats such a task as deleted or out of reach).
 #[tauri::command]
 pub fn tasks_by_ids(ids: Vec<i64>) -> Result<Vec<TaskCardDto>, CmdError> {
     use std::collections::HashMap;
@@ -1885,17 +1883,6 @@ pub fn resolve_ref(input: String) -> Result<Option<RefTargetDto>, CmdError> {
 
 use amenbo_core::read_receipts::ReadReceipts;
 
-/// Return this machine's read state (per-task last_seen plus the mailbox-wide last_seen). Read at
-/// GUI startup and when the inbox renders.
-///
-/// Opened read-only ([`open_store_read`]), the way every command that only reads is (`AMB-D-857`): a
-/// write open takes the write lock and lets the engine's start-up work run, and this asks for
-/// neither.
-#[tauri::command]
-pub fn read_receipts() -> Result<ReadReceipts, CmdError> {
-    Ok(open_store_read()?.read_receipts()?)
-}
-
 /// Mark a task as seen (last viewed = now). Called when the detail pane opens. Returns the whole
 /// updated state.
 #[tauri::command]
@@ -1914,49 +1901,87 @@ pub fn mark_mailbox_seen() -> Result<ReadReceipts, CmdError> {
     Ok(store.read_receipts()?)
 }
 
-/// Return the inbox items archived on this machine (a list of task_ids). The inbox reads it while
-/// rendering and leaves those items out of the list.
-///
-/// Read-only ([`open_store_read`]), for the reason [`read_receipts`] is.
+/// One page of the inbox: what is on the human to look at or act on, newest first. Who is in it, the
+/// order and the unread mark are core's (`amenbo_core::store_engine::read::inbox_page`), and only the
+/// page's cards are read. A page holds 50 tasks at most, whatever `limit` says.
 #[tauri::command]
-pub fn inbox_archived() -> Result<Vec<i64>, CmdError> {
-    Ok(open_store_read()?.inbox_archive_ids()?)
+pub fn inbox_page(limit: usize, offset: usize) -> Result<InboxPageDto, CmdError> {
+    use amenbo_core::store_engine::read;
+
+    let _perf = amenbo_core::perf::Timer::start("inbox_page");
+    let store = open_store_read()?;
+    let read_model = store.read_model();
+    let page = read::inbox_page(read_model.conn(), store.reach(), limit, offset)?;
+    let ids: Vec<i64> = page.items.iter().map(|item| item.task_id).collect();
+    let mut rows = read::task_card_rows(read_model.conn(), &ids)?;
+    let items = page
+        .items
+        .into_iter()
+        .filter_map(|item| {
+            let row = rows.remove(&item.task_id)?;
+            Some(InboxItemDto {
+                task: task_card_from_row(&store, row),
+                triggered_at: item.triggered_at,
+                unread: item.unread,
+            })
+        })
+        .collect();
+    Ok(InboxPageDto { items, total: page.total })
 }
 
-/// Archive an inbox item (drop it from the list). Returns the full id list afterwards.
+/// One page of the tasks archived from the inbox on this machine, highest number first. A page holds 50
+/// tasks at most, whatever `limit` says.
 #[tauri::command]
-pub fn inbox_archive(task_id: i64) -> Result<Vec<i64>, CmdError> {
-    let store = open_store()?;
-    store.inbox_archive_add(task_id)?;
-    Ok(store.inbox_archive_ids()?)
+pub fn inbox_archived_page(limit: usize, offset: usize) -> Result<TaskPageDto, CmdError> {
+    use amenbo_core::store_engine::read;
+
+    let _perf = amenbo_core::perf::Timer::start("inbox_archived_page");
+    let store = open_store_read()?;
+    let read_model = store.read_model();
+    let page = read::inbox_archived_page(read_model.conn(), store.reach(), limit, offset)?;
+    let mut rows = read::task_card_rows(read_model.conn(), &page.ids)?;
+    let tasks: Vec<TaskCardDto> = page
+        .ids
+        .iter()
+        .filter_map(|id| rows.remove(id))
+        .map(|row| task_card_from_row(&store, row))
+        .collect();
+    Ok(TaskPageDto { tasks, total_matched: page.total, offset, limit: Some(limit) })
 }
 
-/// Unarchive an inbox item (put it back in the inbox). Returns the full id list afterwards.
+/// How many tasks the inbox holds, and which of them this machine has yet to raise an OS notification for.
+/// The sidebar's count and the arrival notification are read from it, with no card.
 #[tauri::command]
-pub fn inbox_unarchive(task_id: i64) -> Result<Vec<i64>, CmdError> {
-    let store = open_store()?;
-    store.inbox_archive_remove(task_id)?;
-    Ok(store.inbox_archive_ids()?)
+pub fn inbox_standing() -> Result<InboxStandingDto, CmdError> {
+    let _perf = amenbo_core::perf::Timer::start("inbox_standing");
+    let store = open_store_read()?;
+    let read_model = store.read_model();
+    let standing =
+        amenbo_core::store_engine::read::inbox_standing(read_model.conn(), store.reach())?;
+    Ok(InboxStandingDto { total: standing.total, arrivals: standing.arrivals })
 }
 
-/// Return the inbox items this machine has already raised an OS notification for (task_ids). The
-/// mailbox loads it once at startup as its "already announced" baseline, so an arrival notifies
-/// exactly once even across restarts.
-///
-/// Read-only ([`open_store_read`]), for the reason [`read_receipts`] is.
+/// Archive an inbox item (drop it from the list).
 #[tauri::command]
-pub fn mailbox_notified_ids() -> Result<Vec<i64>, CmdError> {
-    Ok(open_store_read()?.mailbox_notified_ids()?)
+pub fn inbox_archive(task_id: i64) -> Result<(), CmdError> {
+    open_store()?.inbox_archive_add(task_id)?;
+    Ok(())
+}
+
+/// Unarchive an inbox item (put it back in the inbox).
+#[tauri::command]
+pub fn inbox_unarchive(task_id: i64) -> Result<(), CmdError> {
+    open_store()?.inbox_archive_remove(task_id)?;
+    Ok(())
 }
 
 /// Record that these inbox items have now been notified. Idempotent and batched — the mailbox adds
 /// the ids it just announced (one startup catch-up, or a live arrival) so they are never announced
-/// again. Returns the full id list afterwards.
+/// again.
 #[tauri::command]
-pub fn mailbox_notified_add(task_ids: Vec<i64>) -> Result<Vec<i64>, CmdError> {
-    let store = open_store()?;
-    store.mailbox_notified_add(&task_ids)?;
-    Ok(store.mailbox_notified_ids()?)
+pub fn mailbox_notified_add(task_ids: Vec<i64>) -> Result<(), CmdError> {
+    open_store()?.mailbox_notified_add(&task_ids)?;
+    Ok(())
 }
 
 /// GC for device state (read receipts, the inbox archive and the mailbox notified set). Each
@@ -2045,72 +2070,6 @@ pub fn record_launch() -> Result<(), CmdError> {
     }
     open_store()?.record_launch()?;
     Ok(())
-}
-
-/// The comment slot of the inbox, independent of read state: of the open tasks assigned to **my human
-/// facet**, return every one that has at least one **comment addressed to me** (something my AI facet
-/// said), as `(task_id, unread)`. A task the AI is carrying stays out — its comments are the AI
-/// reporting on its own work, which is read by pulling the task, not by being rung about. The GUI
-/// unions these into the inbox view. Membership is decided by **the
-/// existence of a comment** — marking it read does not remove it; only archiving does — and each
-/// task's comments are pulled straight from the read-model over indexed SQL (the single-pass SQL in
-/// `store_engine::read::mailbox_comment_tasks`). "Is it me?" is decided on the facet alone (the human
-/// facet token `"human"`), and what I said myself, as the human facet, does not count as received.
-/// `unread` is an unread flag relative to the per-task last_seen
-/// (`ReadReceipts::has_unread_comment`); it is purely for display (the unread dot) and has no say in
-/// membership.
-#[tauri::command]
-pub fn mailbox_comment_tasks() -> Result<Vec<(i64, bool)>, CmdError> {
-    let rr = open_store_read()?.read_receipts()?;
-    let mut out: Vec<(i64, bool)> = Vec::new();
-
-    let scan = |store: &Store| -> Result<(), CmdError> {
-        let me = ActorKind::Human.as_str();
-        let read_model = store.read_model();
-        for mt in
-            amenbo_core::store_engine::read::mailbox_comment_tasks(read_model.conn(), store.reach())?
-        {
-            let unread = rr.has_unread_comment(
-                mt.task_id,
-                me,
-                mt.comments.iter().map(|(u, h, a)| (u.as_str(), *h, a.as_str())),
-            );
-            out.push((mt.task_id, unread));
-        }
-        Ok(())
-    };
-
-    with_store_read(scan)?;
-    Ok(out)
-}
-
-/// Work out, per task_id, when the activity that put the item in the inbox happened (triggeredAt).
-/// Two things put an item there: the latest comment from someone other than me (the human facet),
-/// and the latest `task.assigned` naming me (a fresh assignment); the later of the two is what the
-/// inbox displays and sorts on (matching is on the facet alone). What comes back is the timestamp
-/// (RFC3339 UTC) of the most recent such activity, with tasks that have none left out.
-/// `amenbo_core::activity::mailbox_triggered_at` folds every inbox id in one go (one pass over the
-/// ledger plus one comment query).
-#[tauri::command]
-pub fn mailbox_triggered_at(task_ids: Vec<i64>) -> Result<Vec<(i64, String)>, CmdError> {
-    if task_ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let want = task_ids.clone();
-    let mut out: Vec<(i64, String)> = Vec::new();
-
-    let scan = |store: &Store| -> Result<(), CmdError> {
-        let read_model = store.read_model();
-        out.extend(amenbo_core::activity::mailbox_triggered_at(
-            &store.paths.activity_file,
-            read_model.conn(),
-            &want,
-        )?);
-        Ok(())
-    };
-
-    with_store_read(scan)?;
-    Ok(out)
 }
 
 /// Tell the front end, via `store-changed`, that the app's data on disk (`store.sqlite` and its WAL
@@ -8221,8 +8180,7 @@ pub(crate) mod tests {
     }
 
     /// `tasks_by_ids` hydrates the given ids in input order and drops silently any that do not
-    /// exist. It is what the detail pane's single fetch and the inbox's union hydration (tasks with
-    /// unread comments) rest on.
+    /// exist. It is what the detail pane's fetch of its task and of the tasks it waits on rests on.
     #[test]
     fn tasks_by_ids_hydrates_in_input_order_and_drops_missing() {
         let _env = env_guard();
@@ -8357,109 +8315,76 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    /// Read state: read_receipts / mark_task_seen / mark_mailbox_seen round-trip through the
-    /// commands, and persist across calls — that is, across rereading the file.
+    /// Read state: mark_task_seen / mark_mailbox_seen persist across calls — that is, across rereading
+    /// the file.
     #[test]
     fn read_receipts_round_trip() {
         let _env = env_guard();
         let tmp = amenbo_scratch::scratch("app-rr");
         std::env::set_var("AMENBO_HOME", &tmp);
 
-        let rr = read_receipts().unwrap();
+        let read_receipts = || open_store_read().unwrap().read_receipts().unwrap();
+        let rr = read_receipts();
         assert!(rr.tasks.is_empty() && rr.mailbox_last_seen.is_none(), "empty to start");
 
         let after = mark_task_seen(12345).unwrap();
         assert!(after.tasks.contains_key(&12345), "mark_task is reflected");
-        let reloaded = read_receipts().unwrap();
+        let reloaded = read_receipts();
         assert!(reloaded.tasks.contains_key(&12345), "it persists across a separate call");
 
         let mb = mark_mailbox_seen().unwrap();
         assert!(mb.mailbox_last_seen.is_some(), "mark_mailbox is reflected");
-        assert!(read_receipts().unwrap().mailbox_last_seen.is_some(), "it persists across a separate call");
+        assert!(read_receipts().mailbox_last_seen.is_some(), "it persists across a separate call");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    /// The inbox's comment slot, independent of read state: a comment addressed to me on a task
-    /// assigned to me shows up in `mailbox_comment_tasks`. Marking it seen (mark_task_seen)
-    /// **does not remove it** — only the unread flag goes false (leaving the inbox on archive is
-    /// reads.ts's job). A comment I made myself, as the human, does not show up, and neither does a
-    /// task once the AI is the one carrying it.
+    /// The inbox through its commands: an AI's comment on a task assigned to me puts it there, unread and to
+    /// be announced. Looking at it clears the mark and nothing else; archiving moves it to the archive, and
+    /// handing it to the AI takes it out.
     #[test]
-    fn mailbox_comment_tasks_stays_after_read() {
+    fn the_inbox_commands_follow_one_task_through() {
         let _env = env_guard();
-        let tmp = amenbo_scratch::scratch("app-m5");
+        let tmp = amenbo_scratch::scratch("app-inbox");
         std::env::set_var("AMENBO_HOME", &tmp);
 
-        let id = task_add(None, "受信箱D".into(), None, None, None, None, None, None).unwrap().tasks[0];
+        let id = task_add(None, "受信箱".into(), None, None, None, None, None, None).unwrap().tasks[0];
         task_assign(id, Some("human".into())).unwrap();
-        assert!(mailbox_comment_tasks().unwrap().is_empty(), "no comments = no membership");
+        let read = || {
+            let page = inbox_page(50, 0).unwrap();
+            assert_eq!(page.total, page.items.len());
+            page.items
+        };
+        let standing = || {
+            let s = inbox_standing().unwrap();
+            (s.total, s.arrivals)
+        };
+        assert!(read().is_empty(), "my own task with no comment is not in it");
+        assert_eq!(standing(), (0, vec![]));
 
-        {
-            let mut store = Store::open().unwrap();
-            store.add_task_comment(id, ActorKind::Ai, "AIからの確認").unwrap();
-        }
-        assert_eq!(
-            mailbox_comment_tasks().unwrap(),
-            vec![(id, true)],
-            "an AI comment makes it present and unread (unread=true)"
-        );
+        Store::open().unwrap().add_task_comment(id, ActorKind::Ai, "AIからの確認").unwrap();
+        let items = read();
+        assert_eq!((items[0].task.id, items[0].unread), (id, true));
+        assert!(items[0].triggered_at.is_some());
+        assert_eq!(standing(), (1, vec![id]));
+
+        mailbox_notified_add(vec![id]).unwrap();
+        assert_eq!(standing(), (1, vec![]), "announced once");
 
         mark_task_seen(id).unwrap();
-        assert_eq!(
-            mailbox_comment_tasks().unwrap(),
-            vec![(id, false)],
-            "presence/unread clears after mark_task_seen"
-        );
-
         comment_add(id, "了解".into()).unwrap();
-        assert_eq!(
-            mailbox_comment_tasks().unwrap(),
-            vec![(id, false)],
-            "your own (human) remark does not affect presence/unread"
-        );
+        assert!(!read()[0].unread, "seen, it stays and is read; my own remark changes neither");
 
-        // Handing the task to the AI takes it out: the same comments are now the AI reporting on its
-        // own work, and a report is pulled, not rung.
+        inbox_archive(id).unwrap();
+        assert!(read().is_empty());
+        let archived = inbox_archived_page(50, 0).unwrap();
+        assert_eq!((archived.total_matched, archived.tasks[0].id), (1, id));
+        inbox_unarchive(id).unwrap();
+        assert_eq!(read().len(), 1);
+        assert_eq!(inbox_archived_page(50, 0).unwrap().total_matched, 0);
+
         task_assign(id, Some("ai".into())).unwrap();
-        assert!(
-            mailbox_comment_tasks().unwrap().is_empty(),
-            "a task the AI is carrying is out, however many AI comments it holds"
-        );
-
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    /// mailbox triggeredAt: returns the latest time of whatever put the item in the inbox (an
-    /// assignment naming me, or a comment from someone other than me). Empty input gives empty
-    /// output, ids with no such cause are left out, and a comment I made myself, as the human, is
-    /// not a cause.
-    #[test]
-    fn mailbox_triggered_at_reports_latest_cause() {
-        let _env = env_guard();
-        let tmp = amenbo_scratch::scratch("app-trig");
-        std::env::set_var("AMENBO_HOME", &tmp);
-
-        assert!(mailbox_triggered_at(vec![]).unwrap().is_empty(), "empty input is empty");
-
-        let id = task_add(None, "triggeredAt".into(), None, None, None, None, None, None).unwrap().tasks[0];
-
-        let get = |ids: Vec<i64>| -> Option<String> {
-            mailbox_triggered_at(ids).unwrap().into_iter().find(|(i, _)| *i == id).map(|(_, at)| at)
-        };
-
-        assert!(get(vec![id]).is_none(), "a task with no inbox trigger is omitted");
-        assert!(mailbox_triggered_at(vec![999_999]).unwrap().is_empty(), "an unknown id is omitted");
-
-        task_assign(id, Some("human".into())).unwrap();
-        let after_assign = get(vec![id]).expect("an assignment yields a triggeredAt");
-
-        {
-            let mut store = Store::open().unwrap();
-            store.add_task_comment(id, ActorKind::Ai, "確認お願いします").unwrap();
-        }
-        let after_comment = get(vec![id]).expect("a comment yields a triggeredAt");
-        assert!(after_comment >= after_assign, "triggeredAt follows the latest inbox trigger (the later comment)");
+        assert!(read().is_empty(), "a task the AI is carrying is out, whatever it has said on it");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

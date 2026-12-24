@@ -3512,72 +3512,211 @@ pub fn decisions_for_task(conn: &Connection, task_id: i64) -> Result<Vec<LinkedD
     Ok(rows)
 }
 
-/// One mailbox-D task with the **incoming** comments that put it in the inbox: the AI facet's comments
-/// on a task the human facet is carrying. The device-local `read_receipts` then derives each task's
-/// `unread` flag from these.
-pub struct MailboxTask {
+/// The most tasks one page of the inbox ([`inbox_page`]) or of its archive ([`inbox_archived_page`]) names.
+pub const INBOX_PAGE_MAX: usize = 50;
+
+/// One task of the inbox, with what the inbox alone says about it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InboxItem {
     pub task_id: i64,
-    /// Incoming comments, oldest first: `(author_facet, author_is_human, created_at)`.
-    pub comments: Vec<(String, bool, String)>,
+    /// When it last came to the human: the newer of its assignment and the AI's newest comment (RFC3339
+    /// UTC). `None` where neither is dated.
+    pub triggered_at: Option<String>,
+    /// The AI has commented since this device last looked at the task.
+    pub unread: bool,
 }
 
-/// Tasks for the mailbox's D bucket — live, assigned to my **human** facet, still outstanding, and carrying at
-/// least one incoming comment — each bundled with its incoming comments so the caller derives `unread`
-/// from `read_receipts` without a second pass. One indexed pass joins those tasks
-/// to their **incoming** comments; rows arrive grouped by task (`task_id`) then
-/// oldest-first (`created_at ASC, id ASC`), so a task with no incoming comment yields no rows and is
-/// correctly absent. "Incoming" = the comment's author is the AI facet (`author_kind = 'ai'`).
-/// A closed `reach` bundles only the bound project's tasks.
-pub fn mailbox_comment_tasks(conn: &Connection, reach: crate::reach::Reach) -> Result<Vec<MailboxTask>> {
-    let started = std::time::Instant::now();
-    // The bucket is addressed, not just authored: it holds AI comments (`author_kind = 'ai'`) on tasks
-    // whose assignee is the human facet. A task the AI itself carries is one the AI reports on, and a
-    // report is read by pulling the task's timeline — it is not an inbox item, so it never rings here.
-    // Handing the task back (assignee → human) or blocking it is how the AI asks for a human's move, and
-    // that is bucket C.
+/// One page of the inbox, and how many tasks the whole of it holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InboxPage {
+    pub total: usize,
+    pub items: Vec<InboxItem>,
+}
+
+/// How many tasks the inbox holds, and which of them are to be announced ([`inbox_standing`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InboxStanding {
+    pub total: usize,
+    pub arrivals: Vec<i64>,
+}
+
+/// One page of the inbox's archive, and how many tasks the whole of it holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InboxArchivedPage {
+    pub total: usize,
+    pub ids: Vec<i64>,
+}
+
+/// **The task is in the inbox**: open, assigned to the human, not archived on this device, and there for
+/// one of two reasons — the AI created it and nobody has started it (`AMB-D-315`), or the AI has commented
+/// on it (`AMB-D-327`). Having looked at it has no say (`AMB-D-123`). A closed `reach` holds it to the
+/// bound project.
+fn in_inbox(reach: crate::reach::Reach) -> Pred {
     const C: col::task_comment::Cols = col::task_comment::of("c");
-    let mut sel = Select::new();
-    let (task_id, author_kind, created_at) = (sel.col(C.task_id), sel.col(C.author_kind), sel.col(C.created_at));
-    // The reach narrows the same predicate the mailbox is made of, rather than being appended as a
-    // fragment whose `?N` had to be counted against the others.
-    let scope = reach.project().map(|pid| Pred::eq(T.project_id, pid));
+    const IA: col::inbox_archive::Cols = col::inbox_archive::of("ia");
+    let handed_over = Pred::eq(T.status, TaskStatus::Todo.as_str())
+        .and(Pred::eq(T.created_by_kind, ActorKind::Ai.as_str()));
+    let commented = Exists::over(C.table)
+        .filter(same(C.task_id, T.id))
+        .filter(Pred::eq(C.author_kind, ActorKind::Ai.as_str()))
+        .pred();
+    let archived = Exists::over(IA.table).filter(same(IA.task_id, T.id)).pred();
     let pred = Pred::eq(T.assignee_kind, ActorKind::Human.as_str())
         .and(still_open(T.status))
-        .and(Pred::eq(C.author_kind, ActorKind::Ai.as_str()));
-    let pred = Pred::all(scope.into_iter().chain([pred])).expect("at least one predicate");
-    let mut sql = Sql::from(&sel, C.table);
-    sql.join(T.table, same(T.id, C.task_id))
-        .push_where(Some(&pred))
-        .order_by([Sort::by(C.task_id), Sort::by(C.created_at), Sort::by(C.id)]);
+        .and(handed_over.or(commented))
+        .and(!archived);
+    match reach.project() {
+        Some(pid) => Pred::eq(T.project_id, pid).and(pred),
+        None => pred,
+    }
+}
+
+/// The inbox's tasks with what its order and its marks are read from: `commented_at`, the AI's newest
+/// comment (`NULL` where it has made none), and `last_seen`, when this device last looked at the task.
+fn inbox_rows(reach: crate::reach::Reach) -> Sql {
+    const C: col::task_comment::Cols = col::task_comment::of("c");
+    const RR: col::read_receipt::Cols = col::read_receipt::of("rr");
+    let mut newest = Select::new();
+    newest.expr::<Option<String>>(format!("MAX({})", C.created_at.to_sql()));
+    let by_ai = Pred::plain(format!("{} = '{}'", C.author_kind.to_sql(), ActorKind::Ai.as_str()));
+    let mut commented_at = Sql::from(&newest, C.table);
+    commented_at.push_where(Some(&same(C.task_id, T.id).and(by_ai)));
+
+    let mut sel = Select::new();
+    sel.col(T.id);
+    sel.col(T.order_key);
+    sel.col(T.assigned_at);
+    sel.col(RR.last_seen.nullable());
+    sel.expr::<Option<String>>(format!("({}) AS commented_at", commented_at.text()));
+    let mut sql = Sql::from(&sel, T.table);
+    sql.left_join(RR.table, same(RR.task_id, T.id)).push_where(Some(&in_inbox(reach)));
+    sql
+}
+
+/// How many tasks the inbox holds.
+fn inbox_total(conn: &Connection, reach: crate::reach::Reach) -> Result<usize> {
+    let mut sel = Select::new();
+    let matched = sel.count_all();
+    let mut sql = Sql::from(&sel, T.table);
+    sql.push_where(Some(&in_inbox(reach)));
+    let total = conn
+        .query_row(sql.text(), rusqlite::params_from_iter(sql.params()), |r| matched.get(r))
+        .map_err(StoreEngineError::from)?;
+    Ok(total.max(0) as usize)
+}
+
+/// **One page of the inbox**, newest first by [`InboxItem::triggered_at`], the undated last. Within one
+/// instant the commented tasks come first, by number, then the rest in their projects' order. At most
+/// [`INBOX_PAGE_MAX`] tasks whatever `limit` says.
+pub fn inbox_page(
+    conn: &Connection,
+    reach: crate::reach::Reach,
+    limit: usize,
+    offset: usize,
+) -> Result<InboxPage> {
+    // SQLite's two-argument `MAX` is `NULL` as soon as either side is, so each side is read as empty first.
+    const TRIGGERED_AT: &str =
+        "NULLIF(MAX(COALESCE(g.assigned_at, ''), COALESCE(g.commented_at, '')), '')";
+    const G: col::task::Cols = col::task::of("g");
+    let started = std::time::Instant::now();
+    let total = inbox_total(conn, reach)?;
+
+    let mut sel = Select::new();
+    let (id, triggered_at) = (sel.col(G.id), sel.expr::<Option<String>>(TRIGGERED_AT));
+    let unread = sel.pred(Pred::plain(
+        "(g.commented_at IS NOT NULL AND (g.last_seen IS NULL OR g.commented_at > g.last_seen))",
+    ));
+    let mut sql = Sql::from_sub(&sel, &inbox_rows(reach), "g");
+    sql.order_by([
+        Sort::expr(TRIGGERED_AT).desc(),
+        Sort::expr("g.commented_at IS NULL"),
+        Sort::expr("CASE WHEN g.commented_at IS NULL THEN COALESCE(g.order_key, '') ELSE '' END"),
+        Sort::by(G.id),
+    ])
+    .limit(limit.min(INBOX_PAGE_MAX) as i64)
+    .offset(offset as i64);
     let mut stmt = conn.prepare(sql.text()).map_err(StoreEngineError::from)?;
-    let rows = stmt
+    let items = stmt
         .query_map(rusqlite::params_from_iter(sql.params()), |r| {
-            let task_id = task_id.get(r)?;
-            let author_kind = author_kind.get(r)?;
-            let created_at = created_at.get(r)?;
-            let facet = author_kind.clone().unwrap_or_default();
-            let is_human = author_kind.as_deref() != Some("ai");
-            Ok((task_id, facet, is_human, created_at))
+            Ok(InboxItem { task_id: id.get(r)?, triggered_at: triggered_at.get(r)?, unread: unread.get(r)? })
         })
         .map_err(StoreEngineError::from)?
-        .collect::<rusqlite::Result<Vec<(i64, String, bool, String)>>>()
+        .collect::<rusqlite::Result<Vec<InboxItem>>>()
         .map_err(StoreEngineError::from)?;
+    crate::perf::record_query("engine.inbox_page", total, items.len(), started.elapsed());
+    Ok(InboxPage { total, items })
+}
 
-    // Fold the (already task-ordered) rows into one MailboxTask per task id.
-    let mut out: Vec<MailboxTask> = Vec::new();
-    for (task_id, facet, is_human, created_at) in rows {
-        match out.last_mut() {
-            Some(last) if last.task_id == task_id => {
-                last.comments.push((facet, is_human, created_at));
-            }
-            _ => out.push(MailboxTask {
-                task_id,
-                comments: vec![(facet, is_human, created_at)],
-            }),
-        }
-    }
-    crate::perf::record_query("engine.mailbox_comment_tasks", out.len(), out.len(), started.elapsed());
-    Ok(out)
+/// **How many tasks the inbox holds, and which of them this device has yet to announce** (`AMB-D-310`), by
+/// number and with no card read.
+///
+/// A task is to be announced when it is not in `mailbox_notified` and what brought it is newer than the
+/// device's last look at it, or it was never looked at. What brought it is the AI's newest comment where
+/// there is one, and the assignment otherwise: a commented task that has been read stays silent however
+/// late it was assigned.
+pub fn inbox_standing(conn: &Connection, reach: crate::reach::Reach) -> Result<InboxStanding> {
+    const G: col::task::Cols = col::task::of("g");
+    const MN: col::mailbox_notified::Cols = col::mailbox_notified::of("mn");
+    let started = std::time::Instant::now();
+    let total = inbox_total(conn, reach)?;
+
+    let not_looked_at = Pred::plain(
+        "(g.last_seen IS NULL OR COALESCE(g.commented_at, g.assigned_at) > g.last_seen)",
+    );
+    let announced = Exists::over(MN.table).filter(same(MN.task_id, G.id)).pred();
+    let mut sel = Select::new();
+    let id = sel.col(G.id);
+    let mut sql = Sql::from_sub(&sel, &inbox_rows(reach), "g");
+    sql.push_where(Some(&not_looked_at.and(!announced))).order_by([Sort::by(G.id)]);
+    let mut stmt = conn.prepare(sql.text()).map_err(StoreEngineError::from)?;
+    let arrivals = stmt
+        .query_map(rusqlite::params_from_iter(sql.params()), |r| id.get(r))
+        .map_err(StoreEngineError::from)?
+        .collect::<rusqlite::Result<Vec<i64>>>()
+        .map_err(StoreEngineError::from)?;
+    crate::perf::record_count_query("engine.inbox_standing", total, started.elapsed());
+    Ok(InboxStanding { total, arrivals })
+}
+
+/// **One page of the tasks archived from the inbox on this device**, highest number first. A row whose task
+/// is gone is neither named nor counted. At most [`INBOX_PAGE_MAX`] tasks whatever `limit` says.
+pub fn inbox_archived_page(
+    conn: &Connection,
+    reach: crate::reach::Reach,
+    limit: usize,
+    offset: usize,
+) -> Result<InboxArchivedPage> {
+    const IA: col::inbox_archive::Cols = col::inbox_archive::of("ia");
+    let started = std::time::Instant::now();
+    let scope = reach.project().map(|pid| Pred::eq(T.project_id, pid));
+    let archived = |sel: &Select| {
+        let mut sql = Sql::from(sel, IA.table);
+        sql.join(T.table, same(T.id, IA.task_id)).push_where(scope.as_ref());
+        sql
+    };
+
+    let mut counted = Select::new();
+    let matched = counted.count_all();
+    let count = archived(&counted);
+    let total = conn
+        .query_row(count.text(), rusqlite::params_from_iter(count.params()), |r| matched.get(r))
+        .map_err(StoreEngineError::from)?
+        .max(0) as usize;
+
+    let mut sel = Select::new();
+    let id = sel.col(IA.task_id);
+    let mut sql = archived(&sel);
+    sql.order_by([Sort::by(IA.task_id).desc()])
+        .limit(limit.min(INBOX_PAGE_MAX) as i64)
+        .offset(offset as i64);
+    let mut stmt = conn.prepare(sql.text()).map_err(StoreEngineError::from)?;
+    let ids = stmt
+        .query_map(rusqlite::params_from_iter(sql.params()), |r| id.get(r))
+        .map_err(StoreEngineError::from)?
+        .collect::<rusqlite::Result<Vec<i64>>>()
+        .map_err(StoreEngineError::from)?;
+    crate::perf::record_query("engine.inbox_archived_page", total, ids.len(), started.elapsed());
+    Ok(InboxArchivedPage { total, ids })
 }
 
 /// One page of a project's decision list: the total live count (before paging) and the page of ids
@@ -8955,55 +9094,172 @@ mod tests {
         assert_eq!(texts, vec!["一番目", "二番目"], "oldest-first, no d2 leak");
     }
 
-    /// Mailbox D: `mailbox_comment_tasks` returns only live, still-outstanding tasks assigned to my human facet
-    /// that carry an *incoming* comment (my own human-facet comment does not count), bundling just those
-    /// incoming comments. A task the AI is carrying stays out however loud its AI comments are — that is
-    /// the AI reporting on its own work, not a move being asked of me. (The other half of the trigger —
-    /// the newest `task.assigned` event — is read off the file ledger, so it is tested there:
-    /// [`crate::activity::mailbox_triggered_at`].)
+    /// One open task assigned to the human, with `cols` written over that. Naming a column twice keeps the
+    /// later value.
+    fn inbox_task(e: &StoreEngine, id: i64, cols: &[(&'static str, &str)]) {
+        let mut all: Vec<(&'static str, Value)> = vec![
+            ("title", text(&format!("task {id}"))),
+            ("status", text("todo")),
+            ("assignee_kind", text("human")),
+            ("created_by_kind", text("human")),
+        ];
+        for &(name, value) in cols {
+            all.retain(|(n, _)| *n != name);
+            all.push((name, text(value)));
+        }
+        e.put_record("task", id, &all).unwrap();
+    }
+
+    fn inbox_comment(e: &StoreEngine, id: i64, task: i64, author: &str, at: &str) {
+        let cols = [
+            ("task_id", Value::Integer(task)),
+            ("author_kind", text(author)),
+            ("created_at", text(at)),
+        ];
+        e.put_record("task_comment", id, &cols).unwrap();
+    }
+
+    fn inbox_ids(e: &StoreEngine, limit: usize, offset: usize) -> Vec<i64> {
+        let page = inbox_page(e.conn(), crate::reach::Reach::All, limit, offset).unwrap();
+        page.items.iter().map(|i| i.task_id).collect()
+    }
+
+    /// Who is in the inbox: an open task on the human that the AI either created and nobody started, or has
+    /// commented on. Archiving takes it out and unarchiving puts it back; having looked at it does neither.
     #[test]
-    fn mailbox_d_from_read_model() {
+    fn the_inbox_holds_what_the_ai_handed_over_or_commented_on() {
         let e = StoreEngine::open_in_memory_unchecked().unwrap();
-        let task = |id: i64, status: &str, assignee_kind: Option<&str>| {
-            let mut cols = vec![("title", text(&id.to_string())), ("status", text(status))];
-            if let Some(k) = assignee_kind {
-                cols.push(("assignee_kind", text(k)));
-            }
-            e.put_record("task", id, &cols).unwrap();
-        };
-        let comment = |id: i64, task_id: &str, kind: &str, at: &str| {
-            e.put_record(
-                "task_comment",
-                id,
-                &[
-                    ("task_id", text(task_id)),
-                    ("author_kind", text(kind)),
-                    ("created_at", text(at)),
-                ],
-            )
-            .unwrap();
-        };
+        let day = "2026-06-01T00:00:00Z";
+        inbox_task(&e, 1, &[("created_by_kind", "ai")]); // handed over → in
+        inbox_task(&e, 2, &[("created_by_kind", "ai"), ("status", "in_progress")]); // started → out
+        inbox_task(&e, 3, &[]); // the human's own → out
+        inbox_task(&e, 4, &[("status", "blocked")]); // commented on by the AI → in
+        inbox_task(&e, 5, &[]); // commented on by the human alone → out
+        inbox_task(&e, 6, &[("status", "done")]); // ended → out
+        inbox_task(&e, 7, &[("status", "rejected")]); // ended → out
+        inbox_task(&e, 8, &[("assignee_kind", "ai"), ("created_by_kind", "ai")]); // the AI's own work → out
+        inbox_task(&e, 9, &[("created_by_kind", "ai")]); // archived → out
+        for (id, task) in [(1, 4), (2, 6), (3, 7), (4, 8), (5, 9)] {
+            inbox_comment(&e, id, task, "ai", day);
+        }
+        inbox_comment(&e, 6, 5, "human", day);
+        crate::overview::inbox_archive_add(&e, 9).unwrap();
+        crate::overview::mark_task_seen(&e, 4, "2026-07-01T00:00:00Z").unwrap();
 
-        task(1, "todo", Some("human")); // assigned, not done, has an incoming (AI) comment → in the inbox
-        task(2, "done", Some("human")); // assigned but done → out
-        task(3, "todo", Some("human")); // assigned but only a human comment → nothing incoming → out
-        task(4, "todo", None); // unassigned → out (incoming or not, an unassigned task never enters)
-        task(5, "todo", Some("ai")); // the AI's own task → out, its comments are a report, not a move for me
-        comment(1, "1", "human", "2026-06-01T00:00:00Z"); // one's own human comment (not incoming)
-        comment(2, "1", "ai", "2026-06-02T00:00:00Z"); // an AI-facet comment (incoming)
-        comment(3, "3", "human", "2026-06-01T00:00:00Z"); // not incoming
-        comment(4, "4", "ai", "2026-06-01T00:00:00Z"); // incoming, but task 4 is unassigned
-        comment(5, "5", "ai", "2026-06-01T00:00:00Z"); // AI comment on an AI-assigned task → not addressed to me
+        let page = inbox_page(e.conn(), crate::reach::Reach::All, 50, 0).unwrap();
+        assert_eq!(page.total, 2);
+        assert_eq!(page.items.iter().map(|i| i.task_id).collect::<Vec<_>>(), vec![4, 1]);
+        assert_eq!(inbox_standing(e.conn(), crate::reach::Reach::All).unwrap().total, 2);
 
-        let conn = e.conn();
-        let mb = mailbox_comment_tasks(conn, crate::reach::Reach::All).unwrap();
-        assert_eq!(mb.len(), 1, "only task 1 qualifies");
-        assert_eq!(mb[0].task_id, 1);
+        crate::overview::inbox_archive_remove(&e, 9).unwrap();
+        assert_eq!(inbox_ids(&e, 50, 0), vec![4, 9, 1], "unarchived, it is back");
+    }
+
+    /// The inbox's order: the newer of the assignment and the AI's newest comment, latest first, and the
+    /// undated last. Tasks of one instant keep one order, so pages neither repeat a task nor drop one.
+    #[test]
+    fn the_inbox_is_ordered_by_what_last_brought_each_task() {
+        let e = StoreEngine::open_in_memory_unchecked().unwrap();
+        let by_ai = ("created_by_kind", "ai");
+        let tie = "2026-06-03T00:00:00Z";
+        inbox_task(&e, 1, &[by_ai]); // undated
+        inbox_task(&e, 2, &[by_ai, ("assigned_at", tie), ("order_key", "b")]);
+        inbox_task(&e, 3, &[by_ai, ("assigned_at", tie), ("order_key", "a")]);
+        inbox_task(&e, 4, &[("assigned_at", "2026-06-01T00:00:00Z"), ("order_key", "z")]); // commented at the tie
+        inbox_task(&e, 5, &[("assigned_at", "2026-06-05T00:00:00Z")]); // assigned after its comment
+        inbox_task(&e, 6, &[]); // commented on, its assignment undated
+        inbox_comment(&e, 1, 4, "ai", "2026-06-02T00:00:00Z");
+        inbox_comment(&e, 2, 4, "ai", tie);
+        inbox_comment(&e, 3, 4, "human", "2026-06-09T00:00:00Z"); // the human's own word moves nothing
+        inbox_comment(&e, 4, 5, "ai", "2026-06-02T00:00:00Z");
+        inbox_comment(&e, 5, 6, "ai", "2026-06-04T00:00:00Z");
+
+        let page = inbox_page(e.conn(), crate::reach::Reach::All, 50, 0).unwrap();
+        let read: Vec<(i64, Option<&str>)> =
+            page.items.iter().map(|i| (i.task_id, i.triggered_at.as_deref())).collect();
         assert_eq!(
-            mb[0].comments,
-            vec![("ai".to_string(), false, "2026-06-02T00:00:00Z".to_string())],
-            "only the incoming AI-facet comment is bundled (is_human=false); my human comment is filtered"
+            read,
+            vec![
+                (5, Some("2026-06-05T00:00:00Z")),
+                (6, Some("2026-06-04T00:00:00Z")),
+                (4, Some(tie)),
+                (3, Some(tie)),
+                (2, Some(tie)),
+                (1, None),
+            ]
         );
+        let paged: Vec<i64> = (0..6).flat_map(|n| inbox_ids(&e, 1, n)).collect();
+        assert_eq!(paged, vec![5, 6, 4, 3, 2, 1], "one at a time reads the same order");
+        assert!(inbox_ids(&e, 50, 6).is_empty());
+    }
+
+    /// The unread mark is the AI's comments' alone, and the announcements go by it on a commented task and
+    /// by the assignment on the rest — each once.
+    #[test]
+    fn the_inbox_marks_what_is_unread_and_names_what_to_announce() {
+        let e = StoreEngine::open_in_memory_unchecked().unwrap();
+        let by_ai = ("created_by_kind", "ai");
+        let (before, at, after) = ("2026-06-01T00:00:00Z", "2026-06-02T00:00:00Z", "2026-06-03T00:00:00Z");
+        inbox_task(&e, 1, &[]); // commented on, never looked at
+        inbox_task(&e, 2, &[("assigned_at", after)]); // looked at since the comment, assigned later still
+        inbox_task(&e, 3, &[]); // commented on since the last look
+        inbox_task(&e, 4, &[by_ai, ("assigned_at", at)]); // handed over, never looked at
+        inbox_task(&e, 5, &[by_ai, ("assigned_at", at)]); // looked at since
+        inbox_task(&e, 6, &[by_ai, ("assigned_at", at)]); // handed over since the last look
+        inbox_task(&e, 7, &[by_ai]); // undated and looked at
+        for task in [1, 2, 3] {
+            inbox_comment(&e, task, task, "ai", at);
+        }
+        for (task, seen) in [(2, at), (3, before), (5, at), (6, before), (7, before)] {
+            crate::overview::mark_task_seen(&e, task, seen).unwrap();
+        }
+
+        let page = inbox_page(e.conn(), crate::reach::Reach::All, 50, 0).unwrap();
+        let mut unread: Vec<i64> = page.items.iter().filter(|i| i.unread).map(|i| i.task_id).collect();
+        unread.sort_unstable();
+        assert_eq!(unread, vec![1, 3]);
+
+        let standing = || inbox_standing(e.conn(), crate::reach::Reach::All).unwrap();
+        assert_eq!(standing(), InboxStanding { total: 7, arrivals: vec![1, 3, 4, 6] });
+        crate::overview::mailbox_notified_add(&e, &[1, 4]).unwrap();
+        assert_eq!(standing(), InboxStanding { total: 7, arrivals: vec![3, 6] }, "announced once");
+    }
+
+    /// However many tasks the inbox holds, a page names [`INBOX_PAGE_MAX`] of them at most, and every one
+    /// of them is on some page.
+    #[test]
+    fn an_inbox_of_hundreds_is_read_a_page_at_a_time_with_none_left_out() {
+        let e = StoreEngine::open_in_memory_unchecked().unwrap();
+        let all = 620;
+        for id in 1..=all {
+            inbox_task(&e, id, &[("created_by_kind", "ai"), ("assigned_at", "2026-06-01T00:00:00Z")]);
+        }
+        let whole = inbox_page(e.conn(), crate::reach::Reach::All, usize::MAX, 0).unwrap();
+        assert_eq!((whole.total, whole.items.len()), (620, INBOX_PAGE_MAX), "the cap holds over the limit");
+
+        let mut named: Vec<i64> =
+            (0..13).flat_map(|n| inbox_ids(&e, INBOX_PAGE_MAX, n * INBOX_PAGE_MAX)).collect();
+        assert_eq!(named.len(), 620);
+        named.sort_unstable();
+        assert_eq!(named, (1..=all).collect::<Vec<_>>());
+    }
+
+    /// The archive names what was archived here, highest number first and a page at a time, whatever has
+    /// become of the task since. A row whose task is gone is not counted.
+    #[test]
+    fn the_inbox_archive_is_read_a_page_at_a_time() {
+        let e = StoreEngine::open_in_memory_unchecked().unwrap();
+        for id in 1..=60 {
+            inbox_task(&e, id, &[("status", if id % 2 == 0 { "done" } else { "todo" })]);
+            crate::overview::inbox_archive_add(&e, id).unwrap();
+        }
+        crate::overview::inbox_archive_add(&e, 999).unwrap();
+        let page = |limit, offset| {
+            inbox_archived_page(e.conn(), crate::reach::Reach::All, limit, offset).unwrap()
+        };
+        assert_eq!(page(50, 0), InboxArchivedPage { total: 60, ids: (11..=60).rev().collect() });
+        assert_eq!(page(50, 50), InboxArchivedPage { total: 60, ids: (1..=10).rev().collect() });
+        assert_eq!(page(usize::MAX, 0).ids.len(), INBOX_PAGE_MAX);
     }
 
     /// `project_overview` carries per-project open-task counts — live tasks that have not ended
@@ -9581,9 +9837,17 @@ mod tests {
         let overview = project_overview(conn, bound).unwrap();
         assert_eq!(overview.iter().map(|p| p.id).collect::<Vec<_>>(), vec![1]);
 
-        // The mailbox bundles only the bound project's tasks.
-        let mb = mailbox_comment_tasks(conn, bound).unwrap();
-        assert_eq!(mb.iter().map(|m| m.task_id).collect::<Vec<_>>(), vec![1]);
+        // The inbox holds only the bound project's tasks, on its page, in its count and among its arrivals…
+        let inbox = inbox_page(conn, bound, 50, 0).unwrap();
+        assert_eq!((inbox.total, inbox.items.iter().map(|i| i.task_id).collect::<Vec<_>>()), (1, vec![1]));
+        assert_eq!(inbox_standing(conn, bound).unwrap(), InboxStanding { total: 1, arrivals: vec![1] });
+        // …and so does its archive.
+        crate::overview::inbox_archive_add(&e, 1).unwrap();
+        crate::overview::inbox_archive_add(&e, 2).unwrap();
+        assert_eq!(
+            inbox_archived_page(conn, bound, 50, 0).unwrap(),
+            InboxArchivedPage { total: 1, ids: vec![1] }
+        );
 
         // Decisions: an unscoped list is filled with the bound project…
         let rows = decision_list(conn, bound, None).unwrap();

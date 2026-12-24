@@ -207,6 +207,7 @@ pub(super) fn task_row(r: &Row) -> rusqlite::Result<Task> {
         draft: get(r, C.draft)?,
         created_by_kind: enum_opt(r, C.created_by_kind, ActorKind::parse)?,
         assignee_kind: enum_opt(r, C.assignee_kind, ActorKind::parse)?,
+        assigned_at: ts_opt(r, C.assigned_at)?,
         start: schedule(r, C.start_on, C.start_at)?,
         due: schedule(r, C.due_on, C.due_at)?,
         priority: enum_opt(r, C.priority, Priority::parse)?,
@@ -1266,6 +1267,7 @@ mod tests {
                 draft: true,
                 created_by_kind: Some(ActorKind::Ai),
                 assignee_kind: Some(ActorKind::Ai),
+                assigned_at: Some(now),
                 // A day on one side and an instant on the other, so each of the four columns is
                 // either what is read back or what has to come back empty.
                 start: Some(Schedule::Day("2026-07-01".parse().unwrap())),

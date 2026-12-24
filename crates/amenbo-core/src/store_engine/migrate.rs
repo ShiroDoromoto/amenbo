@@ -1938,7 +1938,59 @@ pub const STEPS: &[Step] = &[
              CREATE INDEX IF NOT EXISTS automation_run_value_by_from_step ON automation_run_value(from_run_step_id);",
         ),
     },
+    Step {
+        to: 178,
+        name: "add task.assigned_at, seeded from the last assignment the activity ledger holds",
+        apply: Apply::Custom(keep_when_each_task_was_assigned),
+    },
 ];
+
+/// v178: `task.assigned_at`, when the present assignee was put on the task.
+///
+/// **Seeded from `activity.jsonl`**, read newest first until every assigned task has its answer. A task's
+/// newest `task.assigned` line is the one taken, and only where it names the facet on the task now and is
+/// no older than the task: a store restored from a backup is migrated beside whatever ledger the directory
+/// holds. Everything else is left NULL — nobody on the task, no such line, no ledger at all. `updated_at`
+/// stays where it was.
+///
+/// **Appended only where missing**, v68's guard and for v53's reason. The `CHECK` is the one every
+/// timestamp column carries, frozen here as text.
+fn keep_when_each_task_was_assigned(ctx: &Ctx<'_>) -> Result<()> {
+    let tx = ctx.tx;
+    if !column_names(tx, "task")?.iter().any(|c| c == "assigned_at") {
+        tx.execute_batch(
+            "ALTER TABLE task ADD COLUMN assigned_at TEXT CHECK(assigned_at GLOB \
+             '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z');",
+        )?;
+    }
+    let mut unanswered: BTreeMap<i64, (String, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, assignee_kind, created_at FROM task \
+             WHERE assignee_kind IS NOT NULL AND assigned_at IS NULL",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, i64>(0)?, (r.get::<_, String>(1)?, r.get::<_, String>(2)?)))
+        })?;
+        rows.collect::<rusqlite::Result<BTreeMap<_, _>>>()?
+    };
+    for line in crate::activity_log::rev_lines(&ctx.base_dir.join("activity.jsonl")) {
+        if unanswered.is_empty() {
+            break;
+        }
+        let said = |key: &str| line.event.get(key).and_then(|v| v.as_str());
+        if said("kind") != Some("task.assigned") {
+            continue;
+        }
+        let Some((task, (assignee, created_at))) = line.task.and_then(|id| unanswered.remove_entry(&id)) else {
+            continue;
+        };
+        let at = line.at.to_rfc3339_z();
+        if said("to_kind") == Some(assignee.as_str()) && at >= created_at {
+            tx.execute("UPDATE task SET assigned_at = ?1 WHERE id = ?2", rusqlite::params![at, task])?;
+        }
+    }
+    Ok(())
+}
 
 /// v176: `automation_trigger.at_binding_id`, the folder the task a trigger files is worked in
 /// (`AMB-D-1284`). NULL on every row already there.
@@ -16102,8 +16154,9 @@ mod tests {
             stmt.query_map([table], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect()
         };
         let task_before = columns("task");
-        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
-        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        // v178 gives the task table a column of its own, so the chain stops short of it.
+        run(&engine, &dir, steps_through(177), &mut crate::progress::ignore).unwrap();
+        assert_eq!(engine.format_version().unwrap(), 177);
         assert!(columns("automation_role").iter().any(|c| c == "take_order"));
         assert_eq!(columns("task"), task_before, "the task table is not changed");
         let n: i64 = engine.conn().query_row("SELECT COUNT(*) FROM automation_role", [], |r| r.get(0)).unwrap();
@@ -16306,9 +16359,10 @@ mod tests {
         };
         let task_before = columns("task");
 
-        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+        // v178 gives the task table a column of its own, so the chain stops short of it.
+        run(&engine, &dir, steps_through(177), &mut crate::progress::ignore).unwrap();
 
-        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        assert_eq!(engine.format_version().unwrap(), 177);
         let mut stmt = engine
             .conn()
             .prepare("SELECT headcount, held FROM automation_launch_role ORDER BY role_id")
@@ -20004,6 +20058,85 @@ mod tests {
         assert_eq!(trigger.name, "毎時");
         let pending = crate::store_engine::read::automation_pending_start(engine.conn(), 1).unwrap().expect("kept");
         assert_eq!((pending.key.as_deref(), pending.run_id, pending.incident_task_id), (Some("k"), None, None));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// v178 on a store of v177: each assigned task takes the time of its newest `task.assigned` line, and
+    /// only where that line names the facet on it now and is no older than the task.
+    #[test]
+    fn a_task_takes_when_it_was_assigned_from_the_ledger_at_v178() {
+        let dir = scratch("assigned-at");
+        let engine = store_at(&dir, 177);
+        let born = "2026-03-01T00:00:00Z";
+        for (id, assignee) in
+            [(1, "'human'"), (2, "'ai'"), (3, "NULL"), (4, "'human'"), (5, "'human'"), (6, "'human'")]
+        {
+            engine
+                .conn()
+                .execute_batch(&format!(
+                    "INSERT INTO task (id, title, status, assignee_kind, created_at, updated_at)
+                     VALUES ({id}, 't{id}', 'todo', {assignee}, '{born}', '{born}');"
+                ))
+                .unwrap();
+        }
+        let line = |id: i64, at: &str, task: i64, event: &str| {
+            format!(r#"{{"v":2,"id":{id},"at":"{at}","task":{task},"event":{event}}}"#)
+        };
+        let human = r#"{"kind":"task.assigned","to_kind":"human"}"#;
+        let ai = r#"{"kind":"task.assigned","to_kind":"ai"}"#;
+        let ledger = [
+            line(1, "2026-02-01T00:00:00Z", 5, human), // before task 5 was made: another store's line
+            line(2, "2026-03-02T00:00:00Z", 1, human),
+            line(3, "2026-03-03T00:00:00Z", 2, human),
+            line(4, "2026-03-04T00:00:00Z", 2, ai),
+            line(5, "2026-03-05T00:00:00Z", 1, human), // task 1's newest
+            line(6, "2026-03-06T00:00:00Z", 3, human), // nobody is on task 3 now
+            line(7, "2026-03-07T00:00:00Z", 4, human),
+            line(8, "2026-03-08T00:00:00Z", 4, ai), // task 4's newest names another facet
+            line(9, "2026-03-09T00:00:00Z", 1, r#"{"kind":"task.status_changed","old":"todo","new":"done"}"#),
+        ];
+        std::fs::write(dir.join("activity.jsonl"), format!("{}\n", ledger.join("\n"))).unwrap();
+
+        run(&engine, &dir, steps_through(178), &mut crate::progress::ignore).unwrap();
+
+        let mut stmt = engine.conn().prepare("SELECT id, assigned_at, updated_at FROM task ORDER BY id").unwrap();
+        let rows: Vec<(i64, Option<String>, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let assigned: Vec<(i64, Option<&str>)> = rows.iter().map(|(id, at, _)| (*id, at.as_deref())).collect();
+        assert_eq!(
+            assigned,
+            vec![
+                (1, Some("2026-03-05T00:00:00Z")),
+                (2, Some("2026-03-04T00:00:00Z")),
+                (3, None),
+                (4, None),
+                (5, None),
+                (6, None),
+            ]
+        );
+        assert!(rows.iter().all(|(_, _, updated)| updated == born), "no task reads as edited");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// v178 with no ledger beside the store: the column is there and empty.
+    #[test]
+    fn a_store_with_no_ledger_passes_v178_with_nothing_to_seed() {
+        let dir = scratch("assigned-at-no-ledger");
+        let engine = store_at(&dir, 177);
+        engine
+            .conn()
+            .execute_batch("INSERT INTO task (id, title, status, assignee_kind) VALUES (1, 't', 'todo', 'human');")
+            .unwrap();
+
+        run(&engine, &dir, STEPS, &mut crate::progress::ignore).unwrap();
+
+        assert_eq!(engine.format_version().unwrap(), LATEST_VERSION);
+        let at: Option<String> =
+            engine.conn().query_row("SELECT assigned_at FROM task WHERE id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(at, None);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

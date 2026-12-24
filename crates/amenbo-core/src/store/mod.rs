@@ -489,11 +489,6 @@ impl Store {
         }
     }
 
-    /// The inbox items archived (dismissed) on this machine, as task_ids.
-    pub fn inbox_archive_ids(&self) -> Result<Vec<i64>> {
-        crate::overview::inbox_archive_ids(&self.engine)
-    }
-
     /// Archive an inbox item (idempotent).
     pub fn inbox_archive_add(&self, task_id: i64) -> Result<()> {
         crate::overview::inbox_archive_add(&self.engine, task_id)
@@ -513,11 +508,6 @@ impl Store {
     /// GC the inbox archive (the counterpart of [`Store::retain_live_read_receipts`]).
     pub fn retain_live_inbox_archive(&self, keep: impl Fn(i64) -> bool) -> Result<bool> {
         crate::overview::retain_live_inbox_archive(&self.engine, keep)
-    }
-
-    /// The inbox items this device has already raised an OS notification for, as task_ids.
-    pub fn mailbox_notified_ids(&self) -> Result<Vec<i64>> {
-        crate::overview::mailbox_notified_ids(&self.engine)
     }
 
     /// Record that these inbox items have now been notified (idempotent, batched).

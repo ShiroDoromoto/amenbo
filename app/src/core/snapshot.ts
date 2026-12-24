@@ -114,7 +114,7 @@ export function notifyStoreChangeReflected(r: StoreChangeReflected): void {
 // `applySnapshot` (a re-read of real domain data) and `notifyInboxChanged` (a device-local inbox
 // archive change) bump it. `notifyDataChanged` — the read-receipt path, i.e. clicking an item read
 // — deliberately **does not**: marking read leaves membership untouched, so there is nothing to
-// wake the mailbox for. The mailbox re-derives its set of inbox ids only when this generation
+// wake the mailbox for. The mailbox asks core again where the inbox stands only when this generation
 // moves, which is what stops a recompute on every read click.
 let inboxDataGeneration = 0;
 

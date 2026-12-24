@@ -788,6 +788,38 @@ pub struct TaskPageDto {
     pub(crate) limit: Option<usize>,
 }
 
+/// One task of the inbox: its card, when it last came to the human (RFC3339 UTC; `null` when neither its
+/// assignment nor a comment of the AI's is dated), and whether the AI has commented since this device last
+/// looked at it.
+#[derive(Serialize, TS)]
+#[ts(export, export_to = "../../src/bindings/bindings.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct InboxItemDto {
+    pub(crate) task: TaskCardDto,
+    pub(crate) triggered_at: Option<String>,
+    pub(crate) unread: bool,
+}
+
+/// What `inbox_page` returns: the tasks on the page, and how many the whole inbox holds.
+#[derive(Serialize, TS)]
+#[ts(export, export_to = "../../src/bindings/bindings.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct InboxPageDto {
+    pub(crate) items: Vec<InboxItemDto>,
+    pub(crate) total: usize,
+}
+
+/// What `inbox_standing` returns: how many tasks the inbox holds, and the ids of those this device has yet
+/// to raise a notification for.
+#[derive(Serialize, TS)]
+#[ts(export, export_to = "../../src/bindings/bindings.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct InboxStandingDto {
+    pub(crate) total: usize,
+    #[ts(type = "Array<number>")]
+    pub(crate) arrivals: Vec<i64>,
+}
+
 /// What `task_due_span` returns: the first and the last day (`YYYY-MM-DD`) the matching tasks are due.
 /// A deadline at an instant counts as the reader's day it falls on.
 #[derive(Serialize, TS)]

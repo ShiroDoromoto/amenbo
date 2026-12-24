@@ -4996,10 +4996,10 @@ completedAt: string | null, comments: number,
  */
 ready: boolean, 
 /**
- * Dependencies: blockers that are not done yet (id + name). Drives the chip on a card that says
- * why it cannot start. The ended ones are in [`TaskDependenciesDto`].
+ * Dependencies: blockers that are not done yet, each with its status. Drives the chip on a card
+ * that says why it cannot start. The ended ones are in [`TaskDependenciesDto`].
  */
-blockedBy: Array<TaskRefDto>, 
+blockedBy: Array<LinkedTaskRefDto>, 
 /**
  * Where the task sits (with the project's display name), so the detail pane's project row
  * renders from real data. Absent when the task is unplaced (inbox).

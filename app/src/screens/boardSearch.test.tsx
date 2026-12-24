@@ -244,7 +244,7 @@ describe("the lines between tasks that wait on each other", () => {
   beforeEach(() => {
     const task = (id: number, status: Status, blocker?: number): TaskCard => ({
       ...fixtures[0], id, title: `T${id}`, projectId: 1, status, priority: "high", ready: blocker === undefined,
-      blockedBy: blocker === undefined ? [] : [{ id: blocker, name: `T${blocker}` }],
+      blockedBy: blocker === undefined ? [] : [{ id: blocker, name: `T${blocker}`, status }],
     });
     hoisted.tasks = [
       task(FIRST, "todo"), task(SECOND, "todo", FIRST), task(FREE, "todo"),

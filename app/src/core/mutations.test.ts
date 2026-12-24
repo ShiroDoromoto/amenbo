@@ -89,13 +89,22 @@ describe("setStatus (browser-loop mock)", () => {
   });
 
   it("cannot reserve while prerequisites are unmet (ready guard)", async () => {
-    seedTasks([full(10, { ready: false, blockedBy: [{ id: 9, name: "t9" }] })]);
+    seedTasks([full(10, { ready: false, blockedBy: [{ id: 9, name: "t9", status: "todo" }] })]);
     await expect(setStatus(10, "in_progress")).rejects.toMatchObject({ code: "not_ready" });
     expect(getSnapshot().tasks[0].status).toBe("todo");
   });
 
+  it("a blocker that moves without ending stays one, under its new status", async () => {
+    seedTasks([full(9), full(10, { ready: false, blockedBy: [{ id: 9, name: "t9", status: "todo" }] })]);
+    await setStatus(9, "in_progress");
+
+    const waiting = getSnapshot().tasks.find((t) => t.id === 10)!;
+    expect(waiting.blockedBy).toEqual([{ id: 9, name: "t9", status: "in_progress" }]);
+    expect(waiting.ready).toBe(false);
+  });
+
   it("once the blocker is done, the waiting task becomes ready to start", async () => {
-    seedTasks([full(9), full(10, { ready: false, blockedBy: [{ id: 9, name: "t9" }] })]);
+    seedTasks([full(9), full(10, { ready: false, blockedBy: [{ id: 9, name: "t9", status: "todo" }] })]);
     await setStatus(9, "done");
 
     const waiting = getSnapshot().tasks.find((t) => t.id === 10)!;
@@ -152,7 +161,7 @@ describe("the two stages of a creation (browser-loop mock)", () => {
     const id = (await addTask(1, "先行待ち"))!;
     applySnapshot({
       ...getSnapshot(),
-      tasks: getSnapshot().tasks.map((t) => (t.id === id ? { ...t, blockedBy: [{ id: 9, name: "t9" }] } : t)),
+      tasks: getSnapshot().tasks.map((t) => (t.id === id ? { ...t, blockedBy: [{ id: 9, name: "t9", status: "todo" }] } : t)),
     });
 
     await finishTaskCreation(id);
@@ -182,7 +191,7 @@ describe("rejectTask (browser-loop mock)", () => {
   });
 
   it("releases what was waiting on it — a blocker decided against is a blocker no longer", async () => {
-    seedTasks([full(9), full(10, { ready: false, blockedBy: [{ id: 9, name: "t9" }] })]);
+    seedTasks([full(9), full(10, { ready: false, blockedBy: [{ id: 9, name: "t9", status: "todo" }] })]);
     await rejectTask(9, "やらない");
 
     const waiting = getSnapshot().tasks.find((t) => t.id === 10)!;
@@ -225,7 +234,7 @@ describe("completeTask (browser-loop mock)", () => {
 
 describe("deleteTask — cleaning up dependencies", () => {
   it("leaves no task still waiting on a deleted task (core removes the dependency edges too)", async () => {
-    seedTasks([full(9), full(10, { ready: false, blockedBy: [{ id: 9, name: "t9" }] })]);
+    seedTasks([full(9), full(10, { ready: false, blockedBy: [{ id: 9, name: "t9", status: "todo" }] })]);
     await deleteTask(9);
 
     const waiting = getSnapshot().tasks.find((t) => t.id === 10)!;

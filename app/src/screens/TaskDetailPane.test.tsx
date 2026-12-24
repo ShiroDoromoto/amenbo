@@ -207,8 +207,8 @@ describe("TaskDetailPane dependencies", () => {
       return { ...snap.tasks[0], id, ref: taskRef(id), title, status, blockedBy };
     };
     const ahead = blockers.map((s, i) => card(`先行${i}-${s}`, s));
-    const task = card("本体", own, ahead.map((b) => ({ id: b.id, name: b.title })));
-    const behind = dependents.map((s, i) => card(`後続${i}-${s}`, s, [{ id: task.id, name: task.title }]));
+    const task = card("本体", own, ahead.map((b) => ({ id: b.id, name: b.title, status: b.status })));
+    const behind = dependents.map((s, i) => card(`後続${i}-${s}`, s, [{ id: task.id, name: task.title, status: task.status }]));
     applySnapshot({ ...snap, tasks: [...snap.tasks, ...ahead, task, ...behind] });
     const selected: number[] = [];
     act(() => root.render(

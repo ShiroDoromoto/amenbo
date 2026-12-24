@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Actor, Priority, Schedule, Status, TaskCard } from "../mock/types";
 import type { PremiseChangeDto } from "../bindings/bindings";
@@ -371,13 +371,20 @@ export function DateField({ label, value, onChange, timed = false }: {
  * `compact` is for the dense surfaces where the chip shares one line with a row
  * label (calendar, timeline): it drops the count and the chip background and leaves just the mark (the tooltip names
  * what is blocking).
+ *
+ * `nameBlocker` is for the board, whose columns are the statuses. No line ever joins a card to a blocker in another
+ * column, so when that is the only blocker the chip says its status and ref in place of the count, wherever that
+ * leaves the card its height (`AMB-D-1295`, {@link NamedBlocker}).
  */
-export function BlockedChips({ task, compact = false }: { task: TaskCard; compact?: boolean }) {
+export function BlockedChips({ task, compact = false, nameBlocker = false }: {
+  task: TaskCard; compact?: boolean; nameBlocker?: boolean;
+}) {
   const { openDimension } = useRefNav();
   const deps = task.blockedBy ?? [];
   const decisions = task.blockedByDecisions ?? [];
   const waiting = task.waitingOnValues ?? [];
   if (task.ready) return null;
+  const elsewhere = nameBlocker && deps.length === 1 && deps[0].status !== task.status ? deps[0] : null;
   const names = deps.map((b) => `${taskRef(b.id)} ${b.name}`).join(", ");
   const refs = decisions.map((d) => `${d.ref ?? ""} ${d.name}`.trim()).join(", ");
   const values = waiting.map((w) => `${w.value} (${w.axis})`).join(", ");
@@ -394,7 +401,10 @@ export function BlockedChips({ task, compact = false }: { task: TaskCard; compac
           title={tf("block.deps", { names })}
           aria-label={tf("block.deps", { names })}
         >
-          <Icon name="blocked" />{compact ? null : ` ${formatNumber(deps.length)}`}
+          <Icon name="blocked" />
+          {elsewhere
+            ? <NamedBlocker blocker={elsewhere} />
+            : compact ? null : ` ${formatNumber(deps.length)}`}
         </span>
       )}
       {decisions.length > 0 && (
@@ -454,6 +464,52 @@ export function BlockedChips({ task, compact = false }: { task: TaskCard; compac
           <Icon name="pencil" />{compact ? null : ` ${t("chip.draft")}`}
         </span>
       )}
+    </>
+  );
+}
+
+/**
+ * The text of the chip for the one blocker in another column: its status and ref, or the count where naming it would
+ * make the chip row — and so the card — taller, or run past the card's edge.
+ *
+ * Whether it fits turns on the other chips of the row, the language and the text size, so it is measured: the row
+ * is laid out with each text in turn. Both texts stay in the DOM and only `hidden` moves, which is written here and
+ * not through React, so the answer is in place before anything is painted. It depends on nothing the last answer
+ * left behind, so it cannot swing between the two.
+ */
+function NamedBlocker({ blocker }: { blocker: TaskCard["blockedBy"][number] }) {
+  const named = useRef<HTMLSpanElement>(null);
+  const count = useRef<HTMLSpanElement>(null);
+  const fit = useCallback(() => {
+    const row = named.current?.parentElement?.parentElement;
+    if (!row || !named.current || !count.current) return;
+    const show = (name: boolean) => {
+      named.current!.hidden = !name;
+      count.current!.hidden = name;
+    };
+    show(false);
+    const height = row.offsetHeight;
+    show(true);
+    // No height is a row that is not laid out, which says nothing about what fits.
+    if (height === 0 || row.offsetHeight > height || row.scrollWidth > row.clientWidth) show(false);
+  }, []);
+  // After every render: any chip of the row may have changed, and they are all drawn by the card.
+  useLayoutEffect(() => { fit(); });
+  // And when the row's size changes without a render — the text size, or a card scrolled into view, whose
+  // layout is skipped until then (`.card`'s `content-visibility`).
+  useLayoutEffect(() => {
+    const row = named.current?.parentElement?.parentElement;
+    if (!row) return;
+    const watch = new ResizeObserver(fit);
+    watch.observe(row);
+    return () => watch.disconnect();
+  }, [fit]);
+  return (
+    <>
+      <span ref={named} hidden>
+        {tf("block.depNamed", { status: statusLabel(blocker.status), ref: taskRef(blocker.id) })}
+      </span>
+      <span ref={count}>{formatNumber(1)}</span>
     </>
   );
 }

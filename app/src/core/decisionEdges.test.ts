@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { edgeCandidates, edgeRows, standingOn } from "./decisionEdges";
+import { edgeRows, standingOn } from "./decisionEdges";
 import type { Decision } from "./snapshot";
 
 function dec(over: Partial<Decision> & { id: number }): Decision {
@@ -47,21 +47,6 @@ describe("edgeRows", () => {
     const d = dec({ id: 10, buildsOn: [{ ...ref(5), supersededBy: "D-40" }] });
     expect(edgeRows(d)[0].staleBy).toBe("D-40");
     expect(edgeRows(dec({ id: 10, supersedes: [ref(3)] }))[0].staleBy).toBeUndefined();
-  });
-});
-
-describe("edgeCandidates", () => {
-  const self = dec({ id: 10, supersedes: [ref(3)], supersededBy: [ref(20)] });
-  const all = [self, dec({ id: 3 }), dec({ id: 20 }), dec({ id: 7, title: "台帳を末尾から読む" })];
-
-  it("excludes itself and already-linked decisions (in either direction) from candidates", () => {
-    expect(edgeCandidates(all, self, "").map((c) => c.id)).toEqual([7]);
-  });
-
-  it("narrows by partial match on ref and title (case-insensitive)", () => {
-    expect(edgeCandidates(all, self, "d-7").map((c) => c.id)).toEqual([7]);
-    expect(edgeCandidates(all, self, "台帳").map((c) => c.id)).toEqual([7]);
-    expect(edgeCandidates(all, self, "存在しない")).toEqual([]);
   });
 });
 

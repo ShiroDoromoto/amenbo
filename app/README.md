@@ -39,8 +39,8 @@ carries the browser-mock fallback so the UI runs both ways from one codebase:
   smart-view defs) in a module cache that screens read synchronously.
 - **`src/core/reads.ts`** (paged read side) — the bulk task/decision rows never all
   live in React state; views fetch **just the window they show** via `task_page` /
-  `task_due_days` / `decision_page` / `tasks_by_ids` (bounded memory). Refetching is
-  invalidation-driven.
+  `task_due_days` / `decision_page` / `decision_edge_candidates` / `tasks_by_ids`
+  (bounded memory). Refetching is invalidation-driven.
 - **`src/core/mutations.ts`** — writes; `watchStore` / `followStore` in **`src/core/snapshot.ts`**
   subscribe so an external write repaints the running webviews: the board reads it once and hands
   the result to the talk window, which reads for itself only while the board is closed.

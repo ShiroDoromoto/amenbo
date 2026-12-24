@@ -61,19 +61,3 @@ export function edgeRows(d: Decision): EdgeRow[] {
 export function standingOn(d: Decision): DecisionRef[] {
   return [...d.supersededBy, ...d.amendedBy, ...d.builtOnBy];
 }
-
-/**
- * Candidates for the "draw an edge" picker. Excludes this decision itself and any decision already connected by
- * an edge in either direction: one pair holds one edge (`decision_edge_pair` is UNIQUE), so offering a connected
- * decision again would merely rewrite the kind, which reads misleadingly as a way to redraw the edge. `query` is
- * a substring match over ref and title.
- */
-export function edgeCandidates(all: Decision[], d: Decision, query: string): Decision[] {
-  const linked = new Set(edgeRows(d).map((r) => r.target.id));
-  const q = query.trim().toLowerCase();
-  return all.filter((c) => {
-    if (c.id === d.id || linked.has(c.id)) return false;
-    if (!q) return true;
-    return c.ref.toLowerCase().includes(q) || c.title.toLowerCase().includes(q);
-  });
-}

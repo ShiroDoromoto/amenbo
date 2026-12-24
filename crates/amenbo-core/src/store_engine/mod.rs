@@ -40,8 +40,8 @@ pub use outbox::{events_since, outbox_head, EventRow, OutboxRow, OutboxSlice};
 pub use read::{
     any_task, decision_page, due_span, first_tasks_by_due_day, hydrate_task_cards, list_task_ids,
     project_name, project_overview, status_bucket_ids,
-    task_count, task_ids, task_title, waiting_on_start, DayTasks, DecisionPage,
-    ProjectRow, StatusBucketIds, TaskPage, TaskQuery,
+    task_count, task_ids, task_title, waiting_on_start, DayTasks, DecisionOrder,
+    DecisionPage, DecisionQuery, DecisionState, ProjectRow, StatusBucketIds, TaskPage, TaskQuery,
     DUE_DAYS_MAX, DUE_DAY_FIRST,
 };
 pub use record::Record;

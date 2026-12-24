@@ -426,19 +426,19 @@ describe("invalidateScopes — a scope reaches the queries drawn from it", () =>
     return createElement("span", { "data-k": k }, data ?? "…");
   }
 
-  // What the two tabs are narrowed by classification through — the board's map and the decision list's
-  // page — which reach this path and no other when the writing happened outside the window: a
+  // What the two tabs are narrowed by classification through — the board's page and the decision list's
+  // — which reach this path and no other when the writing happened outside the window: a
   // `dimension set` typed at the terminal folds to a scope here, where a value chosen on screen comes back
   // through its own ack instead. A key missing from the switch is silent — the feed folds the scope,
   // nothing refetches, and the screen goes on showing the narrowing it had.
-  it("refetches the board's map and the decision page when the axes move, and each on its own side", async () => {
+  it("refetches the board's page and the decision page when the axes move, and each on its own side", async () => {
     // One tree, because `render` replaces what the root is showing: mounted apart, the first probe
     // would be unmounted by the second and stop being live before anything was invalidated.
     render(
       createElement(
         "div",
         null,
-        createElement(KeyProbe, { qkey: ["dimAssign", 1, "1,2"], k: "board" }),
+        createElement(KeyProbe, { qkey: ["taskPage", 1, "dim:1=11"], k: "board" }),
         createElement(KeyProbe, { qkey: ["decisionPage", 1, "dim:1=11"], k: "decs" }),
       ),
     );

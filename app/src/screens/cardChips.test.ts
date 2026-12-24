@@ -27,38 +27,44 @@ const PRODUCT = dim(1, "プロダクト", true, [[11, "Amenbo本体"], [12, "サ
 const PHASE = dim(2, "フェーズ", true, [[21, "運用第2期"]]);
 const AREA = dim(3, "領域", false, [[31, "GUI"]]);
 
+/** A card as the read hands it over: its id, and an `[axis, value]` pair for each assignment on it. */
+const card = (id: number, ...assigned: Array<[number, number]>) => ({
+  id,
+  dimensionValues: assigned.map(([dimensionId, valueId]) => ({ dimensionId, valueId })),
+});
+
 describe("cardChips", () => {
   it("draws the flagged axes and leaves the unflagged ones off", () => {
-    const chips = cardChips([PRODUCT, AREA], { "7": { 1: [11], 3: [31] } });
+    const chips = cardChips([PRODUCT, AREA], [card(7, [1, 11], [3, 31])]);
     expect(chips["7"]).toEqual([{ dimId: 1, valueId: 11, axis: "プロダクト", value: "Amenbo本体" }]);
   });
 
   it("draws nothing at all when no axis is flagged", () => {
-    expect(cardChips([AREA], { "7": { 3: [31] } })).toEqual({});
+    expect(cardChips([AREA], [card(7, [3, 31])])).toEqual({});
   });
 
   it("keeps the order the project lists the axes in", () => {
-    const chips = cardChips([PHASE, PRODUCT], { "7": { 1: [11], 2: [21] } });
+    const chips = cardChips([PHASE, PRODUCT], [card(7, [1, 11], [2, 21])]);
     expect(chips["7"]?.map((c) => c.axis)).toEqual(["フェーズ", "プロダクト"]);
   });
 
   // A card carries what it was given — never a placeholder for an axis it sits on no value of.
   it("skips an axis the task has no value on, and omits a task with nothing to draw", () => {
-    const chips = cardChips([PRODUCT, PHASE], { "7": { 2: [21] }, "8": {} });
+    const chips = cardChips([PRODUCT, PHASE], [card(7, [2, 21]), card(8)]);
     expect(chips["7"]).toEqual([{ dimId: 2, valueId: 21, axis: "フェーズ", value: "運用第2期" }]);
     expect(chips["8"]).toBeUndefined();
   });
 
   // A value deleted out from under an assignment the read still carries: name nothing rather than a blank chip.
   it("skips an assignment naming a value the axis no longer has", () => {
-    expect(cardChips([PRODUCT], { "7": { 1: [999] } })).toEqual({});
+    expect(cardChips([PRODUCT], [card(7, [1, 999])])).toEqual({});
   });
 
   // An axis admitting several at once (`AMB-D-826`): every value it was given gets a chip, in the axis's
   // own order rather than the order the assignments arrived in.
   it("draws one chip per value on an axis carrying several, in the axis's order", () => {
     const multi = dim(1, "プロダクト", true, [[11, "Amenbo本体"], [12, "サイト"]], "multi");
-    const chips = cardChips([multi], { "7": { 1: [12, 11] } });
+    const chips = cardChips([multi], [card(7, [1, 12], [1, 11])]);
     expect(chips["7"]).toEqual([
       { dimId: 1, valueId: 11, axis: "プロダクト", value: "Amenbo本体" },
       { dimId: 1, valueId: 12, axis: "プロダクト", value: "サイト" },

@@ -15,7 +15,7 @@ import { type AttachTargetType } from "./reads";
 import { guessLang, t, tf, type CmdError, type CmdErrorPart, type ViewKind } from "./i18n";
 import { isClosed } from "./status";
 import type { ActivityItem, Facet, Priority, Schedule, Status, TaskCard } from "../mock/types";
-import type { ActivityTargetDto, AgentHookRequestsDto, AgentHookWiringDto, BoundFolderDto, EventDto, DimensionTaskValueDto, DoctorFixDto, DoctorIssueDto, DoctorReportDto, HandoverDto, HookNoticeDto, HookOfferDto, LicensesDto, McpRequestDto, McpSetupDto, PointerRepairDto, ProjectDto, ProjectSettingsDto, ResyncReportDto, StaleBlockDto, StoreLocationsDto, TaskDimensionAssignmentDto, TaskRoleDto, DecisionDimensionAssignmentDto, BackupReportDto, ExportReportDto, DataProgressDto, RestoreReportDto } from "../bindings/bindings";
+import type { ActivityTargetDto, AgentHookRequestsDto, AgentHookWiringDto, BoundFolderDto, EventDto, DoctorFixDto, DoctorIssueDto, DoctorReportDto, HandoverDto, HookNoticeDto, HookOfferDto, LicensesDto, McpRequestDto, McpSetupDto, PointerRepairDto, ProjectDto, ProjectSettingsDto, ResyncReportDto, StaleBlockDto, StoreLocationsDto, TaskDimensionAssignmentDto, TaskRoleDto, DecisionDimensionAssignmentDto, BackupReportDto, ExportReportDto, DataProgressDto, RestoreReportDto } from "../bindings/bindings";
 import { taskRef } from "./idref";
 import { parseSchedule, scheduleText, todayStr } from "./calendar";
 
@@ -117,15 +117,14 @@ type AckWatcher = (
 export const ACK_WATCHERS: Readonly<Record<string, AckWatcher>> = {
   task: (key, _s, tasks) => tasks.has(key[1] as number),
   decision: (key, _s, _t, decisions) => decisions.has(key[1] as number),
+  // A page of cards, each carrying its classification. Assigning a value, and every edit to the axes
+  // themselves, acks with the "tasks" scope — which is what keeps the chips on the cards, and a page
+  // narrowed by an axis, from standing on what was there before.
   taskPage: (_k, scopes) => scopes.has("tasks"),
   taskDueSpan: (_k, scopes) => scopes.has("tasks"),
   taskDueDays: (_k, scopes) => scopes.has("tasks"),
   taskSearch: (_k, scopes) => scopes.has("tasks"),
   smartView: (_k, scopes) => scopes.has("tasks"),
-  // The board's dimension assignments (which task sits on which value of which axis). Assigning one,
-  // and every edit to the axes themselves, acks with the "tasks" scope — which is what keeps the
-  // filter chips and the classification drawn on the cards from answering with a stale map.
-  dimAssign: (_k, scopes) => scopes.has("tasks"),
   // A page of the decision list. A decision written or classified acks with the "decisions" scope, and an
   // edit to the axes themselves with "tasks" — so both are watched, or a deleted value would leave the
   // page narrowed by it.
@@ -171,7 +170,7 @@ export const ACK_WATCHERS: Readonly<Record<string, AckWatcher>> = {
   // axes are edited under "tasks", the automation under "automations".
   automationTriggerAxesEmpty: (_k, scopes) => scopes.has("tasks") || scopes.has("automations"),
   // What a launch asks for: read off the entry's settings, and off the axes and values the project
-  // has — an edit to those acks with "tasks", as `dimAssign`'s note says.
+  // has — an edit to those acks with "tasks", as `taskPage`'s note says.
   automationLaunchAsks: (_k, scopes) => scopes.has("automations") || scopes.has("tasks"),
   // The roles the task editor offers: a role added, edited or removed on the build screen acks
   // with "automations".
@@ -369,7 +368,7 @@ export async function addTask(
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
       // A creation lands unfinished, exactly as core's `add` leaves it (`AMB-D-554`): the task is on the
       // board and refused a reservation until the detail pane's "finish creating" ends the second stage.
-      ready: false, blockedBy: [], placement: null, linkedDecisions: [], blockedByDecisions: [], waitingOnValues: [],
+      ready: false, blockedBy: [], placement: null, linkedDecisions: [], blockedByDecisions: [], waitingOnValues: [], dimensionValues: [],
       start: onSchedule(start ?? null), notStartedUntil: startAhead(onSchedule(start ?? null)),
       draft: true,
     };
@@ -2120,20 +2119,6 @@ export async function unsetDecisionDimensionValue(decisionId: number, valueId: n
 export async function fetchDecisionDimensions(decisionId: number): Promise<DecisionDimensionAssignmentDto[]> {
   if (!inTauri()) return [];
   return invoke<DecisionDimensionAssignmentDto[]>("decision_dimensions", { decisionId });
-}
-
-/** All task assignments for one project × dimension in a single call, so the board can group by value and
- * draw the values its cards carry. One row per assignment: an axis admitting several values at once
- * (`AMB-D-826`) answers with several rows for the one task, so a caller collects rather than overwrites. */
-export async function fetchProjectDimensionAssignments(
-  projectId: number,
-  dimensionId: number,
-): Promise<DimensionTaskValueDto[]> {
-  if (!inTauri()) return [];
-  return invoke<DimensionTaskValueDto[]>("project_dimension_assignments", {
-    projectId,
-    dimensionId,
-  });
 }
 
 /** How many tasks on this project answer the axis with this value — the count core refuses a required

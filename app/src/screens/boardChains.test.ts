@@ -12,7 +12,7 @@ function card(id: number, blockedBy: number[] = [], over: Partial<TaskCard> = {}
     id, title: `t${id}`, ref: `#${id}`, notes: "", projectId: null, status: "todo",
     assignee: null, roleId: null, priority: null, due: null, completedAt: null,
     comments: 0, ready: blockedBy.length === 0, blockedBy: blockedBy.map((b) => ({ id: b, name: `t${b}`, status: "todo" as const })),
-    placement: null, createdBy: null, linkedDecisions: [], blockedByDecisions: [], waitingOnValues: [],
+    placement: null, createdBy: null, linkedDecisions: [], blockedByDecisions: [], waitingOnValues: [], dimensionValues: [],
     start: null, notStartedUntil: null, draft: false,
     createdAt: "2026-06-01T09:00:00Z", updatedAt: "2026-06-01T09:00:00Z",
     ...over,

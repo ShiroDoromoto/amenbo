@@ -5884,9 +5884,10 @@ pub fn decision_classification(conn: &Connection, decision_id: i64) -> Result<Ve
     Ok(rows)
 }
 
-/// The `(task_id, value_id)` assignments for one dimension across a project — lets the GUI board group a
-/// project's tasks by a chosen dimension's values in one query. Live links to live values only, scoped to
-/// live tasks of the project.
+/// The `(task_id, value_id)` assignments for one dimension across a project, every one of them, for the
+/// edits to an axis that have to look at all its tasks (`ops::dimension`). A surface drawing cards reads
+/// [`TaskCardRow::dimension_values`] instead, which comes with the page. Live links to live values only,
+/// scoped to live tasks of the project.
 pub fn project_dimension_assignments(
     conn: &Connection,
     project_id: i64,

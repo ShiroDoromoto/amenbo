@@ -448,7 +448,11 @@ export async function setStatus(id: number, status: Status): Promise<void> {
     // A task that closes — either terminal — drops out of the blockers of everything waiting on it (core's
     // `blocked_by` derivation asks `is_closed`, so a rejection releases its dependents just as a completion does).
     tasks: (isClosed(status) ? unblock(s.tasks, id) : s.tasks)
-      .map((x) => (x.id === id ? { ...x, status, completedAt } : x)),
+      .map((x) => (x.id === id ? { ...x, status, completedAt } : x))
+      // A task still open stays among those blockers, which carry its status.
+      .map((x) => (x.blockedBy?.some((b) => b.id === id)
+        ? { ...x, blockedBy: x.blockedBy.map((b) => (b.id === id ? { ...b, status } : b)) }
+        : x)),
     activity: [sysItem(id, t.title, { kind: "task.status_changed", status }), ...s.activity],
   }));
 }

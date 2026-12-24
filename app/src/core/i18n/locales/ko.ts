@@ -2039,6 +2039,7 @@ export const ko: Translation = {
     "done.confirm": "완료", "done.cancel": "취소",
     "card.addTaskTip": "작업 추가", "card.assigneeTip": "담당(누구에게 맡겼는지)",
     "block.deps": "시작할 수 없습니다(의존): {names}을(를) 기다리는 중",
+    "block.depNamed": "{ref} ({status}) 대기",
     "block.decisions": "시작할 수 없습니다(전제가 정해지지 않음): {refs}",
     "block.notStarted": "시작할 수 없습니다(시작일을 기다리는 중): {date}부터",
     "block.draft": "시작할 수 없습니다(아직 작성 중): 먼저 작성을 마치세요",

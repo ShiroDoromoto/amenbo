@@ -2374,7 +2374,7 @@ pub fn task_detail(
     };
 
     let blocked_by: Vec<crate::view::TaskRef> =
-        row.blocked_by.into_iter().map(|(id, name)| crate::view::TaskRef { id, name }).collect();
+        row.blocked_by.into_iter().map(|b| crate::view::TaskRef { id: b.id, name: b.title }).collect();
     let blocked_by_decisions: Vec<DecisionRef> =
         row.blocked_by_decisions.into_iter().map(|(id, name)| DecisionRef { id, name: Some(name) }).collect();
     let (today, now) = (time::today(), Timestamp::now());

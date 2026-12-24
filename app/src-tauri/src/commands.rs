@@ -221,10 +221,15 @@ fn task_card_from_row(store: &Store, row: amenbo_core::store_engine::read::TaskC
         .into_iter()
         .map(|w| WaitingOnValueDto { dimension_id: w.dimension_id, axis: w.axis, value: w.value })
         .collect();
-    let blocked_by: Vec<TaskRefDto> = row
+    let blocked_by: Vec<LinkedTaskRefDto> = row
         .blocked_by
         .into_iter()
-        .map(|(id, name)| TaskRefDto { id, name })
+        .map(|b| LinkedTaskRefDto {
+            r#ref: Some(amenbo_core::idref::task(b.id)),
+            id: b.id,
+            name: b.title,
+            status: b.status,
+        })
         .collect();
 
     let linked_decisions: Vec<DecisionRefDto> = row

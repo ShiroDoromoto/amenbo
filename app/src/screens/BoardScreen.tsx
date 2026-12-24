@@ -792,7 +792,7 @@ const TaskCardView = memo(function TaskCardView({
       <div className="card__row">
         <PriorityDot priority={task.priority} />
         <DueChip due={task.due} />
-        <BlockedChips task={task} />
+        <BlockedChips task={task} nameBlocker />
         <PremiseChangedChip task={task} />
       </div>
 

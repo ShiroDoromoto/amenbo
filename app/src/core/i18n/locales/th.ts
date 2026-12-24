@@ -2043,6 +2043,7 @@ export const th: Translation = {
     "done.confirm": "ทำเสร็จ", "done.cancel": "ยกเลิก",
     "card.addTaskTip": "เพิ่มงาน", "card.assigneeTip": "ผู้รับผิดชอบ (มอบให้ใคร)",
     "block.deps": "ยังเริ่มไม่ได้ (การพึ่งพา): กำลังรอ {names}",
+    "block.depNamed": "รอ {ref} ({status})",
     "block.decisions": "ยังเริ่มไม่ได้ (ข้อตั้งยังไม่ยุติ): {refs}",
     "block.notStarted": "ยังเริ่มไม่ได้ (รอถึงวันเริ่ม): ตั้งแต่ {date}",
     "block.draft": "ยังเริ่มไม่ได้ (ยังสร้างไม่เสร็จ): กรุณาสร้างให้เสร็จก่อน",

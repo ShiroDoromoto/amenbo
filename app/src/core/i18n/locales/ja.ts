@@ -2056,6 +2056,7 @@ export const ja: Translation = {
     "done.confirm": "完了にする", "done.cancel": "やめる",
     "card.addTaskTip": "タスクを追加", "card.assigneeTip": "担当（任せた相手）",
     "block.deps": "着手不可（依存）: {names} の完了待ち",
+    "block.depNamed": "{status}の {ref} 待ち",
     "block.decisions": "着手不可（根拠が未確定）: {refs}",
     "block.notStarted": "着手不可（着手日待ち）: {date} から",
     "block.draft": "着手不可（作成中）: 作成を終えてください",

@@ -2043,6 +2043,7 @@ export const vi: Translation = {
     "done.confirm": "Hoàn thành", "done.cancel": "Huỷ",
     "card.addTaskTip": "Thêm việc", "card.assigneeTip": "Người phụ trách (việc được giao cho ai)",
     "block.deps": "Chưa khởi động được (phụ thuộc): đang chờ {names}",
+    "block.depNamed": "Chờ {ref} ({status})",
     "block.decisions": "Chưa khởi động được (tiền đề chưa ngã ngũ): {refs}",
     "block.notStarted": "Chưa khởi động được (đang chờ tới ngày bắt đầu): từ {date}",
     "block.draft": "Chưa khởi động được (vẫn đang được tạo): hãy hoàn tất việc tạo trước",

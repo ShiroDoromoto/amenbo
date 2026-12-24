@@ -4603,19 +4603,19 @@ pub fn triggers_with_a_gone_folder(conn: &Connection, project_id: i64) -> Result
     select_ids(conn, T.id, Some(&Pred::is_not_null(T.at_binding_id).and(of_project).and(!still_bound)))
 }
 
-/// Open blockers: live dependency → a blocker that has not ended, in dependency-`id` order, with title. `ready` is
-/// this being empty (and no unsettled premise) — the same predicate the `ready:` filter applies.
-fn open_blockers(conn: &Connection, task_id: i64) -> Result<Vec<(i64, String)>> {
+/// Open blockers: live dependency → a blocker that has not ended, in dependency-`id` order, with title and
+/// status. `ready` is this being empty (and no unsettled premise) — the same predicate the `ready:` filter applies.
+fn open_blockers(conn: &Connection, task_id: i64) -> Result<Vec<LinkedTaskRow>> {
     Ok(open_blockers_of(conn, &[task_id])?.remove(&task_id).unwrap_or_default())
 }
 
 /// [`open_blockers`] for a set of tasks in one query, keyed by task id; each list keeps dependency-`id`
 /// order. A task with no open blocker has no entry.
-fn open_blockers_of(conn: &Connection, task_ids: &[i64]) -> Result<HashMap<i64, Vec<(i64, String)>>> {
+fn open_blockers_of(conn: &Connection, task_ids: &[i64]) -> Result<HashMap<i64, Vec<LinkedTaskRow>>> {
     const D: col::task_dependency::Cols = col::task_dependency::of("d");
     const B: col::task::Cols = col::task::of("b");
     let mut sel = Select::new();
-    let (holder, bid, btitle) = (sel.col(D.task_id), sel.col(B.id), sel.col(B.title));
+    let (holder, bid, btitle, bstatus) = (sel.col(D.task_id), sel.col(B.id), sel.col(B.title), sel.col(B.status));
     let pred = Pred::is_in(D.task_id, task_ids.iter().copied()).and(still_open(B.status));
     let mut sql = Sql::from(&sel, D.table);
     sql.join(B.table, same(B.id, D.blocked_by_id))
@@ -4623,9 +4623,13 @@ fn open_blockers_of(conn: &Connection, task_ids: &[i64]) -> Result<HashMap<i64, 
         .order_by([Sort::by(D.id)]);
     let mut stmt = conn.prepare(sql.text()).map_err(StoreEngineError::from)?;
     let mut rows = stmt.query(rusqlite::params_from_iter(sql.params())).map_err(StoreEngineError::from)?;
-    let mut out: HashMap<i64, Vec<(i64, String)>> = HashMap::new();
+    let mut out: HashMap<i64, Vec<LinkedTaskRow>> = HashMap::new();
     while let Some(r) = rows.next().map_err(StoreEngineError::from)? {
-        out.entry(holder.get(r)?).or_default().push((bid.get(r)?, btitle.get(r)?));
+        out.entry(holder.get(r)?).or_default().push(LinkedTaskRow {
+            id: bid.get(r)?,
+            title: btitle.get(r)?,
+            status: bstatus.get(r)?,
+        });
     }
     Ok(out)
 }
@@ -4965,8 +4969,8 @@ pub struct TaskDetailRow {
     pub created_at: String,
     pub updated_at: String,
     pub placement: Option<PlacementRow>,
-    /// `(id, title)` of live blockers that have not ended, in dependency-`id` order.
-    pub blocked_by: Vec<(i64, String)>,
+    /// The live blockers that have not ended, in dependency-`id` order.
+    pub blocked_by: Vec<LinkedTaskRow>,
     /// `(id, title)` of live dependents that have not ended (this task is their blocker), in dependency-`id`
     /// order — the reverse of `blocked_by` (what finishing this task would unblock).
     pub blocks: Vec<(i64, String)>,
@@ -5098,8 +5102,8 @@ fn facet_display(kind: Option<&str>) -> String {
 
 /// Everything a GUI task card (`TaskCardDto`) needs, read for a page of ids at once off the indexed
 /// read-model ([`task_card_rows`]) so a page of cards costs O(result) instead of a full-store pass per
-/// tick. What one row carries: the task's placement (absent when it is unplaced), open blockers (id +
-/// title), the live comment count, the values it is classified by, and the actors with fallback-to-id
+/// tick. What one row carries: the task's placement (absent when it is unplaced), open blockers (id,
+/// title and status), the live comment count, the values it is classified by, and the actors with fallback-to-id
 /// names. The command layer derives the top-level project id, `is_mine`/`is_my_other_session`, and
 /// `ready` (= `blocked_by` and `blocked_by_decisions` both empty).
 pub struct TaskCardRow {
@@ -5124,8 +5128,8 @@ pub struct TaskCardRow {
     pub role_id: Option<i64>,
     /// Where the task sits; absent when it is unplaced (inbox).
     pub placement: Option<PlacementRow>,
-    /// `(id, title)` of live blockers that have not ended, in dependency-`id` order.
-    pub blocked_by: Vec<(i64, String)>,
+    /// The live blockers that have not ended, in dependency-`id` order.
+    pub blocked_by: Vec<LinkedTaskRow>,
     pub num_comments: usize,
     /// Live links to live decisions that motivate this task, in link-`id` order (`ref` = `AMB-D-n`) — the
     /// reverse of [`DecisionCardRow::linked_tasks`].
@@ -11541,7 +11545,7 @@ mod tests {
         );
 
         let detail = task_detail(tx.conn(), held).unwrap().unwrap();
-        assert_eq!(detail.blocked_by.iter().map(|(id, _)| *id).collect::<Vec<_>>(), vec![before_open]);
+        assert_eq!(detail.blocked_by.iter().map(|b| b.id).collect::<Vec<_>>(), vec![before_open]);
         assert_eq!(detail.blocks.iter().map(|(id, _)| *id).collect::<Vec<_>>(), vec![after_open]);
 
         let none = crate::query::task_dependencies(tx.conn(), alone).unwrap();
@@ -11577,6 +11581,7 @@ mod tests {
         dependency::add(&tx, held, early, None).unwrap();
         dependency::add(&tx, held, ended, None).unwrap();
         task::set_status(&tx, ended, TaskStatus::Done, ActorKind::Ai).unwrap();
+        task::set_status(&tx, late, TaskStatus::Blocked, ActorKind::Ai).unwrap();
 
         // A settled decision linked first, an unsettled one after.
         let new_decision = |title: &str| {
@@ -11634,7 +11639,7 @@ mod tests {
 
         type Face = (
             Option<(i64, Option<String>, String)>,
-            Vec<(i64, String)>,
+            Vec<(i64, String, String)>,
             Vec<(i64, Option<String>, Option<String>)>,
             Vec<i64>,
             usize,
@@ -11646,7 +11651,7 @@ mod tests {
             let refs = |ds: &[DecisionCardRef]| ds.iter().map(|d| (d.id, d.name.clone(), d.display_ref.clone())).collect();
             (
                 r.placement.as_ref().map(|p| (p.project_id, p.project_name.clone(), p.order_key.clone())),
-                r.blocked_by.clone(),
+                r.blocked_by.iter().map(|b| (b.id, b.title.clone(), b.status.clone())).collect(),
                 refs(&r.linked_decisions),
                 r.blocked_by_decisions.iter().map(|d| d.id).collect(),
                 r.num_comments,
@@ -11668,7 +11673,12 @@ mod tests {
         }
 
         let card = &many[&held];
-        assert_eq!(card.blocked_by.iter().map(|(id, _)| *id).collect::<Vec<_>>(), vec![late, early], "dependency order");
+        assert_eq!(card.blocked_by.iter().map(|b| b.id).collect::<Vec<_>>(), vec![late, early], "dependency order");
+        assert_eq!(
+            card.blocked_by.iter().map(|b| b.status.as_str()).collect::<Vec<_>>(),
+            vec!["blocked", "todo"],
+            "each blocker says where it stands"
+        );
         assert_eq!(card.linked_decisions.iter().map(|d| d.id).collect::<Vec<_>>(), vec![settled, open], "link order");
         assert_eq!(card.blocked_by_decisions.iter().map(|d| d.id).collect::<Vec<_>>(), vec![open]);
         assert_eq!(card.num_comments, 2);

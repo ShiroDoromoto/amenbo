@@ -2437,14 +2437,6 @@ appliesTo: "task" | "decision" | "both",
 sequential: boolean, values: Array<DimensionValueDto>, };
 
 /**
- * One assignment on one project × dimension (`taskId`→`valueId`). The board uses it to bundle tasks by
- * value on the chosen dimension (browsing/grouping), and to draw the values its cards carry. One row per
- * assignment, so an axis admitting several values at once (`AMB-D-826`) sends several for the one task —
- * which is why the axis splitting the columns is never one of those.
- */
-export type DimensionTaskValueDto = { taskId: number, valueId: number, };
-
-/**
  * One value of a dimension (a choice on the axis). Ordered dimensions arrive in `order_key` order.
  */
 export type DimensionValueDto = { id: number, name: string, 
@@ -4996,10 +4988,10 @@ completedAt: string | null, comments: number,
  */
 ready: boolean, 
 /**
- * Dependencies: blockers that are not done yet (id + name). Drives the chip on a card that says
- * why it cannot start. The ended ones are in [`TaskDependenciesDto`].
+ * Dependencies: blockers that are not done yet, each with its status. Drives the chip on a card
+ * that says why it cannot start. The ended ones are in [`TaskDependenciesDto`].
  */
-blockedBy: Array<TaskRefDto>, 
+blockedBy: Array<LinkedTaskRefDto>, 
 /**
  * Where the task sits (with the project's display name), so the detail pane's project row
  * renders from real data. Absent when the task is unplaced (inbox).
@@ -5035,6 +5027,11 @@ draft: boolean,
  * on, so the card names every value a person has to close before the task can be picked up.
  */
 waitingOnValues: Array<WaitingOnValueDto>, 
+/**
+ * Every value the task is classified by, on every axis — an axis that no longer classifies tasks
+ * included, since which axes are drawn is the screen's to say. Empty when it is filed nowhere.
+ */
+dimensionValues: Array<TaskDimensionAssignmentDto>, 
 /**
  * Premises pinned on **after this task was reserved** (`AMB-D-366`, the holder-side surface): a
  * blocker or an unsettled decision added since it went `in_progress`, silently withdrawing readiness
@@ -5081,8 +5078,8 @@ blockers: Array<LinkedTaskRefDto>,
 dependents: Array<LinkedTaskRefDto>, };
 
 /**
- * One task × dimension assignment (`valueId` is set on the `dimensionId` axis). The detail pane
- * reads them to show what the task carries — one row per assignment, so a multi-select axis
+ * One task × dimension assignment (`valueId` is set on the `dimensionId` axis). A card carries its own
+ * and the detail pane reads them for the task it shows — one row per assignment, so a multi-select axis
  * (`AMB-D-826`) answers with several rows naming the same `dimensionId`.
  */
 export type TaskDimensionAssignmentDto = { dimensionId: number, valueId: number, };

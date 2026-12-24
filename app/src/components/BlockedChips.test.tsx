@@ -16,7 +16,7 @@ function card(over: Partial<TaskCard>): TaskCard {
     id: 1, title: "t", ref: "#1", notes: "", projectId: null, status: "todo",
     assignee: null, roleId: null, priority: null, due: null, completedAt: null,
     comments: 0, ready: true, blockedBy: [], placement: null, createdBy: null,
-    linkedDecisions: [], blockedByDecisions: [], waitingOnValues: [], start: null, notStartedUntil: null, draft: false,
+    linkedDecisions: [], blockedByDecisions: [], waitingOnValues: [], dimensionValues: [], start: null, notStartedUntil: null, draft: false,
     createdAt: "2026-06-01T09:00:00Z", updatedAt: "2026-06-01T09:00:00Z",
     ...over,
   };
@@ -45,14 +45,14 @@ afterEach(() => {
 
 describe("BlockedChips", () => {
   it("shows nothing when ready", () => {
-    render(card({ ready: true, blockedBy: [{ id: 2, name: "先行" }] }));
+    render(card({ ready: true, blockedBy: [{ id: 2, name: "先行", status: "todo" }] }));
     expect(chips()).toHaveLength(0);
   });
 
   it("shows incomplete blockers as a barred circle with a count and names them in the tooltip", () => {
     render(card({
       ready: false,
-      blockedBy: [{ id: 2, name: "先行A" }, { id: 3, name: "先行B" }],
+      blockedBy: [{ id: 2, name: "先行A", status: "todo" }, { id: 3, name: "先行B", status: "todo" }],
     }));
     expect(chips()).toHaveLength(1);
     expect(markOf(chips()[0])).toBe("blocked");
@@ -108,7 +108,7 @@ describe("BlockedChips", () => {
   it("shows all five when all five hold it back — no reason hides behind another", () => {
     render(card({
       ready: false,
-      blockedBy: [{ id: 2, name: "先行" }],
+      blockedBy: [{ id: 2, name: "先行", status: "todo" }],
       blockedByDecisions: [{ id: 159, name: "根拠", ref: "D-159" }],
       waitingOnValues: [{ dimensionId: 7, axis: "リリース", value: "v1" }],
       notStartedUntil: { kind: "day", day: "2026-08-01" },
@@ -120,21 +120,21 @@ describe("BlockedChips", () => {
   it("shows both when both are present", () => {
     render(card({
       ready: false,
-      blockedBy: [{ id: 2, name: "先行" }],
+      blockedBy: [{ id: 2, name: "先行", status: "todo" }],
       blockedByDecisions: [{ id: 159, name: "根拠", ref: "D-159" }],
     }));
     expect(chips()).toHaveLength(2);
   });
 
   it("shows even for in_progress as long as it is not ready (the display condition does not depend on status)", () => {
-    render(card({ status: "in_progress", ready: false, blockedBy: [{ id: 2, name: "先行" }] }));
+    render(card({ status: "in_progress", ready: false, blockedBy: [{ id: 2, name: "先行", status: "todo" }] }));
     expect(chips()).toHaveLength(1);
   });
 
   it("draws the three nobody can pass on the stop step, and the two that resolve themselves on the heed one", () => {
     render(card({
       ready: false,
-      blockedBy: [{ id: 2, name: "先行" }],
+      blockedBy: [{ id: 2, name: "先行", status: "todo" }],
       blockedByDecisions: [{ id: 159, name: "根拠", ref: "D-159" }],
       waitingOnValues: [{ dimensionId: 7, axis: "リリース", value: "v1" }],
       notStartedUntil: { kind: "day", day: "2026-08-01" },
@@ -152,11 +152,93 @@ describe("BlockedChips", () => {
   });
 });
 
+describe("BlockedChips naming the one blocker in another column", () => {
+  const ROW = 264;
+  let undo: () => void;
+
+  /** Lay the chip's row out: a line of its own height, or two once the named text is shown and does not fit. */
+  function layOut({ wraps = false, overflows = false } = {}) {
+    const named = (row: HTMLElement) => row.querySelector(".chip--block > span:not([hidden])")?.textContent?.includes("AMB-T-");
+    const figures: Record<string, (row: HTMLElement) => number> = {
+      offsetHeight: (row) => (wraps && named(row) ? 44 : 20),
+      clientWidth: () => ROW,
+      scrollWidth: (row) => (overflows && named(row) ? ROW + 1 : ROW),
+    };
+    for (const [name, of] of Object.entries(figures)) {
+      Object.defineProperty(container, name, { configurable: true, get: () => of(container) });
+    }
+  }
+  const onBoard = (over: Partial<TaskCard>) =>
+    act(() => root.render(createElement(BlockedChips, { task: card({ ready: false, ...over }), nameBlocker: true })));
+  const shown = () => {
+    const copy = chips()[0].cloneNode(true) as Element;
+    copy.querySelectorAll("[hidden]").forEach((el) => el.remove());
+    return copy.textContent?.trim();
+  };
+  const running = { id: 2, name: "先行", status: "in_progress" as const };
+
+  beforeEach(() => {
+    const real = globalThis.ResizeObserver;
+    undo = () => { globalThis.ResizeObserver = real; };
+  });
+  afterEach(() => undo());
+
+  it("says the blocker's status and ref, and keeps its name in the tooltip", () => {
+    layOut();
+    onBoard({ blockedBy: [running] });
+    expect(shown()).toBe("Waits on AMB-T-2 (In progress)");
+    expect(markOf(chips()[0])).toBe("blocked");
+    expect(chips()[0].getAttribute("title")).toContain("AMB-T-2 先行");
+  });
+
+  it("keeps the count for a blocker in the card's own column, and for more than one", () => {
+    layOut();
+    onBoard({ blockedBy: [{ ...running, status: "todo" }] });
+    expect(shown()).toBe("1");
+    onBoard({ blockedBy: [running, { id: 3, name: "先行B", status: "todo" }] });
+    expect(shown()).toBe("2");
+  });
+
+  it("keeps the count where the name would make the row taller or run past its edge", () => {
+    layOut({ wraps: true });
+    onBoard({ blockedBy: [running] });
+    expect(shown()).toBe("1");
+    layOut({ overflows: true });
+    onBoard({ blockedBy: [running] });
+    expect(shown()).toBe("1");
+  });
+
+  it("measures again when the row changes size", () => {
+    let resized = () => {};
+    globalThis.ResizeObserver = class {
+      constructor(cb: ResizeObserverCallback) { resized = () => cb([], this); }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+    // Not laid out yet, as a card off screen is.
+    onBoard({ blockedBy: [running] });
+    expect(shown()).toBe("1");
+    layOut();
+    resized();
+    expect(shown()).toContain("AMB-T-2");
+    layOut({ wraps: true });
+    resized();
+    expect(shown()).toBe("1");
+  });
+
+  it("is the board's alone: elsewhere the count stands", () => {
+    layOut();
+    render(card({ ready: false, blockedBy: [running] }));
+    expect(chips()[0].textContent?.trim()).toBe("1");
+  });
+});
+
 describe("BlockedChips compact", () => {
   it("shows only the mark, with no count or chip background", () => {
     renderCompact(card({
       ready: false,
-      blockedBy: [{ id: 2, name: "先行A" }, { id: 3, name: "先行B" }],
+      blockedBy: [{ id: 2, name: "先行A", status: "todo" }, { id: 3, name: "先行B", status: "todo" }],
     }));
     expect(chips()).toHaveLength(0);
     expect(glyphs()).toHaveLength(1);
@@ -191,7 +273,7 @@ describe("BlockedChips compact", () => {
   });
 
   it("shows nothing even on a dense surface when ready", () => {
-    renderCompact(card({ ready: true, blockedBy: [{ id: 2, name: "先行" }] }));
+    renderCompact(card({ ready: true, blockedBy: [{ id: 2, name: "先行", status: "todo" }] }));
     expect(glyphs()).toHaveLength(0);
   });
 });

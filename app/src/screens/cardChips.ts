@@ -4,11 +4,11 @@
 // how the work is classified. The answer is not "draw every axis" — axes are unbounded, and `AMB-D-40` kept
 // the card surface for the assignee, the due date and the progress. Each axis carries the answer for itself
 // instead (`showOnCard`, `AMB-D-651`), and this is the whole of what the board does with that flag: turn the
-// axes, their values, and one board's worth of assignments into the chips per task.
+// axes, their values, and the assignments each card came with into the chips per task.
 //
 // It lives apart from BoardScreen so the rule can be read and tested without a board around it.
 import type { DimensionDto } from "../bindings/bindings";
-import type { DimAssignments } from "../core/filters";
+import type { TaskCard } from "../mock/types";
 
 /** One classification a card draws: one value assigned on an axis flagged for the card. */
 export type CardChip = {
@@ -33,21 +33,20 @@ export type CardChip = {
  */
 export function cardChips(
   dims: DimensionDto[],
-  assignments: DimAssignments,
+  tasks: Pick<TaskCard, "id" | "dimensionValues">[],
 ): Record<string, CardChip[]> {
   const shown = dims.filter((d) => d.showOnCard);
   const byTask: Record<string, CardChip[]> = {};
   if (shown.length === 0) return byTask;
-  for (const [taskId, assigned] of Object.entries(assignments)) {
+  for (const task of tasks) {
     const chips: CardChip[] = [];
     for (const d of shown) {
-      const ids = assigned[d.id];
-      if (!ids) continue;
+      const ids = task.dimensionValues.filter((a) => a.dimensionId === d.id).map((a) => a.valueId);
       for (const v of d.values) {
         if (ids.includes(v.id)) chips.push({ dimId: d.id, valueId: v.id, axis: d.name, value: v.name });
       }
     }
-    if (chips.length > 0) byTask[taskId] = chips;
+    if (chips.length > 0) byTask[task.id] = chips;
   }
   return byTask;
 }

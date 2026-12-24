@@ -145,6 +145,8 @@ export function recheckSetupAgain(): void {
  * `mutations`' ack table refetches has to be here too — `query.test` holds the two against each other.
  */
 export const SCOPE_WATCHERS: Readonly<Record<string, readonly string[]>> = {
+  // A page of cards, each with its classification, narrowed by the project's axes among the rest. The axes,
+  // their values and the assignments all fold to "tasks".
   taskPage: ["tasks"],
   taskDueSpan: ["tasks"],
   taskDueDays: ["tasks"],
@@ -165,8 +167,6 @@ export const SCOPE_WATCHERS: Readonly<Record<string, readonly string[]>> = {
   // The axes and their values fold to "tasks" whichever side carries them, so it watches both: a value
   // deleted from the CLI has to reach it, or the page stays narrowed by a value that is gone.
   decisionPage: ["decisions", "tasks"],
-  // The board's classification map — which task sits on which value of which axis.
-  dimAssign: ["tasks"],
   attachments: ["attachments"],
   // A page of hits is drawn from every face at once — a task's words, a decision's, a comment on
   // either, an axis label, an attachment's name — so it goes stale on any of the scopes those sit in.

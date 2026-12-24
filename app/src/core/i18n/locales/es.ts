@@ -2060,6 +2060,7 @@ export const es: Translation = {
     "done.confirm": "Marcar como hecha", "done.cancel": "Cancelar",
     "card.addTaskTip": "Añadir una tarea", "card.assigneeTip": "Responsable (en quién está delegada)",
     "block.deps": "No puede empezar (dependencia): esperando a {names}",
+    "block.depNamed": "Espera a {ref} ({status})",
     "block.decisions": "No puede empezar (premisa sin resolver): {refs}",
     "block.notStarted": "No puede empezar (esperando su día de inicio): a partir del {date}",
     "block.draft": "No puede empezar (todavía se está creando): termina de crearla primero",

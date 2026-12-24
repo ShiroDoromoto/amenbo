@@ -2061,6 +2061,7 @@ export const ptBR: Translation = {
     "done.confirm": "Concluir", "done.cancel": "Cancelar",
     "card.addTaskTip": "Adicionar uma tarefa", "card.assigneeTip": "Responsável (para quem foi delegada)",
     "block.deps": "Não pode começar (dependência): esperando {names}",
+    "block.depNamed": "Espera {ref} ({status})",
     "block.decisions": "Não pode começar (premissa não resolvida): {refs}",
     "block.notStarted": "Não pode começar (esperando o dia de início): a partir de {date}",
     "block.draft": "Não pode começar (ainda está sendo criada): termine a criação primeiro",

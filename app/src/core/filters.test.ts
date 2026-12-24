@@ -1,6 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { chosenDecisionStates, decisionFilterDimensions, filterDimensions, parseRefQuery, passesFilters, selectionFilter, selectionKey } from "./filters";
-import type { TaskCard } from "../mock/types";
+import { chosenDecisionStates, decisionFilterDimensions, filterDimensions, parseRefQuery, selectionFilter, selectionKey } from "./filters";
 
 describe("filters: user-defined classifications (unified dimension)", () => {
   const dim = {
@@ -9,86 +8,36 @@ describe("filters: user-defined classifications (unified dimension)", () => {
     sequential: false, appliesTo: "both" as const,
     values: [{ id: 11, name: "バグ", closed: false }, { id: 12, name: "機能", closed: false }],
   };
-  const assign = { t1: { 1: [11] }, t2: { 1: [12] } };
-  const dims = filterDimensions([dim], assign);
-  const custom = dims.find((d) => d.id === "dim:1")!;
 
   it("appends a user-defined classification that has values as a trailing filter dimension", () => {
-    expect(custom).toBeTruthy();
+    const dims = filterDimensions([dim]);
+    const custom = dims[dims.length - 1];
+    expect(custom.id).toBe("dim:1");
     expect(custom.label()).toBe("カテゴリー");
     expect(custom.options.map((o) => o.value)).toEqual(["11", "12"]);
     expect(custom.options.map((o) => o.label())).toEqual(["バグ", "機能"]);
   });
 
-  it("passes only tasks assigned to the chosen value", () => {
-    const t1 = { id: "t1", title: "t" } as unknown as TaskCard;
-    const t2 = { id: "t2", title: "t" } as unknown as TaskCard;
-    const t3 = { id: "t3", title: "t" } as unknown as TaskCard; // unassigned
-    expect(passesFilters(t1, dims, { "dim:1": ["11"] })).toBe(true);
-    expect(passesFilters(t2, dims, { "dim:1": ["11"] })).toBe(false);
-    expect(passesFilters(t3, dims, { "dim:1": ["11"] })).toBe(false);
-    expect(passesFilters(t3, dims, {})).toBe(true); // an unset filter narrows nothing
-    expect(passesFilters(t3, dims, { "dim:1": [] })).toBe(true); // nor does one with nothing chosen on it
-  });
-
   // Closing a value retires it from what a record is newly filed under and from nothing else
   // (`AMB-D-829`). Asking what carried a finished release is the whole reason to close one rather than
   // delete it, so the filter is the face that draws no distinction — unlike the picker and the board.
-  it("offers a closed value as a filter option like any other, and still matches on it", () => {
+  it("offers a closed value as a filter option like any other, and still narrows by it", () => {
     const retired = { ...dim, values: [dim.values[0], { ...dim.values[1], closed: true }] };
-    const withClosed = filterDimensions([retired], assign);
+    const withClosed = filterDimensions([retired]);
     const axis = withClosed.find((d) => d.id === "dim:1")!;
-    const t2 = { id: "t2", title: "t" } as unknown as TaskCard;
 
     expect(axis.options.map((o) => o.label())).toEqual(["バグ", "機能"]);
-    expect(passesFilters(t2, withClosed, { "dim:1": ["12"] })).toBe(true);
+    expect(selectionFilter(withClosed, { "dim:1": ["12"] })).toBe("dim:1=12");
   });
 
   it("does not surface a classification axis with no values as a filter dimension (nothing to narrow)", () => {
-    const empty = { ...dim, id: 2, values: [] };
-    const only = filterDimensions([empty], {});
+    const only = filterDimensions([{ ...dim, id: 2, values: [] }]);
     expect(only.find((d) => d.id === "dim:2")).toBeUndefined();
   });
 
-  // A task on several values of one axis (`AMB-D-826`) answers to each of them, and the values within one
-  // axis are ORed — so choosing either one keeps it, and it is not counted twice.
-  it("keeps a task carrying several values on one axis under any of them", () => {
-    const both = filterDimensions([{ ...dim, cardinality: "multi" as const }], { t9: { 1: [11, 12] } });
-    const t9 = { id: "t9", title: "t" } as unknown as TaskCard;
-    expect(passesFilters(t9, both, { "dim:1": ["11"] })).toBe(true);
-    expect(passesFilters(t9, both, { "dim:1": ["12"] })).toBe(true);
-    expect(passesFilters(t9, both, { "dim:1": ["11", "12"] })).toBe(true);
-  });
-});
-
-describe("filters: an axis narrows to the set chosen on it (AMB-D-655)", () => {
-  const dims = filterDimensions();
-  const task = (status: string, priority: string | null) =>
-    ({ id: status + priority, title: "t", status, priority }) as unknown as TaskCard;
-  const done = task("done", "high");
-  const rejected = task("rejected", "low");
-  const todo = task("todo", "high");
-
-  it("passes a task matching any of the values chosen on one axis", () => {
-    const closed = { status: ["done", "rejected"] };
-    expect(passesFilters(done, dims, closed)).toBe(true);
-    expect(passesFilters(rejected, dims, closed)).toBe(true);
-    expect(passesFilters(todo, dims, closed)).toBe(false);
-  });
-
-  it("holds every value of the status axis and no word standing for a group of them", () => {
-    const status = dims.find((d) => d.id === "status")!;
+  it("holds every value of the status axis and no word standing for a group of them (AMB-D-655)", () => {
+    const status = filterDimensions().find((d) => d.id === "status")!;
     expect(status.options.map((o) => o.value)).toEqual(["todo", "in_progress", "blocked", "done", "rejected"]);
-  });
-
-  it("still ANDs the axes against each other", () => {
-    expect(passesFilters(done, dims, { status: ["done", "rejected"], priority: ["high"] })).toBe(true);
-    expect(passesFilters(rejected, dims, { status: ["done", "rejected"], priority: ["high"] })).toBe(false);
-  });
-
-  it("narrows nothing on an axis whose chosen values have all gone stale", () => {
-    // A value left behind by a deleted dimension value must not empty the board.
-    expect(passesFilters(todo, dims, { status: ["retired"] })).toBe(true);
   });
 });
 
@@ -99,7 +48,7 @@ describe("selectionFilter: the selection as core's filter expression", () => {
     sequential: false, appliesTo: "both" as const,
     values: [{ id: 11, name: "バグ", closed: false }, { id: 12, name: "機能", closed: false }],
   };
-  const dims = filterDimensions([dim], {});
+  const dims = filterDimensions([dim]);
 
   it("writes each narrowing axis once, its values joined by a comma", () => {
     expect(selectionFilter(dims, { assignee: ["me", "none"], priority: ["high"] }))
@@ -112,7 +61,10 @@ describe("selectionFilter: the selection as core's filter expression", () => {
   });
 
   it("drops values that name no option, and is empty when nothing narrows", () => {
-    expect(selectionFilter(dims, { "dim:1": ["99"], status: [] })).toBe("");
+    // A value left behind by a deleted dimension value must not empty the board.
+    expect(selectionFilter(dims, { "dim:1": ["99"], status: ["retired"], priority: [] })).toBe("");
+    expect(selectionFilter(dims, { "dim:1": ["99", "11"] })).toBe("dim:1=11");
+    expect(selectionFilter(dims, {})).toBe("");
   });
 });
 

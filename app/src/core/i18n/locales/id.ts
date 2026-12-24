@@ -2043,6 +2043,7 @@ export const id: Translation = {
     "done.confirm": "Tandai selesai", "done.cancel": "Batal",
     "card.addTaskTip": "Tambah tugas", "card.assigneeTip": "Penanggung jawab (kepada siapa diserahkan)",
     "block.deps": "Tidak bisa mulai (ketergantungan): menunggu {names}",
+    "block.depNamed": "Menunggu {ref} ({status})",
     "block.decisions": "Tidak bisa mulai (premis belum selesai): {refs}",
     "block.notStarted": "Tidak bisa mulai (menunggu hari mulainya): sejak {date}",
     "block.draft": "Tidak bisa mulai (masih dibuat): selesaikan pembuatannya dulu",

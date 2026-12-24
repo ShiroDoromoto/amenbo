@@ -693,7 +693,6 @@ pub fn run() {
       commands::decision_set_dimension_value,
       commands::decision_unset_dimension_value,
       commands::decision_dimensions,
-      commands::project_dimension_assignments,
       commands::dimension_value_task_count,
       commands::task_assign,
       commands::task_set_role,

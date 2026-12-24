@@ -105,9 +105,10 @@ function closedFromWhole(tasks: TaskCard[]): ClosedColumn {
  * The board surface for one project: the view switcher (list/board/…) plus the tasks/decisions tabs. The initial
  * view is the project's default (`project.view`, persisted from the settings screen); switching views from the
  * header is transient and does not rewrite `project.view`. Tasks are fetched one project at a time via task_page
- * (the whole store is never held). The list reads the one page it shows, and the board's closed column its counts
- * and its newest `DONE_COLUMN_CAP` cards, both with the filter chips written into core's query. Everywhere else
- * the chips are layered on client-side (bounded by the size of a project).
+ * (the whole store is never held). The list reads the one page it shows, the calendar the month it shows
+ * (`CalendarView`), and the board's closed column its counts and its newest `DONE_COLUMN_CAP` cards, all with the
+ * filter chips written into core's query. Everywhere else the chips are layered on client-side (bounded by the
+ * size of a project).
  *
  * **The search is core's, not the client's.** A task ref (`AMB-T-<n>`, the bare `#<n>` / `T-<n>`, or — this
  * box reading the task side — a number alone) pins that task without asking core at all. The pin is added
@@ -223,14 +224,15 @@ export function BoardScreen({
   const { hits, error: searchError } = useTaskSearchIds(projectId, rawQ);
   // What has closed grows without bound, so the board does not read it whole: the closed column is read
   // as its counts and its first DONE_COLUMN_CAP cards (`closed`, below), and the page here holds only
-  // what is open. For the calendar, the timeline and a board being searched the page is the project whole —
-  // the first two draw the closed too, and the search's ids are matched here against the whole page.
-  // The list reads a page of its own (`listRead`, below) and nothing here: a Hook cannot be skipped, so it
-  // asks for the count alone, which is the same read as `projectSize`.
+  // what is open. For the timeline and a board being searched the page is the project whole — the timeline
+  // draws the closed too, and the search's ids are matched here against the whole page.
+  // The list and the calendar read for themselves (`listRead`, below, and `CalendarView`) and nothing here: a
+  // Hook cannot be skipped, so they ask for the count alone, which is the same read as `projectSize`.
   const listing = view === "list";
+  const readsItself = listing || view === "calendar";
   const closedCapped = view === "board" && rawQ === "";
   const { tasks: all } = useTaskPage(
-    listing ? { projectId, limit: 0 } : { projectId, sort: "order", filter: closedCapped ? "done:false" : "" },
+    readsItself ? { projectId, limit: 0 } : { projectId, sort: "order", filter: closedCapped ? "done:false" : "" },
   );
   // Whether the project holds anything at all, asked of the store rather than of `all`, which on the
   // board is the open part only.
@@ -308,6 +310,9 @@ export function BoardScreen({
   const closed: ClosedColumn = closedCapped
     ? closedFromHeads(wanted("done") ? doneHead : NO_PAGE, wanted("rejected") ? rejectedHead : NO_PAGE)
     : closedFromWhole(tasks);
+  // The narrowing as core takes it, for the views that read for themselves.
+  const filter = selectionFilter(dims, sel);
+  const ids = hits && [...hits];
   // view=list (the flat list) is read a page at a time: the filter chips, the ids the search found and the
   // pinned task all go to core, and the total comes back beside the rows. The pager resets to the first page
   // when the project, the view, the filters or the search change. While another view is up the read is the
@@ -320,8 +325,8 @@ export function BoardScreen({
   const listRead = useHeldTaskPage(
     listing
       ? {
-          projectId, filter: selectionFilter(dims, sel), sort: "order",
-          limit: listAt.pageSize, offset: listAt.offset, ids: hits && [...hits], pin: pinnedId,
+          projectId, filter, sort: "order",
+          limit: listAt.pageSize, offset: listAt.offset, ids, pin: pinnedId,
         }
       : { projectId, limit: 0 },
   );
@@ -565,7 +570,14 @@ export function BoardScreen({
       )}
 
       {view === "calendar" && (
-        <CalendarView tasks={tasks} selectedTaskId={selectedTaskId} onSelectTask={onSelectTask} />
+        <CalendarView
+          projectId={projectId}
+          filter={filter}
+          ids={ids}
+          pin={pinnedId}
+          selectedTaskId={selectedTaskId}
+          onSelectTask={onSelectTask}
+        />
       )}
 
       {view === "timeline" && (

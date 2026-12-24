@@ -1537,25 +1537,28 @@ pub fn task_activity(task_id: i64, limit: Option<usize>) -> Result<Vec<ActivityI
 /// explicitly** (the GUI is the human's place — the whole machine): leave it to the default, and on
 /// the day another surface appears, the reach could quietly fall back to All with nobody noticing.
 ///
-/// `ids` narrows to what a word search found ([`task_search`]): left out it narrows nothing, and an
-/// empty list matches nothing. `pin` is the task named by its number, let in beside `ids` and put
-/// first; the filter holds it like any other task.
+/// `text` narrows to the tasks its words match, every word on any face of the task: left out or blank it
+/// narrows nothing. It is an argument of its own because the filter grammar carries no words and splits on
+/// whitespace. `pin` is the task named by its number, let in beside what the words find and put first, or
+/// with `pin_in_order` where the sort puts it; the filter holds it like any other task.
 ///
 /// `sort` is one of the engine's, or `list`: the order of the board's list view
 /// ([`amenbo_core::store_engine::grouped_list_page`]), which comes with the dependencies its lines are
 /// drawn from. That order is one project's, so it needs `project_id`, and its page holds 50 tasks at
-/// most, whatever `limit` says.
+/// most, whatever `limit` says; it puts the pin first whatever `pin_in_order` says.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn task_page(
     project_id: Option<i64>,
     filter: Option<String>,
     sort: Option<String>,
     limit: Option<usize>,
     offset: Option<usize>,
-    ids: Option<Vec<i64>>,
+    text: Option<String>,
     pin: Option<i64>,
+    pin_in_order: Option<bool>,
 ) -> Result<TaskPageDto, CmdError> {
-    use amenbo_core::store_engine::{self, GroupedQuery, TaskQuery, GROUPED_PAGE};
+    use amenbo_core::store_engine::{self, GroupedQuery, Pin, TaskQuery, GROUPED_PAGE};
 
     let _perf = amenbo_core::perf::Timer::start("task_page");
     let store = open_store_read()?;
@@ -1574,9 +1577,8 @@ pub fn task_page(
         reach: store.reach(),
         project_id,
         filter: &parsed,
-        ids: ids.as_deref(),
-        text: None,
-        pin,
+        text: text.as_deref(),
+        pin: pin.map(if pin_in_order.unwrap_or(false) { Pin::InOrder } else { Pin::First }),
         sort: &sort,
         today,
         now,
@@ -1591,8 +1593,7 @@ pub fn task_page(
                 reach: store.reach(),
                 project_id,
                 filter: &parsed,
-                ids: ids.as_deref(),
-                text: None,
+                text: text.as_deref(),
                 pin,
                 today,
                 now,
@@ -1622,7 +1623,7 @@ pub fn task_page(
 
 /// The board's three open columns, each with its first 50 cards at most, how many tasks it holds, and the
 /// dependencies its lines are drawn from ([`amenbo_core::store_engine::board_column_page`]). `filter`,
-/// `ids` and `pin` narrow as they do in [`task_page`]; the filter carries only what the reader chose, since
+/// `text` and `pin` narrow as they do in [`task_page`]; the filter carries only what the reader chose, since
 /// anything in it counts as narrowing and leaves the columns without dependencies.
 ///
 /// The columns come in one answer read from one state of the store, so a task that is moving from one to
@@ -1631,7 +1632,7 @@ pub fn task_page(
 pub fn board_page(
     project_id: i64,
     filter: Option<String>,
-    ids: Option<Vec<i64>>,
+    text: Option<String>,
     pin: Option<i64>,
 ) -> Result<BoardPageDto, CmdError> {
     use amenbo_core::store_engine::{self, BoardColumn, BoardColumnPage, GroupedQuery, StoreEngineError};
@@ -1647,8 +1648,7 @@ pub fn board_page(
         reach: store.reach(),
         project_id,
         filter: &parsed,
-        ids: ids.as_deref(),
-        text: None,
+        text: text.as_deref(),
         pin,
         today,
         now: Timestamp::now(),
@@ -1684,14 +1684,15 @@ fn dependency_ends(found: Vec<amenbo_core::store_engine::DependencyEnds>) -> Vec
 
 /// The first and the last day the matching tasks are due, or nothing when none of them has a deadline.
 /// The timeline draws its axis from it, so it covers every match and not the page [`task_page`] is on;
-/// a read apart, so turning a page does not count it again. `filter` and `ids` narrow as they do there.
+/// a read apart, so turning a page does not count it again. `filter`, `text` and `pin` narrow as they do there.
 #[tauri::command]
 pub fn task_due_span(
     project_id: Option<i64>,
     filter: Option<String>,
-    ids: Option<Vec<i64>>,
+    text: Option<String>,
+    pin: Option<i64>,
 ) -> Result<Option<TaskDueSpanDto>, CmdError> {
-    use amenbo_core::store_engine::{self, TaskQuery};
+    use amenbo_core::store_engine::{self, Pin, TaskQuery};
 
     let _perf = amenbo_core::perf::Timer::start("task_due_span");
     let store = open_store_read()?;
@@ -1706,9 +1707,8 @@ pub fn task_due_span(
             reach: store.reach(),
             project_id,
             filter: &parsed,
-            ids: ids.as_deref(),
-            text: None,
-            pin: None,
+            text: text.as_deref(),
+            pin: pin.map(Pin::InOrder),
             sort: "due",
             today,
             now: Timestamp::now(),
@@ -1722,17 +1722,17 @@ pub fn task_due_span(
 /// The matching tasks due on each day from `from` to `to` (`YYYY-MM-DD`, both ends included): how many
 /// there are, and the cards of the first few in list order. The calendar draws its grid from it. Core
 /// caps the days asked for and the tasks named on each, so the cards read stay bounded however many
-/// match. `filter`, `ids` and `pin` narrow as they do in [`task_page`].
+/// match. `filter`, `text` and `pin` narrow as they do in [`task_page`].
 #[tauri::command]
 pub fn task_due_days(
     project_id: Option<i64>,
     filter: Option<String>,
     from: String,
     to: String,
-    ids: Option<Vec<i64>>,
+    text: Option<String>,
     pin: Option<i64>,
 ) -> Result<Vec<TaskDueDayDto>, CmdError> {
-    use amenbo_core::store_engine::{self, TaskQuery};
+    use amenbo_core::store_engine::{self, Pin, TaskQuery};
 
     let _perf = amenbo_core::perf::Timer::start("task_due_days");
     let store = open_store_read()?;
@@ -1749,9 +1749,8 @@ pub fn task_due_days(
             reach: store.reach(),
             project_id,
             filter: &parsed,
-            ids: ids.as_deref(),
-            text: None,
-            pin,
+            text: text.as_deref(),
+            pin: pin.map(Pin::First),
             sort: "order",
             today,
             now: Timestamp::now(),
@@ -1777,34 +1776,6 @@ pub fn task_due_days(
                 .collect(),
         })
         .collect())
-}
-
-/// The ids of a project's tasks matching a free-text search — the task twin of [`decision_search`],
-/// and the board's own door to the match. The term is passed **structurally**, not spelled into a
-/// filter expression: the grammar splits on whitespace, so a search box that hands over two words
-/// would silently lose everything after the first (`AMB-D-449` takes `text:` out of the grammar for
-/// exactly that kind of reason; the match itself stays).
-///
-/// It returns ids and not cards because the search is not a second listing: the list, the board, the
-/// calendar and the timeline hand the ids to [`task_page`], [`board_page`] and [`task_due_days`], which read
-/// only what they show. Both faces run the same match the read-model carries, so they cannot come to
-/// disagree about what a word matches.
-#[tauri::command]
-pub fn task_search(project_id: i64, text: String) -> Result<Vec<i64>, CmdError> {
-    let _perf = amenbo_core::perf::Timer::start("task_search");
-    let store = open_store_read()?;
-    let result = query::list(
-        store.read_model().conn(),
-        store.reach(),
-        query::ListParams {
-            project_id: Some(project_id),
-            text: Some(text),
-            // The ids are only what a listing is narrowed by, and the listing has its own order.
-            sort: "order".to_string(),
-            ..Default::default()
-        },
-    )?;
-    Ok(result.tasks.into_iter().map(|t| t.id).collect())
 }
 
 /// Hydrate the given ids into `TaskCardDto` (input order preserved). `task_page` returns "the ids on
@@ -1846,17 +1817,18 @@ pub fn tasks_by_ids(ids: Vec<i64>) -> Result<Vec<TaskCardDto>, CmdError> {
 /// names one status at a time, so the set of states the list narrows by comes apart from it, in `states`;
 /// left out or empty, that narrows nothing.
 ///
-/// `ids` narrows to what a word search found ([`decision_search`]): left out it narrows nothing, and an
-/// empty list matches nothing. `pin` is the decision named by its number, let in beside `ids` and put
-/// first; the filter and the states hold it like any other decision. Omitting `order` means newest created
-/// first, and omitting `limit` means everything (from `offset` on).
+/// `text` narrows to the decisions its words match, in the title, the body, a live comment or any other face:
+/// left out or blank it narrows nothing. It is an argument of its own because the filter grammar carries no
+/// words and splits on whitespace. `pin` is the decision named by its number, let in beside what the words
+/// find and put first; the filter and the states hold it like any other decision. Omitting `order` means
+/// newest created first, and omitting `limit` means everything (from `offset` on).
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn decision_page(
     project_id: i64,
     filter: Option<String>,
     states: Option<Vec<DecisionStateDto>>,
-    ids: Option<Vec<i64>>,
+    text: Option<String>,
     pin: Option<i64>,
     order: Option<DecisionOrderDto>,
     limit: Option<usize>,
@@ -1880,8 +1852,7 @@ pub fn decision_page(
             project_id,
             filter: &parsed,
             states: &states,
-            ids: ids.as_deref(),
-            text: None,
+            text: text.as_deref(),
             pin,
             order: order.unwrap_or(DecisionOrderDto::CreatedDesc).into(),
             limit,
@@ -1934,31 +1905,6 @@ impl From<DecisionOrderDto> for amenbo_core::store_engine::DecisionOrder {
     }
 }
 
-/// The ids of a project's decisions matching a free-text search — title, body, **and any live comment
-/// body**, which is the arm the client cannot reach on its own (comments are not on the page payload, and
-/// loading every decision's thread to look through them is exactly what the bounded page exists to avoid).
-///
-/// It returns ids and not cards because the search is not a second listing: the screen hands the ids to
-/// [`decision_page`], which reads only the page it shows. And it reads the same word index the CLI's
-/// `search` does, so the two faces cannot come to disagree about what a word matches — the term is passed
-/// structurally because the filter grammar carries no words, and splits on whitespace besides, whereas a
-/// search box hands over phrases.
-#[tauri::command]
-pub fn decision_search(project_id: i64, text: String) -> Result<Vec<i64>, CmdError> {
-    let _perf = amenbo_core::perf::Timer::start("decision_search");
-    let store = open_store_read()?;
-    let result = amenbo_core::query::decision_list(
-        store.read_model().conn(),
-        store.reach(),
-        amenbo_core::query::DecisionListParams {
-            project_id: Some(project_id),
-            text: Some(text),
-            ..Default::default()
-        },
-    )?;
-    Ok(result.decisions.into_iter().map(|d| d.id).collect())
-}
-
 impl From<amenbo_core::query::HitFace> for SearchFaceDto {
     fn from(face: amenbo_core::query::HitFace) -> Self {
         use amenbo_core::query::HitFace;
@@ -1976,8 +1922,8 @@ impl From<amenbo_core::query::HitFace> for SearchFaceDto {
 /// tasks, decisions and the comments on either.
 ///
 /// It is not the board's narrowing under another name. Narrowing answers "which of the rows in front of
-/// me match" and returns ids ([`decision_search`], and the task twin the board uses); this answers "where
-/// is this written" and returns places, which is why it is a screen of its own rather than a filter on one.
+/// me match" and returns those rows ([`task_page`], [`decision_page`]); this answers "where is this
+/// written" and returns places, which is why it is a screen of its own rather than a filter on one.
 ///
 /// **The reach is the store's, and the store's reach on this face is every project.** That is not a
 /// property of being the GUI: [`amenbo_core::query::search`] takes the reach as an argument, so an AI
@@ -6250,17 +6196,11 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    /// `decision_search` **against a real store**, because a command whose only exercise is a mocked
-    /// frontend is a command nobody has run. This one shipped broken: it built its params with
-    /// `..Default::default()`, whose empty sort string reached core as an unknown sort key, so every call
-    /// failed — and the screen, reading "no answer" as "nothing was asked", answered a search by showing
-    /// every decision. Every layer's own tests were green.
-    ///
-    /// So this asserts the thing the mocks cannot: that calling it returns the ids, and that the match
-    /// reaches a **comment body** — the arm the whole command exists for, since the page payload does not
-    /// carry one.
+    /// A searched `decision_page` **against a real store**, because a command whose only exercise is a mocked
+    /// frontend is a command nobody has run. It asserts what the mocks cannot: that the words reach a
+    /// **comment body**, which the page payload does not carry.
     #[test]
-    fn decision_search_runs_against_a_real_store_and_reaches_comment_bodies() {
+    fn decision_page_searches_a_real_store_and_reaches_comment_bodies() {
         let _env = env_guard();
         let tmp = amenbo_scratch::scratch("decision-search");
         std::env::set_var("AMENBO_HOME", &tmp);
@@ -6286,15 +6226,18 @@ pub(crate) mod tests {
         // could not see.
         let commented = store.add_decision(new("カタログの署名", "公開鍵は同梱する")).unwrap();
         store.add_decision_comment(commented.id, ActorKind::Ai, "ここには出るはず").unwrap();
-        let other = store.add_decision(new("別の決定", "無関係な本文")).unwrap();
+        store.add_decision(new("別の決定", "無関係な本文")).unwrap();
         drop(store);
 
-        let hits = decision_search(project_id, "出るはず".to_string()).expect("the command runs");
-        assert_eq!(hits, vec![commented.id], "the comment arm hits, and narrows to it");
-        assert!(!hits.contains(&other.id));
+        let found = |text: &str| {
+            let page = decision_page(project_id, None, None, Some(text.into()), None, None, Some(50), None)
+                .expect("the command runs");
+            (page.decisions.iter().map(|d| d.id).collect::<Vec<i64>>(), page.total_matched)
+        };
+        assert_eq!(found("出るはず"), (vec![commented.id], 1), "the comment arm hits, and narrows to it");
 
         // A term nowhere is an empty answer, not an error — the screen shows nothing rather than everything.
-        assert!(decision_search(project_id, "どこにも無い語".to_string()).unwrap().is_empty());
+        assert_eq!(found("どこにも無い語"), (vec![], 0));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -6370,10 +6313,10 @@ pub(crate) mod tests {
         assert_eq!(answer(rejected.unwrap()), (vec![made[2]], 1));
 
         let found = decision_page(
-            project_id, None, None, Some(vec![made[3]]), Some(made[0]), None, Some(50), None,
+            project_id, None, None, Some("決定3".into()), Some(made[0]), None, Some(50), None,
         );
         assert_eq!(answer(found.unwrap()), (vec![made[0], made[3]], 2), "the pinned one comes first");
-        let nothing = decision_page(project_id, None, None, Some(vec![]), None, None, Some(50), None);
+        let nothing = decision_page(project_id, None, None, Some("無い語".into()), None, None, Some(50), None);
         assert_eq!(answer(nothing.unwrap()), (vec![], 0));
 
         let _ = std::fs::remove_dir_all(&tmp);
@@ -6432,14 +6375,12 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    /// `task_search` against a real store, for the reason its decision twin above is: the board's search
-    /// is one call, and a call that only ever runs against a mock is a call nobody has run.
+    /// A searched `task_page` against a real store, for the reason its decision twin above is.
     ///
-    /// The two things the mocks cannot say: that a **phrase** reaches core intact — the door the board
-    /// gained by handing the term over structurally instead of through a filter expression the grammar
-    /// splits on whitespace — and that the words may land on different faces of the same task.
+    /// The two things the mocks cannot say: that a **phrase** reaches core intact, and that its words may land
+    /// on different faces of the same task.
     #[test]
-    fn task_search_runs_against_a_real_store_and_takes_a_phrase() {
+    fn task_page_searches_a_real_store_and_takes_a_phrase() {
         let _env = env_guard();
         let tmp = amenbo_scratch::scratch("task-search");
         std::env::set_var("AMENBO_HOME", &tmp);
@@ -6473,22 +6414,27 @@ pub(crate) mod tests {
                 .id
         };
         let both = add("配送の見直し", "計測してから決める");
-        let title_only = add("配送の値付け", "");
+        add("配送の値付け", "");
         let commented = add("無関係な題", "");
         store.add_task_comment(commented, ActorKind::Ai, "ここには出るはず").unwrap();
         drop(store);
 
-        // Two words, each landing on a different face of the same task — the query that had no way of
-        // being written in the filter grammar at all.
-        let hits = task_search(project_id, "配送 計測".to_string()).expect("the command runs");
-        assert_eq!(hits, vec![both], "both terms must land, though not on the same face");
-        assert!(!hits.contains(&title_only), "one of the two words is not enough");
-
-        // The comment arm, as on the decision side: the board's cards carry a comment count, not bodies.
-        assert_eq!(task_search(project_id, "出るはず".to_string()).unwrap(), vec![commented]);
-
-        // A term nowhere is an empty answer, not an error.
-        assert!(task_search(project_id, "どこにも無い語".to_string()).unwrap().is_empty());
+        // `list` counts its matches in a read apart from the page's, so both sorts are asked.
+        for sort in ["order", "list"] {
+            let found = |text: &str| {
+                let page = task_page(
+                    Some(project_id), None, Some(sort.into()), Some(50), None, Some(text.into()), None, None,
+                )
+                .expect("the command runs");
+                (page.tasks.iter().map(|t| t.id).collect::<Vec<i64>>(), page.total_matched)
+            };
+            // Two words, each landing on a different face of the same task; one of the two is not enough.
+            assert_eq!(found("配送 計測"), (vec![both], 1), "{sort}: both terms must land");
+            // The comment arm, as on the decision side: the board's cards carry a comment count, not bodies.
+            assert_eq!(found("出るはず"), (vec![commented], 1), "{sort}");
+            // A term nowhere is an empty answer, not an error.
+            assert_eq!(found("どこにも無い語"), (vec![], 0), "{sort}");
+        }
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -8228,7 +8174,7 @@ pub(crate) mod tests {
         assert!(ack.scopes.contains(&"tasks"), "task_add invalidates the board lists");
         let task_id = ack.tasks[0];
 
-        let page = task_page(Some(project_id), Some(String::new()), None, None, None, None, None).unwrap();
+        let page = task_page(Some(project_id), Some(String::new()), None, None, None, None, None, None).unwrap();
         assert_eq!(page.total_matched, 1, "the task belongs to the project");
         assert!(page.tasks.iter().any(|t| t.id == task_id), "the new task shows on the project board");
 
@@ -8421,15 +8367,15 @@ pub(crate) mod tests {
             p.id
         };
 
-        let p1 = task_page(None, Some(String::new()), Some("created".into()), Some(2), Some(0), None, None).unwrap();
+        let p1 = task_page(None, Some(String::new()), Some("created".into()), Some(2), Some(0), None, None, None).unwrap();
         assert_eq!(p1.total_matched, 5, "total counts every match before paging");
         assert_eq!(p1.tasks.len(), 2, "page returns only the window");
         assert_eq!(p1.offset, 0);
         assert_eq!(p1.limit, Some(2));
         assert!(p1.tasks[0].r#ref.starts_with("AMB-T-"), "hydrated card carries its ref");
 
-        let p2 = task_page(None, Some(String::new()), Some("created".into()), Some(2), Some(2), None, None).unwrap();
-        let p3 = task_page(None, Some(String::new()), Some("created".into()), Some(2), Some(4), None, None).unwrap();
+        let p2 = task_page(None, Some(String::new()), Some("created".into()), Some(2), Some(2), None, None, None).unwrap();
+        let p3 = task_page(None, Some(String::new()), Some("created".into()), Some(2), Some(4), None, None, None).unwrap();
         assert_eq!(p2.tasks.len(), 2);
         assert_eq!(p3.tasks.len(), 1, "last page holds the remainder");
         let mut titles: Vec<String> = p1.tasks.iter().chain(&p2.tasks).chain(&p3.tasks).map(|t| t.title.clone()).collect();
@@ -8437,28 +8383,34 @@ pub(crate) mod tests {
         titles.dedup();
         assert_eq!(titles, vec!["T0", "T1", "T2", "T3", "T4"], "paging covers every task exactly once");
 
-        let todo = task_page(None, Some("status:todo".into()), Some("created".into()), None, None, None, None).unwrap();
+        let todo = task_page(None, Some("status:todo".into()), Some("created".into()), None, None, None, None, None).unwrap();
         assert_eq!(todo.total_matched, 4, "status:todo excludes the done task");
         assert_eq!(todo.tasks.len(), 4, "no limit returns all matches");
         assert!(todo.tasks.iter().all(|t| t.status == "todo"));
 
-        let scoped = task_page(Some(project_id), Some(String::new()), None, None, None, None, None).unwrap();
+        let scoped = task_page(Some(project_id), Some(String::new()), None, None, None, None, None, None).unwrap();
         assert_eq!(scoped.total_matched, 5, "project scope matches the whole set");
 
-        let narrowed = |filter: &str, ids: Option<Vec<i64>>, pin: Option<i64>| {
-            let page =
-                task_page(Some(project_id), Some(filter.into()), Some("created".into()), Some(2), Some(0), ids, pin)
-                    .unwrap();
+        let read = |filter: &str, text: Option<&str>, pin: Option<i64>, in_order: Option<bool>| {
+            let (filter, sort, text) = (Some(filter.into()), Some("title".into()), text.map(String::from));
+            let page = task_page(Some(project_id), filter, sort, Some(2), Some(0), text, pin, in_order).unwrap();
             (page.tasks.iter().map(|t| t.id).collect::<Vec<i64>>(), page.total_matched)
         };
         let done = scoped.tasks.iter().find(|t| t.status == "done").unwrap().id;
-        let open = todo.tasks[0].id;
-        assert_eq!(narrowed("", Some(vec![open]), None), (vec![open], 1), "ids narrow the page and the total");
-        assert_eq!(narrowed("", Some(Vec::new()), None), (Vec::new(), 0), "no ids found matches nothing");
-        assert_eq!(narrowed("", None, None).1, 5, "no ids given narrows nothing");
-        assert_eq!(narrowed("", Some(vec![open]), Some(done)), (vec![done, open], 2), "the pin is added, and first");
+        let open = scoped.tasks.iter().find(|t| t.title == "T0").unwrap().id;
+        let narrowed = |filter: &str, text: Option<&str>, pin: Option<i64>| read(filter, text, pin, None);
+        assert_eq!(narrowed("", Some("T0"), None), (vec![open], 1), "the words narrow the page and the total");
+        assert_eq!(narrowed("", Some("無い語"), None), (Vec::new(), 0), "words found nowhere match nothing");
+        assert_eq!(narrowed("", None, None).1, 5, "no words narrow nothing");
+        assert_eq!(narrowed("", Some(" "), None).1, 5, "nor do blank ones");
+        assert_eq!(narrowed("", Some("T0"), Some(done)), (vec![done, open], 2), "the pin is added, and first");
         assert_eq!(
-            narrowed("status:todo", Some(vec![open]), Some(done)),
+            read("", Some("T0"), Some(done), Some(true)),
+            (vec![open, done], 2),
+            "or where the sort puts it, when asked"
+        );
+        assert_eq!(
+            narrowed("status:todo", Some("T0"), Some(done)),
             (vec![open], 1),
             "the filter holds the pin too"
         );
@@ -8511,9 +8463,9 @@ pub(crate) mod tests {
             (p.id, ids)
         };
 
-        let list = |filter: &str, offset: usize, found: Option<Vec<i64>>, pin: Option<i64>| {
-            task_page(Some(project_id), Some(filter.into()), Some("list".into()), Some(50), Some(offset), found, pin)
-                .unwrap()
+        let list = |filter: &str, offset: usize, text: Option<&str>, pin: Option<i64>| {
+            let (filter, sort, text) = (Some(filter.into()), Some("list".into()), text.map(String::from));
+            task_page(Some(project_id), filter, sort, Some(50), Some(offset), text, pin, None).unwrap()
         };
         let shown = |page: &TaskPageDto| page.tasks.iter().map(|t| t.id).collect::<Vec<i64>>();
 
@@ -8528,15 +8480,15 @@ pub(crate) mod tests {
 
         for (narrowed, total) in [
             (list("done:false", 0, None, None), 3),
-            (list("", 0, Some(vec![ids[0], ids[3]]), None), 2),
-            (list("", 0, Some(vec![ids[0]]), Some(ids[3])), 2),
+            (list("", 0, Some("T0"), None), 1),
+            (list("", 0, Some("T0"), Some(ids[3])), 2),
         ] {
             assert_eq!((narrowed.tasks.len(), narrowed.total_matched), (total, total));
             assert!(narrowed.dependencies.is_empty(), "a narrowed page may hold one end alone");
         }
 
         assert!(
-            task_page(None, None, Some("list".into()), None, None, None, None).is_err(),
+            task_page(None, None, Some("list".into()), None, None, None, None, None).is_err(),
             "the order is one project's"
         );
         let _ = std::fs::remove_dir_all(&tmp);
@@ -8551,8 +8503,9 @@ pub(crate) mod tests {
         let tmp = amenbo_scratch::scratch("app-boardpage");
         std::env::set_var("AMENBO_HOME", &tmp);
 
-        // Two past a full todo column, beside one task in each other column and a closed one.
-        let (project_id, moving, stopped, closed, todo) = {
+        // Two past a full todo column, beside one task in each other column and a closed one. The first five but
+        // the one moving share a word.
+        let (project_id, moving, stopped, todo) = {
             let mut store = Store::open().unwrap();
             let p = store
                 .project_add(amenbo_core::ops::project::NewProject {
@@ -8566,7 +8519,7 @@ pub(crate) mod tests {
                 .map(|i| {
                     let id = store
                         .add_task(amenbo_core::ops::task::NewTask {
-                            title: format!("T{i}"),
+                            title: if (1..5).contains(&i) { format!("見直し{i}") } else { format!("T{i}") },
                             project_id: Some(p.id),
                             due: None,
                             start: None,
@@ -8592,7 +8545,7 @@ pub(crate) mod tests {
             store.depend_task(todo[1], todo[0], Some(ActorKind::Human)).unwrap();
             store.depend_task(todo[1], moving, Some(ActorKind::Human)).unwrap();
             store.depend_task(todo[51], todo[49], Some(ActorKind::Human)).unwrap();
-            (p.id, moving, stopped, closed, todo)
+            (p.id, moving, stopped, todo)
         };
 
         let shown = |c: &BoardColumnDto| c.tasks.iter().map(|t| t.id).collect::<Vec<i64>>();
@@ -8614,8 +8567,7 @@ pub(crate) mod tests {
         assert_eq!((shown(&board.in_progress), board.in_progress.total), (vec![moving], 1));
         assert_eq!((shown(&board.blocked), board.blocked.total), (vec![stopped], 1));
 
-        let found = vec![todo[0], todo[1], stopped, closed];
-        let searched = board_page(project_id, None, Some(found), Some(todo[51])).unwrap();
+        let searched = board_page(project_id, None, Some("見直し".into()), Some(todo[51])).unwrap();
         assert_eq!(shown(&searched.todo), vec![todo[51], todo[0], todo[1]], "the pin is added, and first");
         assert_eq!(searched.todo.total, 3);
         assert!(searched.todo.dependencies.is_empty(), "a narrowed column may hold one end alone");
@@ -8629,8 +8581,8 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    /// `task_due_span` answers for every match, whatever page is up, and takes the project, the filter
-    /// and the ids of a search. How the two due columns make one span is covered by the tests on core's
+    /// `task_due_span` answers for every match, whatever page is up, and takes the project, the filter,
+    /// the words of a search and the pin. How the two due columns make one span is covered by the tests on core's
     /// read layer.
     #[test]
     fn task_due_span_covers_every_match_and_takes_the_narrowing() {
@@ -8650,10 +8602,11 @@ pub(crate) mod tests {
                 .unwrap();
             let ids: Vec<i64> = [Some("2026-07-10"), None, Some("2026-07-01"), Some("2026-08-20")]
                 .into_iter()
-                .map(|due| {
+                .enumerate()
+                .map(|(i, due)| {
                     store
                         .add_task(amenbo_core::ops::task::NewTask {
-                            title: "T".into(),
+                            title: format!("T{i}"),
                             project_id: Some(p.id),
                             due: day_arg(due).unwrap().map(amenbo_core::model::Schedule::Day),
                             start: None,
@@ -8674,22 +8627,33 @@ pub(crate) mod tests {
             (p.id, ids)
         };
 
-        let span = |project: i64, filter: &str, ids: Option<Vec<i64>>| {
-            task_due_span(Some(project), Some(filter.into()), ids).unwrap().map(|s| (s.first, s.last))
+        let span = |project: i64, filter: &str, text: Option<&str>, pin: Option<i64>| {
+            task_due_span(Some(project), Some(filter.into()), text.map(String::from), pin)
+                .unwrap()
+                .map(|s| (s.first, s.last))
         };
         let days = |first: &str, last: &str| Some((first.to_string(), last.to_string()));
-        assert_eq!(span(project_id, "", None), days("2026-07-01", "2026-08-20"));
-        assert_eq!(span(project_id, "status:todo", None), days("2026-07-01", "2026-07-10"), "the filter narrows it");
-        assert_eq!(span(project_id, "", Some(vec![ids[0], ids[1]])), days("2026-07-10", "2026-07-10"), "so do the ids");
-        assert_eq!(span(project_id, "", Some(vec![ids[1]])), None, "no deadline spans nothing");
-        assert_eq!(span(project_id, "", Some(Vec::new())), None, "nothing found spans nothing");
-        assert_eq!(span(project_id + 1, "", None), None, "another project's deadlines are not this one's");
+        assert_eq!(span(project_id, "", None, None), days("2026-07-01", "2026-08-20"));
+        assert_eq!(
+            span(project_id, "status:todo", None, None),
+            days("2026-07-01", "2026-07-10"),
+            "the filter narrows it"
+        );
+        assert_eq!(span(project_id, "", Some("T0"), None), days("2026-07-10", "2026-07-10"), "so do the words");
+        assert_eq!(
+            span(project_id, "", Some("T0"), Some(ids[3])),
+            days("2026-07-10", "2026-08-20"),
+            "the pin is let in beside them"
+        );
+        assert_eq!(span(project_id, "", Some("T1"), None), None, "no deadline spans nothing");
+        assert_eq!(span(project_id, "", Some("無い語"), None), None, "nothing found spans nothing");
+        assert_eq!(span(project_id + 1, "", None, None), None, "another project's deadlines are not this one's");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// `task_due_days` hands over the same few cards of a day however many are due on it, counts them
-    /// all, and takes the filter, the ids of a search and the pin. Which day a deadline falls on is
+    /// all, and takes the filter, the words of a search and the pin. Which day a deadline falls on is
     /// covered by the tests on core's read layer.
     #[test]
     fn task_due_days_caps_the_cards_of_a_day_and_counts_them_all() {
@@ -8732,8 +8696,9 @@ pub(crate) mod tests {
                 })
                 .collect()
         };
-        let read = |filter: &str, ids: Option<Vec<i64>>, pin: Option<i64>| {
-            task_due_days(Some(project_id), Some(filter.into()), "2026-06-28".into(), "2026-08-01".into(), ids, pin)
+        let read = |filter: &str, text: Option<&str>, pin: Option<i64>| {
+            let (filter, text) = (Some(filter.into()), text.map(String::from));
+            task_due_days(Some(project_id), filter, "2026-06-28".into(), "2026-08-01".into(), text, pin)
                 .unwrap()
                 .into_iter()
                 .map(|d| (d.day, d.total, d.first.iter().map(|t| t.id).collect::<Vec<i64>>()))
@@ -8758,12 +8723,13 @@ pub(crate) mod tests {
             let mut store = Store::open().unwrap();
             store.finish_task_creation(busy[0], ActorKind::Human).unwrap();
             store.set_task_completed(busy[0], true, ActorKind::Human).unwrap();
+            store.add_task_comment(busy[1], ActorKind::Ai, "見直し").unwrap();
         }
         assert_eq!(read("status:done", None, None), vec![on("2026-07-10", 1, &busy[..1])], "the filter narrows it");
-        assert_eq!(read("", Some(vec![busy[1]]), None), vec![on("2026-07-10", 1, &busy[1..2])], "so do the ids");
-        assert_eq!(read("", Some(Vec::new()), None), vec![], "nothing found is due on no day");
+        assert_eq!(read("", Some("見直し"), None), vec![on("2026-07-10", 1, &busy[1..2])], "so do the words");
+        assert_eq!(read("", Some("無い語"), None), vec![], "nothing found is due on no day");
         assert_eq!(
-            read("", Some(vec![busy[1]]), Some(busy[3])),
+            read("", Some("見直し"), Some(busy[3])),
             vec![on("2026-07-10", 2, &[busy[3], busy[1]])],
             "the pin is added, and first"
         );

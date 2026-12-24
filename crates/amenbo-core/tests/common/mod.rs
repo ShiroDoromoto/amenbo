@@ -368,7 +368,6 @@ pub fn run_grouped<P>(
         reach: amenbo_core::reach::Reach::All,
         project_id: s.project_id,
         filter: &filter,
-        ids: None,
         text: Some(text),
         pin: None,
         today: time::today(),
@@ -467,7 +466,6 @@ pub fn run_mailbox_list(s: &Seeded) -> (usize, usize) {
         reach: amenbo_core::reach::Reach::All,
         project_id: None,
         filter: &filter,
-        ids: None,
         text: None,
         pin: None,
         sort: "priority",
@@ -502,7 +500,6 @@ fn board_page(s: &Seeded, filter: &str, text: &str) -> store_engine::TaskPage {
         reach: amenbo_core::reach::Reach::All,
         project_id: Some(s.project_id),
         filter: &filter,
-        ids: None,
         text: Some(text),
         pin: None,
         sort: "order",
@@ -555,7 +552,6 @@ pub fn run_calendar(s: &Seeded, text: &str) -> Vec<store_engine::DayTasks> {
         reach: amenbo_core::reach::Reach::All,
         project_id: Some(s.project_id),
         filter: &filter,
-        ids: None,
         text: Some(text),
         pin: None,
         sort: "order",
@@ -567,6 +563,26 @@ pub fn run_calendar(s: &Seeded, text: &str) -> Vec<store_engine::DayTasks> {
     let from = first_due_day();
     let to = from + chrono::Duration::days(store_engine::DUE_DAYS_MAX - 1);
     store_engine::first_tasks_by_due_day(s.engine.conn(), &q, from, to).unwrap()
+}
+
+/// Run the timeline's two reads once, searched for `text`: the first page, soonest due first, with a hot task
+/// let in by its number where the sort puts it, and the days every match is due between.
+pub fn run_timeline(s: &Seeded, text: &str) -> (store_engine::TaskPage, Option<(chrono::NaiveDate, chrono::NaiveDate)>) {
+    let filter = Filter::parse("", time::today()).unwrap();
+    let q = store_engine::TaskQuery {
+        reach: amenbo_core::reach::Reach::All,
+        project_id: Some(s.project_id),
+        filter: &filter,
+        text: Some(text),
+        pin: Some(store_engine::Pin::InOrder(hot_task_ids()[0])),
+        sort: "due",
+        today: time::today(),
+        now: time::Timestamp::now(),
+        limit: Some(HOT_TASKS),
+        offset: None,
+    };
+    let page = store_engine::list_task_ids(s.engine.conn(), &q).unwrap();
+    (page, store_engine::due_span(s.engine.conn(), &q).unwrap())
 }
 
 /// Put every bulk task in the inbox: open, and on the human. Each was created by the AI and carries one of
@@ -611,7 +627,6 @@ pub fn run_count_only_list(s: &Seeded) -> (usize, usize) {
         reach: amenbo_core::reach::Reach::All,
         project_id: Some(s.project_id),
         filter: &filter,
-        ids: None,
         text: None,
         pin: None,
         sort: "order",
@@ -721,7 +736,6 @@ fn decision_page(
         project_id,
         filter: &amenbo_core::query::DecisionFilter::default(),
         states: &[],
-        ids: None,
         text: Some(text),
         pin: None,
         order,

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // The board's list view reads the one page it shows. Reading the project whole is what made it fail once a
 // project held more tasks than SQLite takes variables, so what these guard is the question sent to core — a
-// limit on every read, the offset of the page, the filters and the search's ids written into it — and what
+// limit on every read, the offset of the page, the filters and the words searched for written into it — and what
 // stays on the screen while the next answer is on its way.
 //
 // They also hold what is drawn left of the rows: a dot on each, and the lines between the tasks that wait on each
@@ -10,23 +10,23 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { PAGE_SIZE } from "../components/Pager";
-import { statusLabel, tf } from "../core/i18n";
+import { statusLabel, t, tf } from "../core/i18n";
 import { tasks as fixtures } from "../mock/data";
 import type { TaskCard } from "../mock/types";
 import type { TaskDependencyEndsDto } from "../bindings/bindings";
 
 type PageArgs = {
   projectId: number | null; filter: string; sort: string; limit: number | null; offset: number;
-  ids: number[] | null; pin: number | null;
+  text: string | null; pin: number | null;
 };
 
 const hoisted = vi.hoisted(() => ({
   /** Every page asked of core, in order. */
   asked: [] as PageArgs[],
-  /** Every word search asked of core, in order. */
-  searched: [] as string[],
-  /** What a word search finds. */
+  /** The tasks the words match, whatever they are. */
   found: [] as number[],
+  /** Whether core refuses every read with words in it. */
+  refuse: false,
   /** The project's tasks, in list order. */
   tasks: [] as TaskCard[],
   /** What joins them, given with every page that holds an end, whether or not the page was narrowed. */
@@ -38,21 +38,18 @@ const hoisted = vi.hoisted(() => ({
 vi.mock("../core/ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../core/ipc")>()),
   invoke: async (cmd: string, args: Record<string, unknown>) => {
-    if (cmd === "task_search") {
-      hoisted.searched.push(args.text as string);
-      return hoisted.found;
-    }
     if (cmd === "project_bound_folders") {
       return [{ id: 1, path: "/repo", exists: true, mismatch: null, legacy: false, pointerMissing: false, foreign: null }];
     }
     if (cmd !== "task_page") return [];
     const q = args as PageArgs;
     hoisted.asked.push(q);
+    if (hoisted.refuse && q.text !== null) throw new Error("core refused");
     if (hoisted.gate && q.limit !== 0) await hoisted.gate;
     const status = /status:(\S+)/.exec(q.filter)?.[1].split(",");
     const matched = hoisted.tasks
       .filter((t) => !status || status.includes(t.status))
-      .filter((t) => q.ids === null || q.ids.includes(t.id) || t.id === q.pin)
+      .filter((t) => q.text === null || hoisted.found.includes(t.id) || t.id === q.pin)
       .sort((a, b) => Number(b.id === q.pin) - Number(a.id === q.pin));
     const end = q.limit === null ? undefined : q.offset + q.limit;
     const tasks = matched.slice(q.offset, end);
@@ -99,7 +96,7 @@ let container: HTMLDivElement;
 let header: HTMLDivElement;
 let root: Root;
 
-/** Let the reads land, and the reads their answers set off: a search answers with ids, and the page is asked after. */
+/** Let the reads land, and the reads their answers set off. */
 async function settle() {
   for (let round = 0; round < 5; round++) {
     await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
@@ -149,8 +146,8 @@ beforeEach(() => {
   // The cache outlives a mount, and a page another test read would be painted without being asked for.
   (__queryCache as unknown as Map<string, unknown>).clear();
   hoisted.asked = [];
-  hoisted.searched = [];
   hoisted.found = [];
+  hoisted.refuse = false;
   hoisted.gate = null;
   hoisted.dependencies = [];
   hoisted.tasks = [...Array(TOTAL)].map((_, n) => ({
@@ -210,18 +207,27 @@ describe("the board's list view", () => {
     expect(pagerInfo()).toContain(range(1, PAGE_SIZE, TOTAL - 1));
   });
 
-  it("hands core the ids a search found, an empty answer included", async () => {
+  it("hands core the words searched for, and draws what they match, nothing included", async () => {
     await open();
     hoisted.found = [1003, 1007];
-    type("配色");
+    type(" 配色 計測 ");
     await settle();
-    expect(lastAsked()).toMatchObject({ ids: [1003, 1007], pin: null, offset: 0 });
+    expect(lastAsked()).toMatchObject({ text: "配色 計測", pin: null, offset: 0 });
     expect(titles()).toEqual(["T3", "T7"]);
 
     hoisted.found = [];
     type("見つからない語");
     await settle();
-    expect(lastAsked()).toMatchObject({ ids: [] });
+    expect(lastAsked()).toMatchObject({ text: "見つからない語" });
+    expect(titles()).toEqual([]);
+  });
+
+  it("says a search could not run, with no row up", async () => {
+    await open();
+    hoisted.refuse = true;
+    type("配色");
+    await settle();
+    expect(container.textContent).toContain(t("board.searchFailed"));
     expect(titles()).toEqual([]);
   });
 
@@ -231,21 +237,22 @@ describe("the board's list view", () => {
     type("1007");
     await settle();
 
-    expect(lastAsked()).toMatchObject({ ids: [1003], pin: 1007 });
+    expect(lastAsked()).toMatchObject({ text: "1007", pin: 1007 });
     expect(titles()).toEqual(["T7", "T3"]);
   });
 
-  it("asks the search again when a task moves while it is up", async () => {
+  it("reads the search again, once, when a task moves while it is up", async () => {
     await open();
     hoisted.found = [1003];
     type("前提");
     await settle();
     expect(titles()).toEqual(["T3"]);
 
+    hoisted.asked = [];
     hoisted.found = [1003, 1004];
     act(() => invalidateScopes(new Set(["tasks"])));
     await settle();
-    expect(hoisted.searched.filter((text) => text === "前提").length).toBe(2);
+    expect(pagesAsked().map((q) => q.text)).toEqual(["前提"]);
     expect(titles()).toEqual(["T3", "T4"]);
   });
 

@@ -9,7 +9,7 @@ import {
 } from "../components/atoms";
 import { isClosed, STATUS_COLUMNS } from "../core/status";
 import { Pager, usePageOffset, usePageWindow } from "../components/Pager";
-import { NO_TASKS, useHeldBoardPage, useHeldTaskPage, useTaskPage, useTaskSearchIds, type TaskPage } from "../core/reads";
+import { NO_TASKS, useHeldBoardPage, useHeldTaskPage, useTaskPage, type TaskPage } from "../core/reads";
 import { asTyped, isEnterSubmit } from "../core/keys";
 import { useSingleFlightPerKey } from "../core/singleFlight";
 import { FirstLoop } from "../components/FirstLoop";
@@ -91,15 +91,12 @@ function closedFromHeads(done: TaskPage, rejected: TaskPage, pin: number | null)
  * the newest `DONE_COLUMN_CAP` of the closed one. The filter chips are written into core's query for every one of
  * them, and each card comes with the classification it draws.
  *
- * **The search is core's, not the client's.** A task ref (`AMB-T-<n>`, the bare `#<n>` / `T-<n>`, or — this
- * box reading the task side — a number alone) pins that task without asking core at all. The pin is added
- * rather than substituted (`AMB-D-833`): the query still goes to `task_search`
- * ({@link useTaskSearchIds}) and comes back as the ids to narrow the tasks by, in core's query for every
- * view, so a number written in someone's notes reaches them beside the task it names. It has to: the word index spans
- * five faces — title, notes, raw comment bodies, the labels the task was placed on, and the names of what is
- * attached to it — and a card carries only the first two (a comment is a count here, not a body). The term
- * goes over structurally rather than through this page's filter, so a phrase survives the trip: the filter
- * grammar carries no words, and splits on whitespace besides.
+ * **The search is core's, not the client's.** The typed text goes into core's query for every view, beside the
+ * filter and not in it: the filter grammar carries no words, and splits on whitespace besides. The words reach
+ * what no card carries — the raw comment bodies, the labels the task was placed on, and the names of what is
+ * attached to it. A task ref (`AMB-T-<n>`, the bare `#<n>` / `T-<n>`, or — this box reading the task side — a
+ * number alone) also pins that task. The pin is added rather than substituted (`AMB-D-833`), so a number written
+ * in someone's notes reaches them beside the task it names.
  *
  * The drag-end handler is
  * a stable reference (a fresh one per render would defeat the cards' memo). A drop onto a column sets status, and
@@ -199,16 +196,14 @@ export function BoardScreen({
   // This box searches tasks, so a number with no type code on it is a task ref (`AMB-D-833`) — the side
   // the decisions list reads the other way.
   const ref = parseRefQuery(search, "task");
-  // The words are asked for whether or not the query is also a ref: the pin sits on top of what they
-  // match, it does not stand in for it. `null` back from the hook is "nothing was asked", which is not the
-  // same as "nothing matched".
-  const { hits, error: searchError } = useTaskSearchIds(projectId, rawQ);
   // The pinned task is kept whatever the words did, and drawn ahead of them — in the flat list it is the
   // first row, and in the closed column the first card.
   const pinnedId = ref?.space === "task" ? ref.num : null;
-  const searched = { ids: hits && [...hits], pin: pinnedId };
+  const searched = { text: rawQ, pin: pinnedId };
+  // What the calendar or the timeline could not read, which they tell as they read for themselves.
+  const [viewError, setViewError] = useState<unknown>(undefined);
   // No column is read whole, searched or not: each is read as its counts and its first cards, the closed one in
-  // `closed` (below) and the open ones in `openRead`. What a search found goes into those reads, and their last
+  // `closed` (below) and the open ones in `openRead`. The words searched for go into those reads, and their last
   // answer stands until the next one arrives, so the columns do not blink out between two keystrokes.
   // The list, the calendar and the timeline read for themselves (`listRead`, below, `CalendarView` and
   // `TimelineView`). A Hook cannot be skipped, so a read the view does not use asks for the count alone, which
@@ -227,7 +222,7 @@ export function BoardScreen({
   // The narrowing as core takes it, for whichever view is up.
   const filter = selectionFilter(dims, sel);
   // The three open columns come in one answer, so a card moving between them is never in both or in neither.
-  const openRead = useHeldBoardPage(boarding ? { projectId, filter, ...searched } : null);
+  const { board: openRead, error: openError } = useHeldBoardPage(boarding ? { projectId, filter, ...searched } : null);
   // Whether the project holds anything at all, asked of the store rather than of `openRead`, which
   // is the open part only.
   const { totalMatched: projectSize } = useTaskPage(count);
@@ -268,7 +263,7 @@ export function BoardScreen({
   // is left would read as though nothing else joined them, so neither the columns nor the list draws any.
   const narrowed = filter !== "" || rawQ !== "";
   // view=list is read a page at a time, in the order core lays it out in (`sort: "list"`): the filter chips, the
-  // ids the search found and the pinned task all go to core, and the total comes back beside the rows. The pager
+  // words searched for and the pinned task all go to core, and the total comes back beside the rows. The pager
   // resets to the first page when the project, the view, the filters or the search change. While another view is
   // up the read is the count `projectSize` already asks for.
   // These are Hooks, so they have to sit above the early-return guard below: if the open project is deleted
@@ -285,6 +280,12 @@ export function BoardScreen({
       : count,
   );
   const listPager = usePageWindow(listAt, listRead.totalMatched);
+  // Why the view that is up could not be read, said as the search's failure while there is one: with no row on
+  // the screen it would look like a word that matched nothing.
+  const readError = listing ? listRead.error
+    : boarding ? openError ?? doneHead.error ?? rejectedHead.error
+    : viewError;
+  const searchError = rawQ === "" ? undefined : readError;
   // `narrowed` is asked here too: the rows still up from before a search began come with their dependencies.
   const rowLines = listLines(listRead.tasks.map((t) => t.id), narrowed ? [] : listRead.dependencies);
   const rowLinesWidth = linesWidth(rowLines);
@@ -404,8 +405,8 @@ export function BoardScreen({
           onChange={(e) => setSearch(e.target.value)}
           style={{ width: 180 }}
         />
-        {/* A search that could not run narrows nothing, and narrowing nothing looks exactly like a word
-            that matched everything. Say which it was, next to the box that asked. */}
+        {/* A search that could not run leaves no row up, which looks exactly like a word that matched
+            nothing. Say which it was, next to the box that asked. */}
         {searchError != null && (
           <ErrorNote tone="quiet">
             {t("board.searchFailed")} — {errText(searchError)}
@@ -540,6 +541,7 @@ export function BoardScreen({
           {...searched}
           selectedTaskId={selectedTaskId}
           onSelectTask={onSelectTask}
+          onReadError={setViewError}
         />
       )}
 
@@ -548,9 +550,9 @@ export function BoardScreen({
           projectId={projectId}
           filter={filter}
           {...searched}
-          search={rawQ}
           selectedTaskId={selectedTaskId}
           onSelectTask={onSelectTask}
+          onReadError={setViewError}
         />
       )}
       {dimMgrOpen && (

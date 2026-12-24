@@ -2,7 +2,7 @@ import { useState } from "react";
 import { getSnapshot, type Decision, type DecisionStatus } from "../core/snapshot";
 import { addDecision } from "../core/mutations";
 import { dataAdapter } from "../mock/adapter";
-import { useDecisionSearchIds, useHeldDecisionPage } from "../core/reads";
+import { useHeldDecisionPage } from "../core/reads";
 import { axesFor } from "../core/appliesTo";
 import { isTimeAxis } from "../core/timeAxis";
 import { decisionStatusChip } from "../core/decisionStatus";
@@ -38,9 +38,9 @@ const SORTS: DecisionSort[] = ["numberDesc", "numberAsc", "decidedDesc", "decide
  * offered (`AMB-D-789`).
  *
  * **The search is core's, not the client's.** It reaches title, body and any live comment body — the third
- * of those not being on the page payload at all. The typed text goes to `decision_search`, the same match
- * the CLI's `search` runs, and comes back as the ids to narrow the page by. A decision ref (`AMB-D-n`, `D-n`
- * or a bare number) also pins that decision ahead of what the words found (`AMB-D-833`).
+ * of those not being on the page payload at all. The typed text goes into the page's query, beside the filter
+ * and not in it, since the filter grammar carries no words. A decision ref (`AMB-D-n`, `D-n` or a bare
+ * number) also pins that decision ahead of what the words found (`AMB-D-833`).
  */
 export function DecisionsScreen({ projectId, selectedDecisionId, onSelectDecision }: {
   projectId: number;
@@ -67,10 +67,6 @@ export function DecisionsScreen({ projectId, selectedDecisionId, onSelectDecisio
   // This box searches decisions, so a number with no type code on it is a decision ref (`AMB-D-833`) —
   // the side the board reads the other way.
   const ref = parseRefQuery(search, "decision");
-  // The words are asked for whether or not the query is also a ref: the pin sits on top of what they
-  // match, it does not stand in for it. `null` back from the hook is "nothing was asked", which is not the
-  // same as "nothing matched".
-  const { hits, error: searchError } = useDecisionSearchIds(projectId, q);
   // The pinned decision is let in whatever the words did, and comes ahead of them; the chosen sort orders
   // everything below it.
   const pin = ref?.space === "decision" ? ref.num : null;
@@ -83,10 +79,11 @@ export function DecisionsScreen({ projectId, selectedDecisionId, onSelectDecisio
     order: sort,
     limit: at.pageSize,
     offset: at.offset,
-    ids: hits && [...hits],
+    text: q,
     pin,
   });
   const pager = usePageWindow(at, read.totalMatched);
+  const searchError = q === "" ? undefined : read.error;
   // One value on one axis, turned on or off. Selecting is what composes the question (`AMB-D-655`), so
   // nothing here is exclusive: the values pile up within the axis, and an axis left empty narrows nothing.
   const toggleValue = (id: string, value: string) => setSel((prev) => {
@@ -107,8 +104,8 @@ export function DecisionsScreen({ projectId, selectedDecisionId, onSelectDecisio
           onChange={(e) => setSearch(e.target.value)}
           style={{ width: 180 }}
         />
-        {/* A search that could not run narrows nothing, and narrowing nothing looks exactly like a word
-            that matched everything. Say which it was, next to the box that asked. */}
+        {/* A search that could not run leaves no row up, which looks exactly like a word that matched
+            nothing. Say which it was, next to the box that asked. */}
         {searchError != null && (
           <ErrorNote tone="quiet">
             {t("dec.searchFailed")} — {errText(searchError)}
@@ -168,7 +165,7 @@ export function DecisionsScreen({ projectId, selectedDecisionId, onSelectDecisio
 
       <div style={{ padding: 12, overflowY: "auto" }}>
         {composing && <DecisionCompose projectId={projectId} onDone={() => setComposing(false)} />}
-        {read.totalMatched === 0 && !composing && (
+        {read.totalMatched === 0 && searchError == null && !composing && (
           <div style={{ color: "var(--c-text-muted)", padding: 16 }}>{t("dec.empty")}</div>
         )}
         {read.decisions.map((d) => (

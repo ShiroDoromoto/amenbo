@@ -36,10 +36,12 @@ export interface TaskPageQuery {
   sort?: string;
   limit?: number | null;
   offset?: number;
-  /** Only these tasks, on top of the filter: what a word search found. `null` narrows nothing; `[]` matches nothing. */
-  ids?: readonly number[] | null;
-  /** The task named by its number: let in beside `ids` and put first. The filter holds it like any other task. */
+  /** Only the tasks these words match, on top of the filter. The filter grammar carries no words, so they go apart from it. Blank narrows nothing. */
+  text?: string;
+  /** The task named by its number: let in beside what `text` finds and put first. The filter holds it like any other task. */
   pin?: number | null;
+  /** Leave the pinned task where the sort puts it instead. */
+  pinInOrder?: boolean;
 }
 
 export interface TaskPage {
@@ -48,6 +50,12 @@ export interface TaskPage {
   /** What joins the page's tasks, for the `list` sort with nothing narrowing it; empty for any other read. */
   dependencies: TaskDependencyEndsDto[];
 }
+
+/** What a held read answers, and why its last fetch failed, if it did: a view with no rows says which of the two it is. */
+export type Held<T> = T & { error: unknown };
+
+/** The words as core is asked for them: trimmed, so a space typed after a word asks nothing new, and `null` for none. */
+const words = (text: string | undefined): string | null => text?.trim() || null;
 
 /** The page with no task on it. */
 export const NO_TASKS: TaskPage = { tasks: [], totalMatched: 0, dependencies: [] };
@@ -61,8 +69,9 @@ export async function fetchTaskPage(q: TaskPageQuery): Promise<TaskPage> {
       sort: q.sort ?? "order",
       limit: q.limit ?? null,
       offset: q.offset ?? 0,
-      ids: q.ids ?? null,
+      text: words(q.text),
       pin: q.pin ?? null,
+      pinInOrder: q.pinInOrder ?? false,
     });
     return { tasks: r.tasks, totalMatched: r.totalMatched, dependencies: r.dependencies };
   }
@@ -79,11 +88,11 @@ export async function fetchTasksByIds(ids: number[]): Promise<TaskCard[]> {
   return ids.map((id) => map.get(id)).filter((t): t is TaskCard => !!t);
 }
 
-/** The cache key of a paged query. `ids` rides as text, where "no ids given" (`null`) and "none found" (`""`) stay apart. */
+/** The cache key of a paged query. */
 function taskPageKey(q: TaskPageQuery): QueryKey {
   return [
     "taskPage", q.projectId ?? null, q.filter ?? "", q.sort ?? "order", q.limit ?? null, q.offset ?? 0,
-    q.ids?.join(",") ?? null, q.pin ?? null,
+    words(q.text), q.pin ?? null, q.pinInOrder ?? false,
   ];
 }
 
@@ -100,17 +109,17 @@ export function useTaskPage(q: TaskPageQuery): TaskPage & { loading: boolean } {
  * a count read with `limit: 0`. A read that failed holds nothing either: the rows of an earlier query would pass
  * for its answer.
  */
-export function useHeldTaskPage(q: TaskPageQuery): TaskPage {
+export function useHeldTaskPage(q: TaskPageQuery): Held<TaskPage> {
   const { data, error } = useQuery<TaskPage>(taskPageKey(q), () => fetchTaskPage(q));
   const scope = `${q.projectId ?? ""}|${q.limit ?? ""}`;
   const held = useRef<{ scope: string; page: TaskPage } | null>(null);
   if (data) held.current = { scope, page: data };
   else if (error !== undefined || held.current?.scope !== scope) held.current = null;
-  return held.current?.page ?? NO_TASKS;
+  return { ...(held.current?.page ?? NO_TASKS), error };
 }
 
 /** What the board's open columns are read for. The filter is only what the reader chose: anything in it narrows. */
-export type BoardPageQuery = { projectId: number } & Pick<TaskPageQuery, "filter" | "ids" | "pin">;
+export type BoardPageQuery = { projectId: number } & Pick<TaskPageQuery, "filter" | "text" | "pin">;
 
 const NO_CARDS: BoardColumnDto = { tasks: [], total: 0, dependencies: [] };
 /** The open columns with no task in them. */
@@ -122,7 +131,7 @@ const MOCK_COLUMN_FIRST = 50;
 export async function fetchBoardPage(q: BoardPageQuery): Promise<BoardPageDto> {
   if (inTauri()) {
     return invoke<BoardPageDto>("board_page", {
-      projectId: q.projectId, filter: q.filter ?? "", ids: q.ids ?? null, pin: q.pin ?? null,
+      projectId: q.projectId, filter: q.filter ?? "", text: words(q.text), pin: q.pin ?? null,
     });
   }
   const matched = mockTaskPage(q).tasks;
@@ -136,24 +145,27 @@ export async function fetchBoardPage(q: BoardPageQuery): Promise<BoardPageDto> {
 /**
  * Subscribing hook around {@link fetchBoardPage}. The last answer stands until the next one, within one project,
  * as {@link useHeldTaskPage}'s does. `null` is a board that is not up: nothing is asked, and nothing held.
+ * `board` is the same object until another answer comes.
  */
-export function useHeldBoardPage(q: BoardPageQuery | null): BoardPageDto {
+export function useHeldBoardPage(q: BoardPageQuery | null): Held<{ board: BoardPageDto }> {
   const { data, error } = useQuery<BoardPageDto>(
-    ["boardPage", q?.projectId ?? null, q?.filter ?? "", q?.ids?.join(",") ?? null, q?.pin ?? null],
+    ["boardPage", q?.projectId ?? null, q?.filter ?? "", words(q?.text), q?.pin ?? null],
     () => (q ? fetchBoardPage(q) : Promise.resolve(NO_BOARD)),
   );
   const scope = q?.projectId ?? null;
   const held = useRef<{ scope: number | null; page: BoardPageDto } | null>(null);
   if (data) held.current = { scope, page: data };
   else if (error !== undefined || held.current?.scope !== scope) held.current = null;
-  return held.current?.page ?? NO_BOARD;
+  return { board: held.current?.page ?? NO_BOARD, error };
 }
 
+type TaskDueSpanQuery = Pick<TaskPageQuery, "projectId" | "filter" | "text" | "pin">;
+
 /** Fetch the days the matching tasks are due between, whatever page is up. `null` when none has a due. */
-async function fetchTaskDueSpan(q: Pick<TaskPageQuery, "projectId" | "filter" | "ids">): Promise<TaskDueSpanDto | null> {
+async function fetchTaskDueSpan(q: TaskDueSpanQuery): Promise<TaskDueSpanDto | null> {
   if (inTauri()) {
     return invoke<TaskDueSpanDto | null>("task_due_span", {
-      projectId: q.projectId ?? null, filter: q.filter ?? "", ids: q.ids ?? null,
+      projectId: q.projectId ?? null, filter: q.filter ?? "", text: words(q.text), pin: q.pin ?? null,
     });
   }
   const days = mockTaskPage(q).tasks.flatMap((t) => (t.due ? [scheduleDay(t.due)] : [])).sort();
@@ -161,25 +173,23 @@ async function fetchTaskDueSpan(q: Pick<TaskPageQuery, "projectId" | "filter" | 
 }
 
 /**
- * Subscribing hook around {@link fetchTaskDueSpan}. `undefined` until the first answer arrives; from then on the
- * last answer stands until the next one, within one project, as {@link useHeldTaskPage}'s does.
+ * Subscribing hook around {@link fetchTaskDueSpan}. `span` is `undefined` until the first answer arrives; from
+ * then on the last answer stands until the next one, within one project, as {@link useHeldTaskPage}'s does.
  */
-export function useHeldTaskDueSpan(
-  q: Pick<TaskPageQuery, "projectId" | "filter" | "ids">,
-): TaskDueSpanDto | null | undefined {
+export function useHeldTaskDueSpan(q: TaskDueSpanQuery): Held<{ span: TaskDueSpanDto | null | undefined }> {
   const { data, error } = useQuery<TaskDueSpanDto | null>(
-    ["taskDueSpan", q.projectId ?? null, q.filter ?? "", q.ids?.join(",") ?? null],
+    ["taskDueSpan", q.projectId ?? null, q.filter ?? "", words(q.text), q.pin ?? null],
     () => fetchTaskDueSpan(q),
   );
   const scope = q.projectId ?? null;
   const held = useRef<{ scope: number | null; span: TaskDueSpanDto | null } | null>(null);
   if (data !== undefined) held.current = { scope, span: data };
   else if (error !== undefined || held.current?.scope !== scope) held.current = null;
-  return held.current?.span;
+  return { span: held.current?.span, error };
 }
 
 /** The tasks due on the days from `from` to `to` (`YYYY-MM-DD`), both ends included, narrowed as a page is. */
-export interface TaskDueDaysQuery extends Pick<TaskPageQuery, "projectId" | "filter" | "ids" | "pin"> {
+export interface TaskDueDaysQuery extends Pick<TaskPageQuery, "projectId" | "filter" | "text" | "pin"> {
   from: string;
   to: string;
 }
@@ -193,7 +203,7 @@ export async function fetchTaskDueDays(q: TaskDueDaysQuery): Promise<TaskDueDayD
   if (inTauri()) {
     return invoke<TaskDueDayDto[]>("task_due_days", {
       projectId: q.projectId ?? null, filter: q.filter ?? "", from: q.from, to: q.to,
-      ids: q.ids ?? null, pin: q.pin ?? null,
+      text: words(q.text), pin: q.pin ?? null,
     });
   }
   const { from, to, ...narrowing } = q;
@@ -214,16 +224,16 @@ export async function fetchTaskDueDays(q: TaskDueDaysQuery): Promise<TaskDueDayD
  * project, as {@link useHeldTaskPage}'s does: each day is named, so a month turned away from cannot land on a
  * wrong one.
  */
-export function useHeldTaskDueDays(q: TaskDueDaysQuery): TaskDueDayDto[] {
+export function useHeldTaskDueDays(q: TaskDueDaysQuery): Held<{ days: TaskDueDayDto[] }> {
   const { data, error } = useQuery<TaskDueDayDto[]>(
-    ["taskDueDays", q.projectId ?? null, q.filter ?? "", q.from, q.to, q.ids?.join(",") ?? null, q.pin ?? null],
+    ["taskDueDays", q.projectId ?? null, q.filter ?? "", q.from, q.to, words(q.text), q.pin ?? null],
     () => fetchTaskDueDays(q),
   );
   const scope = q.projectId ?? null;
   const held = useRef<{ scope: number | null; days: TaskDueDayDto[] } | null>(null);
   if (data) held.current = { scope, days: data };
   else if (error !== undefined || held.current?.scope !== scope) held.current = null;
-  return held.current?.days ?? NO_DAYS;
+  return { days: held.current?.days ?? NO_DAYS, error };
 }
 
 /**
@@ -275,9 +285,9 @@ export interface DecisionPageQuery {
   order?: DecisionOrderDto;
   limit?: number | null;
   offset?: number;
-  /** Only these decisions, on top of the rest: what a word search found. `null` narrows nothing; `[]` matches nothing. */
-  ids?: readonly number[] | null;
-  /** The decision named by its number: let in beside `ids` and put first. The filter and the states hold it like any other. */
+  /** Only the decisions these words match, on top of the rest. Blank narrows nothing. */
+  text?: string;
+  /** The decision named by its number: let in beside what `text` finds and put first. The filter and the states hold it like any other. */
   pin?: number | null;
 }
 
@@ -295,7 +305,7 @@ export async function fetchDecisionPage(q: DecisionPageQuery): Promise<DecisionP
       projectId: q.projectId,
       filter: q.filter ?? "",
       states: q.states ?? [],
-      ids: q.ids ?? null,
+      text: words(q.text),
       pin: q.pin ?? null,
       order: q.order ?? "createdDesc",
       limit: q.limit ?? null,
@@ -310,11 +320,11 @@ export async function fetchDecisionPage(q: DecisionPageQuery): Promise<DecisionP
  * Subscribing hook around {@link fetchDecisionPage}, for the decision list. The last answer stands until the next
  * one, within one project and one page size, as {@link useHeldTaskPage}'s does.
  */
-export function useHeldDecisionPage(q: DecisionPageQuery): DecisionPage {
+export function useHeldDecisionPage(q: DecisionPageQuery): Held<DecisionPage> {
   const { data, error } = useQuery<DecisionPage>(
     [
       "decisionPage", q.projectId, q.filter ?? "", q.states?.join(",") ?? "", q.order ?? "createdDesc",
-      q.limit ?? null, q.offset ?? 0, q.ids?.join(",") ?? null, q.pin ?? null,
+      q.limit ?? null, q.offset ?? 0, words(q.text), q.pin ?? null,
     ],
     () => fetchDecisionPage(q),
   );
@@ -322,7 +332,7 @@ export function useHeldDecisionPage(q: DecisionPageQuery): DecisionPage {
   const held = useRef<{ scope: string; page: DecisionPage } | null>(null);
   if (data) held.current = { scope, page: data };
   else if (error !== undefined || held.current?.scope !== scope) held.current = null;
-  return held.current?.page ?? NO_DECISIONS;
+  return { ...(held.current?.page ?? NO_DECISIONS), error };
 }
 
 /**
@@ -352,100 +362,6 @@ export function useDecisionEdgeCandidates(
   if (data) held.current = { decisionId, candidates: data };
   else if (error !== undefined || held.current?.decisionId !== decisionId) held.current = null;
   return { candidates: held.current?.candidates ?? null, error };
-}
-
-/**
- * The ids of a project's decisions matching `text` — the search, run by core rather than over the page.
- *
- * The page payload carries a decision's title and body but not its comment thread, so a client-side
- * substring match can only ever reach two of the three places the words reach, and the CLI answers a search
- * the GUI cannot. Loading every thread to close that gap is the opposite of what a bounded page is for, so
- * the query goes to core instead and comes back as ids the list hands to its own read ({@link DecisionPageQuery.ids}).
- *
- * `hits === null` means "no search" (an empty box), which is not the same as "matched nothing" — the caller
- * must not confuse an unasked question with an empty answer.
- *
- * `error` is handed back rather than swallowed. A search that could not run leaves `hits` null, and null is
- * "narrow by nothing", so the screen shows **every** decision — a refusal wearing the face of a word that
- * matched everything. It has to be said out loud, or the next failure here is as quiet as the first was.
- */
-export function useDecisionSearchIds(
-  projectId: number,
-  text: string,
-): { hits: Set<number> | null; error: unknown } {
-  return useSearchIds("decisionSearch", projectId, text, fetchDecisionSearchIds);
-}
-
-/**
- * The ids of a project's tasks matching `text` — the board's search, and the task twin of
- * {@link useDecisionSearchIds}.
- *
- * A card carries no comment body (only the count), no label and no attachment name, so a client-side
- * substring match reaches two of the five faces the word index carries. The typed text therefore goes to
- * `task_search` — the same match the read-model runs — and comes back as ids: the list, the board, the calendar
- * and the timeline hand them to their own reads ({@link TaskPageQuery.ids}). It goes as a term rather than through
- * the page's filter expression: the grammar carries no words at all, and could not carry a phrase if it did —
- * it splits on whitespace, so everything after the first word would be dropped (`AMB-D-449`).
- *
- * The three states, and the error, are exactly {@link useDecisionSearchIds}'s — see there.
- */
-export function useTaskSearchIds(
-  projectId: number,
-  text: string,
-): { hits: Set<number> | null; error: unknown } {
-  return useSearchIds("taskSearch", projectId, text, fetchTaskSearchIds);
-}
-
-/** The one implementation behind both id-narrowing searches. `keyPrefix` keeps the two query caches apart. */
-function useSearchIds(
-  keyPrefix: string,
-  projectId: number,
-  text: string,
-  fetchIds: (projectId: number, text: string) => Promise<number[] | null>,
-): { hits: Set<number> | null; error: unknown } {
-  const q = text.trim();
-  const { data, error } = useQuery<number[] | null>(
-    [keyPrefix, projectId, q],
-    () => fetchIds(projectId, q),
-  );
-  // Hold the last answer while the next one is in flight. Every keystroke is a new query key, so `data` is
-  // undefined for a render — and reading that as "no search" makes the list flash back to every row
-  // between characters. An empty result is an answer and is kept as one; only "not back yet" falls through.
-  const held = useRef<Set<number> | null>(null);
-  if (q === "") held.current = null;
-  else if (data) held.current = new Set(data);
-  return { hits: held.current, error: q === "" ? undefined : error };
-}
-
-/** The fetch behind {@link useTaskSearchIds}. `null` for an empty query — nothing to ask. */
-async function fetchTaskSearchIds(projectId: number, text: string): Promise<number[] | null> {
-  if (text === "") return null;
-  if (inTauri()) return invoke<number[]>("task_search", { projectId, text });
-  // Browser fallback. The fixtures carry no comment bodies, no labels and no attachments, so title and
-  // notes *are* the whole of what could match here — the mock's shape, not a second definition of the
-  // search. Several words AND, as they do in core.
-  const terms = text.toLowerCase().split(/\s+/).filter(Boolean);
-  return getSnapshot()
-    .tasks.filter((t) => t.projectId === projectId)
-    .filter((t) => {
-      const hay = `${t.title}\n${t.notes ?? ""}`.toLowerCase();
-      return terms.every((term) => hay.includes(term));
-    })
-    .map((t) => t.id);
-}
-
-/** The fetch behind {@link useDecisionSearchIds}. `null` for an empty query — nothing to ask. */
-async function fetchDecisionSearchIds(projectId: number, text: string): Promise<number[] | null> {
-  if (text === "") return null;
-  if (inTauri()) return invoke<number[]>("decision_search", { projectId, text });
-  // Browser fallback. The fixtures carry no decisions and no decision comments at all, so title and body
-  // *are* the whole of what could match here — this is the mock's shape, not a second definition of the
-  // search.
-  const needle = text.toLowerCase();
-  return getSnapshot()
-    .decisions.filter((d) => d.project?.id === projectId)
-    .filter((d) => d.title.toLowerCase().includes(needle) || d.body.toLowerCase().includes(needle))
-    .map((d) => d.id);
 }
 
 /** Hydrate ids into decisions (Tauri: `decisions_by_ids`; browser: from the snapshot). Input order is kept. */
@@ -951,8 +867,7 @@ function mockDueMatches(due: Schedule | null, value: string): boolean {
 /**
  * The browser-mock fallback (outside Tauri, i.e. iterating on the frontend alone). Filters the fixtures with a
  * subset of `task_page`'s grammar, evaluating only the tokens the views actually emit
- * (status/done/assignee/priority/due/dim). Words are not among them: the search is its own door now
- * ({@link useTaskSearchIds}), not a `text:` written into this expression.
+ * (status/done/assignee/priority/due/dim). Words are not among them: they come in {@link TaskPageQuery.text}.
  */
 function mockMatches(t: TaskCard, q: TaskPageQuery): boolean {
   if (q.projectId && t.projectId !== q.projectId) return false;
@@ -1006,6 +921,12 @@ function mockSort(tasks: TaskCard[], sort: string): TaskCard[] {
   return desc ? out.reverse() : out;
 }
 
+/** Whether every word lands somewhere on the faces given, as it has to in core. No words land anywhere. */
+function mockWordsLand(text: string | undefined, ...faces: (string | null | undefined)[]): boolean {
+  const hay = faces.join("\n").toLowerCase();
+  return (words(text)?.toLowerCase().split(/\s+/) ?? []).every((word) => hay.includes(word));
+}
+
 function mockDecisionPage(q: DecisionPageQuery): DecisionPage {
   const inState: Record<DecisionStateDto, (d: Decision) => boolean> = {
     draft: (d) => d.draft,
@@ -1028,7 +949,7 @@ function mockDecisionPage(q: DecisionPageQuery): DecisionPage {
     // The list writes nothing but classification into the filter, and nothing is classified out here.
     .filter(() => !q.filter)
     .filter((d) => !q.states?.length || q.states.some((s) => inState[s](d)))
-    .filter((d) => !q.ids || q.ids.includes(d.id) || d.id === q.pin)
+    .filter((d) => d.id === q.pin || mockWordsLand(q.text, d.title, d.body))
     .sort((a, b) => Number(b.id === q.pin) - Number(a.id === q.pin) || compare[q.order ?? "createdDesc"](a, b));
   const offset = q.offset ?? 0;
   return {
@@ -1038,11 +959,11 @@ function mockDecisionPage(q: DecisionPageQuery): DecisionPage {
 }
 
 function mockTaskPage(q: TaskPageQuery): TaskPage {
-  const ids = q.ids ? new Set(q.ids) : null;
   const matched = mockSort(
-    getSnapshot().tasks.filter((t) => mockMatches(t, q) && (!ids || ids.has(t.id) || t.id === q.pin)),
+    getSnapshot().tasks.filter((t) => mockMatches(t, q) && (t.id === q.pin || mockWordsLand(q.text, t.title, t.notes))),
     q.sort ?? "order",
-  ).sort((a, b) => Number(b.id === q.pin) - Number(a.id === q.pin));
+  );
+  if (!q.pinInOrder) matched.sort((a, b) => Number(b.id === q.pin) - Number(a.id === q.pin));
   const offset = q.offset ?? 0;
   const limit = q.limit ?? matched.length;
   return { tasks: matched.slice(offset, offset + limit), totalMatched: matched.length, dependencies: [] };

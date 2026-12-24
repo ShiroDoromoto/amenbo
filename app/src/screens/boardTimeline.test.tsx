@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // The board's timeline reads one page of the dated tasks, soonest due first, never the project whole. What these
-// guard is the question sent to core — the page, the filters and the search's ids written into every read — and
+// guard is the question sent to core — the page, the filters and the words searched for written into every read — and
 // the axis, which has to be the same on every page.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -11,16 +11,18 @@ import { statusLabel, t, tf } from "../core/i18n";
 import { tasks as fixtures } from "../mock/data";
 import type { TaskCard } from "../mock/types";
 
-type SpanArgs = { projectId: number | null; filter: string; ids: number[] | null };
-type PageArgs = SpanArgs & { sort: string; limit: number | null; offset: number; pin: number | null };
+type SpanArgs = { projectId: number | null; filter: string; text: string | null; pin: number | null };
+type PageArgs = SpanArgs & { sort: string; limit: number | null; offset: number; pinInOrder: boolean };
 
 const hoisted = vi.hoisted(() => ({
   /** Every page asked of core, in order. */
   asked: [] as PageArgs[],
   /** Every span of due days asked of core, in order. */
   spans: [] as SpanArgs[],
-  /** What a word search finds. */
+  /** The tasks the words match, whatever they are. */
   found: [] as number[],
+  /** Whether core refuses every read with words in it. */
+  refuse: false,
   /** The project's tasks, soonest due first. */
   tasks: [] as TaskCard[],
   /** While set, no page of rows is answered until it resolves; the counts and the span still are. */
@@ -32,32 +34,32 @@ const hoisted = vi.hoisted(() => ({
 vi.mock("../core/ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../core/ipc")>()),
   invoke: async (cmd: string, args: Record<string, unknown>) => {
-    if (cmd === "task_search") return hoisted.found;
     if (cmd === "project_bound_folders") {
       return [{ id: 1, path: "/repo", exists: true, mismatch: null, legacy: false, pointerMissing: false, foreign: null }];
     }
     const day = (tk: TaskCard) => (tk.due?.kind === "day" ? tk.due.day : null);
-    const matching = (q: SpanArgs, pin: number | null) => {
+    const matching = (q: SpanArgs) => {
       const status = /status:(\S+)/.exec(q.filter)?.[1].split(",");
       return hoisted.tasks
         .filter((tk) => !status || status.includes(tk.status))
         .filter((tk) => !q.filter.includes("due:any") || day(tk) !== null)
         .filter((tk) => !q.filter.includes("due:none") || day(tk) === null)
-        .filter((tk) => q.ids === null || q.ids.includes(tk.id) || tk.id === pin)
-        .sort((a, b) => Number(b.id === pin) - Number(a.id === pin));
+        .filter((tk) => q.text === null || hoisted.found.includes(tk.id) || tk.id === q.pin);
     };
     if (cmd === "task_due_span") {
       const q = args as SpanArgs;
       hoisted.spans.push(q);
       if (hoisted.spanGate) await hoisted.spanGate;
-      const days = matching(q, null).flatMap((tk) => day(tk) ?? []).sort();
+      const days = matching(q).flatMap((tk) => day(tk) ?? []).sort();
       return days.length > 0 ? { first: days[0], last: days[days.length - 1] } : null;
     }
     if (cmd !== "task_page") return [];
     const q = args as PageArgs;
     hoisted.asked.push(q);
+    if (hoisted.refuse && q.text !== null) throw new Error("core refused");
     if (hoisted.gate && q.limit !== 0) await hoisted.gate;
-    const matched = matching(q, q.pin);
+    const matched = matching(q);
+    if (!q.pinInOrder) matched.sort((a, b) => Number(b.id === q.pin) - Number(a.id === q.pin));
     const end = q.limit === null ? undefined : q.offset + q.limit;
     return { tasks: matched.slice(q.offset, end), totalMatched: matched.length, offset: q.offset, limit: q.limit, dependencies: [] };
   },
@@ -106,7 +108,7 @@ let container: HTMLDivElement;
 let header: HTMLDivElement;
 let root: Root;
 
-/** Let the reads land, and the reads their answers set off: a search answers with ids, and the page is asked after. */
+/** Let the reads land, and the reads their answers set off. */
 async function settle() {
   for (let round = 0; round < 5; round++) {
     await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
@@ -168,6 +170,7 @@ beforeEach(() => {
   hoisted.asked = [];
   hoisted.spans = [];
   hoisted.found = [];
+  hoisted.refuse = false;
   hoisted.gate = null;
   hoisted.spanGate = null;
   hoisted.tasks = [
@@ -287,12 +290,12 @@ describe("the board's timeline view", () => {
     expect(axis()[0]).toBe(FIRST);
   });
 
-  it("hands core the ids a search found, an empty answer included", async () => {
+  it("hands core the words searched for, and draws what they match, nothing included", async () => {
     await open();
     hoisted.found = [1003, 1007, 2002];
     type("配色");
     await settle();
-    expect(datedAsked().slice(-1)[0]).toMatchObject({ ids: [1003, 1007, 2002], pin: null, offset: 0 });
+    expect(datedAsked().slice(-1)[0]).toMatchObject({ text: "配色", pin: null, offset: 0 });
     expect(titles()).toEqual(["D3", "D7"]);
     expect(undated()).toEqual(["U2"]);
 
@@ -301,6 +304,22 @@ describe("the board's timeline view", () => {
     await settle();
     expect(titles()).toEqual([]);
     expect(container.textContent).toContain(t("cal.empty"));
+    expect(container.textContent).not.toContain(t("board.searchFailed"));
+  });
+
+  it("says a search could not run, and not that it found nothing", async () => {
+    await open();
+    hoisted.refuse = true;
+    type("配色");
+    await settle();
+    expect(container.textContent).toContain(t("board.searchFailed"));
+    expect(titles()).toEqual([]);
+    expect(container.textContent).not.toContain(t("cal.empty"));
+
+    type("");
+    await settle();
+    expect(container.textContent).not.toContain(t("board.searchFailed"));
+    expect(titles().length).toBe(PAGE_SIZE);
   });
 
   it("keeps the task a number names in due order among what the words found", async () => {
@@ -309,8 +328,8 @@ describe("the board's timeline view", () => {
     type("1007");
     await settle();
 
-    expect(datedAsked().slice(-1)[0]).toMatchObject({ ids: [1003, 1007], pin: null });
-    expect(hoisted.spans.slice(-1)[0]).toMatchObject({ ids: [1003, 1007] });
+    expect(datedAsked().slice(-1)[0]).toMatchObject({ text: "1007", pin: 1007, pinInOrder: true });
+    expect(hoisted.spans.slice(-1)[0]).toMatchObject({ text: "1007", pin: 1007 });
     expect(titles()).toEqual(["D3", "D7"]);
   });
 

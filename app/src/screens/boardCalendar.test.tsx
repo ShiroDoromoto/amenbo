@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // The board's calendar reads the month it shows and the head of the undated, never the project whole. What
-// these guard is the question sent to core — the days on the grid, the filters and the search's ids handed to
-// both reads — and what a day and the bucket under the grid say of the tasks that were not read.
+// these guard is the question sent to core — the days on the grid, the filters and the words searched for handed
+// to both reads — and what a day and the bucket under the grid say of the tasks that were not read.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,11 +11,11 @@ import type { TaskCard } from "../mock/types";
 
 type PageArgs = {
   projectId: number | null; filter: string; sort: string; limit: number | null; offset: number;
-  ids: number[] | null; pin: number | null;
+  text: string | null; pin: number | null;
 };
 
 type DaysArgs = {
-  projectId: number | null; filter: string; from: string; to: string; ids: number[] | null; pin: number | null;
+  projectId: number | null; filter: string; from: string; to: string; text: string | null; pin: number | null;
 };
 
 const hoisted = vi.hoisted(() => ({
@@ -23,8 +23,10 @@ const hoisted = vi.hoisted(() => ({
   askedDays: [] as DaysArgs[],
   /** Every page asked of core, in order. */
   asked: [] as PageArgs[],
-  /** What a word search finds. */
+  /** The tasks the words match, whatever they are. */
   found: [] as number[],
+  /** Whether core refuses every read with words in it. */
+  refuse: false,
   /** The project's tasks, in list order. */
   tasks: [] as TaskCard[],
   /** While set, no page of rows is answered until it resolves; the counts still are. */
@@ -34,7 +36,6 @@ const hoisted = vi.hoisted(() => ({
 vi.mock("../core/ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../core/ipc")>()),
   invoke: async (cmd: string, args: Record<string, unknown>) => {
-    if (cmd === "task_search") return hoisted.found;
     if (cmd === "project_bound_folders") {
       return [{ id: 1, path: "/repo", exists: true, mismatch: null, legacy: false, pointerMissing: false, foreign: null }];
     }
@@ -45,11 +46,12 @@ vi.mock("../core/ipc", async (importOriginal) => ({
       return hoisted.tasks
         .filter((tk) => !status || status.includes(tk.status))
         .filter((tk) => !undated || day(tk) === null)
-        .filter((tk) => q.ids === null || q.ids.includes(tk.id) || tk.id === q.pin);
+        .filter((tk) => q.text === null || hoisted.found.includes(tk.id) || tk.id === q.pin);
     };
     if (cmd === "task_due_days") {
       const q = args as DaysArgs;
       hoisted.askedDays.push(q);
+      if (hoisted.refuse && q.text !== null) throw new Error("core refused");
       if (hoisted.gate) await hoisted.gate;
       const matched = matching(q);
       const days = [...new Set(matched.map(day))].filter((d): d is string => d !== null && q.from <= d && d <= q.to);
@@ -109,7 +111,7 @@ let container: HTMLDivElement;
 let header: HTMLDivElement;
 let root: Root;
 
-/** Let the reads land, and the reads their answers set off: a search answers with ids, and the page is asked after. */
+/** Let the reads land, and the reads their answers set off. */
 async function settle() {
   for (let round = 0; round < 5; round++) {
     await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
@@ -163,6 +165,7 @@ beforeEach(() => {
   hoisted.asked = [];
   hoisted.askedDays = [];
   hoisted.found = [];
+  hoisted.refuse = false;
   hoisted.gate = null;
   hoisted.tasks = [
     card(1001, "before the grid", "2026-06-27"),
@@ -189,7 +192,7 @@ describe("the board's calendar view", () => {
   it("reads the days on the grid and the head of the undated, and never the project whole", async () => {
     await open();
 
-    expect(hoisted.askedDays).toEqual([{ projectId: 1, filter: "", ...JULY, ids: null, pin: null }]);
+    expect(hoisted.askedDays).toEqual([{ projectId: 1, filter: "", ...JULY, text: null, pin: null }]);
     expect(rowsAsked().map((q) => [q.filter, q.sort, q.limit])).toEqual([["due:none", "order", CAP]]);
     expect(onGrid()).toEqual(["first day", "mid month", "last day"]);
     expect(container.querySelector(".cal__grid .cal__more")).toBeNull();
@@ -253,23 +256,37 @@ describe("the board's calendar view", () => {
     expect(onGrid()).toEqual(["first day", "last day"]);
   });
 
-  it("hands both reads the ids a search found and the task a number names", async () => {
+  it("hands both reads the words searched for and the task a number names", async () => {
     await open();
     hoisted.found = [1003, 2002];
     type("1004");
     await settle();
 
-    expect(hoisted.askedDays.slice(-1)[0]).toMatchObject({ ...JULY, ids: [1003, 2002], pin: 1004 });
-    expect(rowsAsked().slice(-1)[0]).toMatchObject({ filter: "due:none", ids: [1003, 2002], pin: 1004 });
+    expect(hoisted.askedDays.slice(-1)[0]).toMatchObject({ ...JULY, text: "1004", pin: 1004 });
+    expect(rowsAsked().slice(-1)[0]).toMatchObject({ filter: "due:none", text: "1004", pin: 1004 });
     expect(onGrid()).toEqual(["mid month", "last day"]);
     expect(undated()).toEqual(["U2"]);
 
     hoisted.found = [];
     type("見つからない語");
     await settle();
-    expect(hoisted.askedDays.slice(-1)[0]).toMatchObject({ ids: [], pin: null });
-    expect(rowsAsked().slice(-1)[0]).toMatchObject({ ids: [], pin: null });
+    expect(hoisted.askedDays.slice(-1)[0]).toMatchObject({ text: "見つからない語", pin: null });
+    expect(rowsAsked().slice(-1)[0]).toMatchObject({ text: "見つからない語", pin: null });
     expect(onGrid()).toEqual([]);
     expect(container.querySelector(".cal__nodue")).toBeNull();
+  });
+
+  it("says a search could not run, until the box is cleared", async () => {
+    await open();
+    hoisted.refuse = true;
+    type("配色");
+    await settle();
+    expect(container.textContent).toContain(t("board.searchFailed"));
+    expect(onGrid()).toEqual([]);
+
+    type("");
+    await settle();
+    expect(container.textContent).not.toContain(t("board.searchFailed"));
+    expect(onGrid().length).toBe(3);
   });
 });

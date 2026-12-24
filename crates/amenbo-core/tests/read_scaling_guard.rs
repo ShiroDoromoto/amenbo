@@ -356,6 +356,12 @@ fn assert_searched_rows_are_capped(small: &Seeded, big: &Seeded) {
             let total: usize = days.iter().map(|d| d.total).sum();
             assert_eq!(named as i64, DUE_DAYS_MAX * DUE_DAY_FIRST, "{text:?}: the calendar's rows moved at N={bulk}");
             assert_eq!(total, bulk, "{text:?}: the days' totals count every task the words match");
+
+            let (page, span) = common::run_timeline(seeded, text);
+            assert_eq!(page.ids.len(), HOT_TASKS, "{text:?}: the timeline's page moved at N={bulk}");
+            assert_eq!(page.total_matched, bulk + 1, "{text:?}: the total counts the matches and the pinned task");
+            let (first, last) = span.expect("the bulk has deadlines");
+            assert_eq!((last - first).num_days() + 1, DUE_DAYS_MAX, "{text:?}: the span covers every match");
         }
     }
     for bulk in [SMALL, BIG] {

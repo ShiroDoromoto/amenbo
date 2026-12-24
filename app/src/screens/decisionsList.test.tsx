@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // The decision list reads the one page it shows. What these guard is the question sent to core — a limit on
-// every read, the offset of the page, the filters, the sort and the search's ids written into it — and that
+// every read, the offset of the page, the filters, the sort and the words searched for written into it — and that
 // what core answers is drawn as it came, with the total beside it.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -11,7 +11,7 @@ import { t, tf } from "../core/i18n";
 
 type PageArgs = {
   projectId: number; filter: string; states: DecisionStateDto[]; order: DecisionOrderDto;
-  limit: number | null; offset: number; ids: number[] | null; pin: number | null;
+  limit: number | null; offset: number; text: string | null; pin: number | null;
 };
 
 const hoisted = vi.hoisted(() => ({
@@ -19,7 +19,7 @@ const hoisted = vi.hoisted(() => ({
   asked: [] as PageArgs[],
   /** Every other command asked of core. */
   others: [] as string[],
-  /** What a word search finds. `null` = core refuses it. */
+  /** The decisions the words match, whatever they are. `null` = core refuses a read with words in it. */
   found: [] as number[] | null,
   /** How many decisions the project holds, numbered from 1. */
   total: 0,
@@ -30,19 +30,17 @@ const hoisted = vi.hoisted(() => ({
 vi.mock("../core/ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../core/ipc")>()),
   invoke: async (cmd: string, args: Record<string, unknown>) => {
-    if (cmd === "decision_search") {
-      if (hoisted.found === null) throw new Error("core refused");
-      return hoisted.found;
-    }
     if (cmd !== "decision_page") {
       hoisted.others.push(cmd);
       return [];
     }
     const q = args as PageArgs;
     hoisted.asked.push(q);
+    const { found } = hoisted;
+    if (found === null && q.text !== null) throw new Error("core refused");
     if (hoisted.gate) await hoisted.gate;
     const matched = [...Array(hoisted.total)].map((_, n) => hoisted.total - n)
-      .filter((id) => q.ids === null || q.ids.includes(id) || id === q.pin)
+      .filter((id) => q.text === null || found?.includes(id) || id === q.pin)
       .sort((a, b) => Number(b === q.pin) - Number(a === q.pin));
     const end = q.limit === null ? undefined : q.offset + q.limit;
     return {
@@ -81,7 +79,7 @@ const TOTAL = PAGE_SIZE * 2 + 20;
 let container: HTMLDivElement;
 let root: Root;
 
-/** Let the reads land, and the reads their answers set off: a search answers with ids, and the page is asked after. */
+/** Let the reads land, and the reads their answers set off. */
 async function settle() {
   for (let round = 0; round < 5; round++) {
     await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
@@ -138,7 +136,7 @@ describe("the decision list", () => {
     await open();
 
     expect(hoisted.asked).toEqual([{
-      projectId: 1, filter: "", states: [], order: "numberDesc", limit: PAGE_SIZE, offset: 0, ids: null, pin: null,
+      projectId: 1, filter: "", states: [], order: "numberDesc", limit: PAGE_SIZE, offset: 0, text: null, pin: null,
     }]);
     expect(hoisted.others).toEqual([]);
     expect(titles().length).toBe(PAGE_SIZE);
@@ -194,18 +192,18 @@ describe("the decision list", () => {
     expect(hoisted.asked.map((q) => [q.order, q.offset])).toEqual([["decidedAsc", 0]]);
   });
 
-  it("hands core the ids a search found, an empty answer included", async () => {
+  it("hands core the words searched for, and draws what they match, nothing included", async () => {
     await open();
     hoisted.found = [3, 7];
     type("配色");
     await settle();
-    expect(lastAsked()).toMatchObject({ ids: [3, 7], pin: null, offset: 0 });
+    expect(lastAsked()).toMatchObject({ text: "配色", pin: null, offset: 0 });
     expect(titles()).toEqual(["D7", "D3"]);
 
     hoisted.found = [];
     type("見つからない語");
     await settle();
-    expect(lastAsked()).toMatchObject({ ids: [] });
+    expect(lastAsked()).toMatchObject({ text: "見つからない語" });
     expect(titles()).toEqual([]);
     expect(container.textContent).toContain(t("dec.empty"));
   });
@@ -215,18 +213,18 @@ describe("the decision list", () => {
     hoisted.found = [9];
     type("4");
     await settle();
-    expect(lastAsked()).toMatchObject({ ids: [9], pin: 4 });
+    expect(lastAsked()).toMatchObject({ text: "4", pin: 4 });
     expect(titles()).toEqual(["D4", "D9"]);
   });
 
-  it("says a search could not run, and narrows nothing by it", async () => {
+  it("says a search could not run, and not that it found nothing", async () => {
     await open();
     hoisted.found = null;
     type("配色");
     await settle();
     expect(container.textContent).toContain(t("dec.searchFailed"));
-    expect(lastAsked()).toMatchObject({ ids: null });
-    expect(titles().length).toBe(PAGE_SIZE);
+    expect(titles()).toEqual([]);
+    expect(container.textContent).not.toContain(t("dec.empty"));
   });
 
   it("moves to the last page there is when the total shrinks under it", async () => {

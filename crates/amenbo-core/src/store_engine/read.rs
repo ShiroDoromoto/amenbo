@@ -740,10 +740,10 @@ pub fn task_ids_and_roles(conn: &Connection, q: &TaskQuery) -> Result<Vec<(i64, 
     Ok(found)
 }
 
-/// How many tasks a page of [`grouped_list_page`] and [`grouped_todo_page`] holds at most.
+/// How many tasks a page of [`grouped_list_page`] and [`board_column_page`] holds at most.
 pub const GROUPED_PAGE: usize = 50;
 
-/// What a grouped page is asked for ([`grouped_list_page`], [`grouped_todo_page`]). It names one project,
+/// What a grouped page is asked for ([`grouped_list_page`], [`board_column_page`]). It names one project,
 /// because `order_key` puts a project's own tasks in order and says nothing between two projects.
 #[derive(Clone, Copy)]
 pub struct GroupedQuery<'a> {
@@ -765,11 +765,27 @@ pub struct GroupedQuery<'a> {
     pub offset: usize,
 }
 
-impl GroupedQuery<'_> {
+impl<'a> GroupedQuery<'a> {
     /// Whether the tasks are filtered or searched. The tasks left may hold only one end of a dependency,
     /// so they are neither gathered into groups nor given with their dependencies.
     fn is_narrowed(&self) -> bool {
         !self.filter.is_empty() || self.ids.is_some() || self.pin.is_some()
+    }
+
+    /// The same question as the other task reads are asked it.
+    fn as_tasks(&self) -> TaskQuery<'a> {
+        TaskQuery {
+            reach: self.reach,
+            project_id: Some(self.project_id),
+            filter: self.filter,
+            ids: self.ids,
+            pin: self.pin,
+            sort: "order",
+            today: self.today,
+            now: self.now,
+            limit: None,
+            offset: None,
+        }
     }
 }
 
@@ -780,14 +796,42 @@ pub struct DependencyEnds {
     pub blocked_by_id: i64,
 }
 
-/// One page of tasks laid out in groups ([`grouped_list_page`], [`grouped_todo_page`]).
+/// One page of tasks laid out in groups ([`grouped_list_page`], [`board_column_page`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GroupedPage {
     /// The tasks, in the order they are shown.
     pub ids: Vec<i64>,
     /// The dependencies inside the groups with at least one end among `ids`; the other end may be on
-    /// another page. Empty where the query is narrowed.
+    /// another page. The list gives every one of them, and a board's column a bounded number
+    /// ([`board_column_page`]). Empty where the query is narrowed.
     pub dependencies: Vec<DependencyEnds>,
+}
+
+/// A column of the board that holds open tasks, all of one status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoardColumn {
+    Todo,
+    InProgress,
+    Blocked,
+}
+
+impl BoardColumn {
+    /// The status of the tasks in the column.
+    pub fn status(self) -> TaskStatus {
+        match self {
+            BoardColumn::Todo => TaskStatus::Todo,
+            BoardColumn::InProgress => TaskStatus::InProgress,
+            BoardColumn::Blocked => TaskStatus::Blocked,
+        }
+    }
+}
+
+/// One page of a board's column, and how many tasks the column holds ([`board_column_page`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BoardColumnPage {
+    pub page: GroupedPage,
+    /// Every task of the column the query matches, on this page or not.
+    pub total: usize,
 }
 
 /// Which of a project's tasks a grouped page lays out.
@@ -795,8 +839,8 @@ pub struct GroupedPage {
 enum GroupedLayout {
     /// Every task: the open ones in groups, newest first, and the closed ones after them.
     List,
-    /// The `todo` tasks in groups, oldest first.
-    Todo,
+    /// The tasks of one column of the board in groups, oldest first.
+    Column(BoardColumn),
 }
 
 impl GroupedLayout {
@@ -808,8 +852,29 @@ impl GroupedLayout {
             GroupedLayout::List => {
                 Pred::is_in(t.status, TaskStatus::ALL.iter().filter(|s| !s.is_closed()).map(|s| s.as_str()))
             }
-            GroupedLayout::Todo => Pred::eq(t.status, TaskStatus::Todo.as_str()),
+            GroupedLayout::Column(column) => Pred::eq(t.status, column.status().as_str()),
         })
+    }
+
+    /// `t` is a task the layout holds, in a group or not.
+    fn holds(self, t: col::task::Cols, project_id: i64) -> Pred {
+        match self {
+            GroupedLayout::List => Pred::eq(t.project_id, project_id),
+            GroupedLayout::Column(_) => self.groups(t, project_id),
+        }
+    }
+
+    /// How high an open task stands, as an `ORDER BY` term: the ready ones first, and in the `todo` column
+    /// a person's ahead of the other ready ones. A task that is not ready stands no higher for its assignee.
+    fn standing(self, not_ready: &Pred) -> Sql {
+        let mut rank = Sql::default();
+        if self == GroupedLayout::Column(BoardColumn::Todo) {
+            rank.push("CASE WHEN ").push_pred(not_ready);
+            rank.push(" THEN 2 WHEN ").push_pred(&a_persons()).push(" THEN 0 ELSE 1 END");
+        } else {
+            rank.push_pred(not_ready);
+        }
+        rank
     }
 
     /// The `ORDER BY` two tasks of the same standing are put in. `order_key` is read bare, so that an
@@ -817,7 +882,7 @@ impl GroupedLayout {
     fn order(self) -> String {
         let dir = match self {
             GroupedLayout::List => " DESC",
-            GroupedLayout::Todo => "",
+            GroupedLayout::Column(_) => "",
         };
         format!("{}{dir}, {}{dir}", T.order_key.to_sql(), T.id.to_sql())
     }
@@ -837,12 +902,35 @@ pub fn grouped_list_page(conn: &Connection, q: &GroupedQuery) -> Result<GroupedP
     grouped_page(conn, q, GroupedLayout::List, "engine.grouped_list_page")
 }
 
-/// **One page of a project's `todo` tasks, with those tied by dependencies kept together** — the board's
-/// column, at most [`GROUPED_PAGE`] tasks. As [`grouped_list_page`], but oldest first, and with the `todo`
-/// tasks alone: one that waits on a task in progress has nothing above it here, and stands among those
-/// that are not ready.
-pub fn grouped_todo_page(conn: &Connection, q: &GroupedQuery) -> Result<GroupedPage> {
-    grouped_page(conn, q, GroupedLayout::Todo, "engine.grouped_todo_page")
+/// **One page of a column of a project's board, with the tasks tied by dependencies kept together**, at most
+/// [`GROUPED_PAGE`] of them, and how many tasks the column holds.
+///
+/// As [`grouped_list_page`], but oldest first, and with the tasks of the column alone: one that waits only on
+/// a task in another column has nothing above it here. In the `todo` column a person's ready tasks come
+/// before the other ready ones; in the others no task is ready, and only the order is left.
+///
+/// Any number of tasks may wait on one, so the dependencies are bounded too: those between two tasks of the
+/// page, and for each task one going up off the page and one going down off it, where there are any. A
+/// group is unbroken, so that says how far on the page a group cut by its edge reaches.
+pub fn board_column_page(conn: &Connection, q: &GroupedQuery, column: BoardColumn) -> Result<BoardColumnPage> {
+    if !q.reach.allows(Some(q.project_id)) {
+        return Ok(BoardColumnPage::default());
+    }
+    let layout = GroupedLayout::Column(column);
+    let page = grouped_page(conn, q, layout, "engine.board_column_page")?;
+
+    let started = std::time::Instant::now();
+    let tasks = q.as_tasks();
+    let mut sel = Select::new();
+    let count = sel.count_all();
+    let mut sql = from_tasks(&sel, &tasks);
+    sql.push_where(Some(&matched(&tasks, layout, q.project_id)));
+    let total = conn
+        .query_row(sql.text(), rusqlite::params_from_iter(sql.params()), |r| count.get(r))
+        .map_err(StoreEngineError::from)?
+        .max(0) as usize;
+    crate::perf::record_count_query("engine.board_column_total", total, started.elapsed());
+    Ok(BoardColumnPage { page, total })
 }
 
 fn grouped_page(
@@ -863,8 +951,12 @@ fn grouped_page(
         .map_err(StoreEngineError::from)?
         .collect::<rusqlite::Result<Vec<i64>>>()
         .map_err(StoreEngineError::from)?;
-    let dependencies =
-        if narrowed { Vec::new() } else { dependencies_touching(conn, &ids, |t| layout.groups(t, q.project_id))? };
+    let within = |t: col::task::Cols| layout.groups(t, q.project_id);
+    let dependencies = match layout {
+        _ if narrowed => Vec::new(),
+        GroupedLayout::List => dependencies_touching(conn, &ids, within)?,
+        GroupedLayout::Column(_) => dependencies_bounded(conn, &ids, within)?,
+    };
     let read = ids.len() + dependencies.len();
     crate::perf::record_query(label, read, read, started.elapsed());
     Ok(GroupedPage { ids, dependencies })
@@ -875,25 +967,20 @@ fn not_ready(today: NaiveDate, now: crate::time::Timestamp) -> Pred {
     Pred::ne(T.status, TaskStatus::Todo.as_str()).or(held_back(today, now))
 }
 
+/// The task is assigned to a person.
+fn a_persons() -> Pred {
+    Pred::eq(T.assignee_kind, ActorKind::Human.as_str())
+}
+
+/// The tasks of `layout` that `tasks` matches.
+fn matched(tasks: &TaskQuery, layout: GroupedLayout, project_id: i64) -> Pred {
+    filter_preds(tasks).into_iter().fold(layout.holds(T, project_id), Pred::and)
+}
+
 /// The page of a narrowed query: every match by its standing, then in the layout's order.
 fn narrowed_sql(q: &GroupedQuery, layout: GroupedLayout) -> Sql {
-    let tasks = TaskQuery {
-        reach: q.reach,
-        project_id: Some(q.project_id),
-        filter: q.filter,
-        ids: q.ids,
-        pin: q.pin,
-        sort: "order",
-        today: q.today,
-        now: q.now,
-        limit: None,
-        offset: None,
-    };
-    let of_layout = match layout {
-        GroupedLayout::List => Pred::eq(T.project_id, q.project_id),
-        GroupedLayout::Todo => layout.groups(T, q.project_id),
-    };
-    let pred = filter_preds(&tasks).into_iter().fold(of_layout, Pred::and);
+    let tasks = q.as_tasks();
+    let pred = matched(&tasks, layout, q.project_id);
 
     let mut sel = Select::new();
     sel.col(T.id);
@@ -904,7 +991,7 @@ fn narrowed_sql(q: &GroupedQuery, layout: GroupedLayout) -> Sql {
     }
     sql.push_pred(&closed(T.status))
         .push(", ")
-        .push_pred(&not_ready(q.today, q.now))
+        .push_sql(&layout.standing(&not_ready(q.today, q.now)))
         .push(format!(", {}", layout.order()))
         .limit(GROUPED_PAGE as i64)
         .offset(q.offset as i64);
@@ -913,9 +1000,11 @@ fn narrowed_sql(q: &GroupedQuery, layout: GroupedLayout) -> Sql {
 
 /// The page of a query that is not narrowed, as one statement made of these steps:
 ///
-/// - `ready` and `other` are the tasks a group can stand by: those that wait on no task of the layout.
-///   Each is cut to as many as the pages up to this one hold. A group has at least the one that places it,
-///   so no group past the cut can reach the page. `other` is looked for only when `ready` falls short.
+/// - `person`, `ready` and `other` are the tasks a group can stand by: those that wait on no task of the
+///   layout. Each is cut to as many as the pages up to this one hold. A group has at least the one that
+///   places it, so no group past the cut can reach the page, and each step is looked for only when those
+///   before it fall short. `person` is a person's ready tasks, apart from the others in the `todo` column
+///   alone; the columns no task is ready in have `other` alone.
 /// - `tied` goes from each of them over the dependencies, both ways, and `grp` gives every task reached
 ///   the highest place it was reached from.
 /// - `walk` goes down from the tasks that wait on none, and `deep` keeps the longest way to each, which
@@ -940,14 +1029,33 @@ fn groups_sql(q: &GroupedQuery, layout: GroupedLayout) -> Sql {
         .pred();
     let next = layout.groups(S, q.project_id);
 
-    let ready = GroupedLayout::Todo.groups(T, q.project_id).and(!not_ready.clone());
+    let todo = GroupedLayout::Column(BoardColumn::Todo);
+    let ready = todo.groups(T, q.project_id).and(!not_ready.clone());
     let other = layout.groups(T, q.project_id).and(not_ready.clone()).and(!waits_in_layout.clone());
-    let mut sql = Sql::new("WITH RECURSIVE ");
-    push_places(&mut sql, "ready", 0, "task_by_project_status_order", &ready, &order, upto, None);
-    sql.push(", ");
-    push_places(&mut sql, "other", upto, "task_by_project_status_order", &other, &order, upto, Some("ready"));
+    let by_order = "task_by_project_status_order";
+    let steps = match layout {
+        GroupedLayout::List => vec![("ready", by_order, ready), ("other", by_order, other)],
+        GroupedLayout::Column(BoardColumn::Todo) => {
+            let not_a_persons =
+                Pred::is_null(T.assignee_kind).or(Pred::ne(T.assignee_kind, ActorKind::Human.as_str()));
+            vec![
+                ("person", "task_by_project_status_assignee_order", ready.clone().and(a_persons())),
+                ("ready", by_order, ready.and(not_a_persons)),
+                ("other", by_order, other),
+            ]
+        }
+        GroupedLayout::Column(BoardColumn::InProgress | BoardColumn::Blocked) => vec![("other", by_order, other)],
+    };
+    let names: Vec<&str> = steps.iter().map(|step| step.0).collect();
 
-    sql.push(", tied(id, place) AS (SELECT id, place FROM ready UNION ALL SELECT id, place FROM other");
+    let mut sql = Sql::new("WITH RECURSIVE ");
+    for (at, (name, index, pred)) in steps.iter().enumerate() {
+        push_places(&mut sql, name, at as i64 * upto, index, pred, &order, upto, &names[..at]);
+        sql.push(", ");
+    }
+
+    let placed: Vec<String> = names.iter().map(|name| format!("SELECT id, place FROM {name}")).collect();
+    sql.push(format!("tied(id, place) AS ({}", placed.join(" UNION ALL ")));
     for (near, far) in [(D.task_id, D.blocked_by_id), (D.blocked_by_id, D.task_id)] {
         sql.push(format!(
             " UNION SELECT {}, c.place FROM tied c CROSS JOIN {} ON {} = c.id CROSS JOIN {} ON ",
@@ -985,17 +1093,18 @@ fn groups_sql(q: &GroupedQuery, layout: GroupedLayout) -> Sql {
     if layout == GroupedLayout::List {
         let ended = Pred::eq(T.project_id, q.project_id).and(closed(T.status));
         sql.push(", ");
-        push_places(&mut sql, "ended", 2 * upto, "task_by_project_order", &ended, &order, upto, Some("grp"));
+        let after = names.len() as i64 * upto;
+        push_places(&mut sql, "ended", after, "task_by_project_order", &ended, &order, upto, &["grp"]);
     }
 
-    // At one depth a ready task comes before one that is not. Past the first depth none is ready.
+    // At one depth the tasks come by their standing. Past the first depth none is ready.
     sql.push(format!(
         " SELECT {id} FROM (SELECT {id} AS id, g.place AS place, w.depth AS depth, ",
         id = T.id.to_sql(),
     ))
-    .push_pred(&not_ready)
+    .push_sql(&layout.standing(&not_ready))
     .push(format!(
-        " AS held, {} AS order_key FROM grp g CROSS JOIN deep w ON w.id = g.id CROSS JOIN {} ON {} = g.id",
+        " AS standing, {} AS order_key FROM grp g CROSS JOIN deep w ON w.id = g.id CROSS JOIN {} ON {} = g.id",
         T.order_key.to_sql(),
         T.table.to_sql(),
         T.id.to_sql(),
@@ -1003,15 +1112,15 @@ fn groups_sql(q: &GroupedQuery, layout: GroupedLayout) -> Sql {
     if layout == GroupedLayout::List {
         sql.push(" UNION ALL SELECT id, place, 0, 0, NULL FROM ended");
     }
-    sql.push(format!(") t ORDER BY t.place, t.depth, t.held, {order}"))
+    sql.push(format!(") t ORDER BY t.place, t.depth, t.standing, {order}"))
         .limit(GROUPED_PAGE as i64)
         .offset(q.offset as i64);
     sql
 }
 
 /// One step of [`groups_sql`]: `<name>(id, place)`, the first `most` tasks `pred` matches in `order`, each
-/// with its place counted on from `after`. With `short_of`, it is empty unless that step has fewer than
-/// `most` rows. The index is named because the store keeps no statistics for SQLite to choose it by.
+/// with its place counted on from `after`. With `short_of`, it is empty unless those steps have fewer than
+/// `most` rows between them. The index is named because the store keeps no statistics for SQLite to choose it by.
 #[allow(clippy::too_many_arguments)]
 fn push_places(
     sql: &mut Sql,
@@ -1021,14 +1130,15 @@ fn push_places(
     pred: &Pred,
     order: &str,
     most: i64,
-    short_of: Option<&str>,
+    short_of: &[&str],
 ) {
     let (id, key) = (T.id.to_sql(), T.order_key.to_sql());
     sql.push(format!("{name}(id, place) AS MATERIALIZED (SELECT {id}, "))
         .bind(after)
         .push(format!(" + ROW_NUMBER() OVER (ORDER BY {order}) FROM (SELECT {id}, {key} FROM "));
-    if let Some(step) = short_of {
-        sql.push(format!("(SELECT 1 FROM (SELECT COUNT(*) AS held FROM {step}) WHERE held < "))
+    if !short_of.is_empty() {
+        let held: Vec<String> = short_of.iter().map(|step| format!("(SELECT COUNT(*) FROM {step})")).collect();
+        sql.push(format!("(SELECT 1 WHERE {} < ", held.join(" + ")))
             .bind(most)
             .push(") CROSS JOIN ");
     }
@@ -1065,6 +1175,50 @@ fn dependencies_touching(
     }
     sql.push_where(Some(&Pred::is_in_any(D.id, touching).and(within(S)).and(within(P))))
         .order_by([Sort::by(D.id)]);
+    let mut stmt = conn.prepare(sql.text()).map_err(StoreEngineError::from)?;
+    let found = stmt
+        .query_map(rusqlite::params_from_iter(sql.params()), |r| {
+            Ok(DependencyEnds { task_id: task_id.get(r)?, blocked_by_id: blocked_by_id.get(r)? })
+        })
+        .map_err(StoreEngineError::from)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(StoreEngineError::from)?;
+    Ok(found)
+}
+
+/// The dependencies a page of a board's column is drawn from, with both ends among the tasks `within` holds
+/// for, in dependency-`id` order: those between two of `ids`, and the first of each task's going up and going
+/// down off the page. `ids` are among those tasks themselves.
+fn dependencies_bounded(
+    conn: &Connection,
+    ids: &[i64],
+    within: impl Fn(col::task::Cols) -> Pred,
+) -> Result<Vec<DependencyEnds>> {
+    const D: col::task_dependency::Cols = col::task_dependency::of("d");
+    const E: col::task_dependency::Cols = col::task_dependency::of("e");
+    const S: col::task::Cols = col::task::of("s");
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let on_page = |end| Pred::is_in(end, ids.iter().copied());
+    let mut sel = Select::new();
+    let (task_id, blocked_by_id) = (sel.col(D.task_id), sel.col(D.blocked_by_id));
+    let mut sql = Sql::from(&sel, D.table);
+    sql.push(format!(" WHERE {} IN (SELECT {} FROM {}", D.id.to_sql(), E.id.to_sql(), E.table.to_sql()))
+        .push_where(Some(&on_page(E.task_id).and(on_page(E.blocked_by_id))));
+    for (near, far) in [(E.task_id, E.blocked_by_id), (E.blocked_by_id, E.task_id)] {
+        // `CROSS JOIN` holds SQLite to starting from the page's dependencies, as in `dependencies_touching`.
+        sql.push(format!(
+            " UNION SELECT MIN({}) FROM {} CROSS JOIN {} ON ",
+            E.id.to_sql(),
+            E.table.to_sql(),
+            S.table.to_sql(),
+        ))
+        .push_pred(&same(S.id, far))
+        .push_where(Some(&on_page(near).and(!on_page(far)).and(within(S))))
+        .group_by([near.to_sql()]);
+    }
+    sql.push(")").order_by([Sort::by(D.id)]);
     let mut stmt = conn.prepare(sql.text()).map_err(StoreEngineError::from)?;
     let found = stmt
         .query_map(rusqlite::params_from_iter(sql.params()), |r| {
@@ -11060,6 +11214,11 @@ mod tests {
         }
     }
 
+    /// The page of project 1's `todo` column.
+    fn todo_page(conn: &Connection, q: &GroupedQuery) -> Result<GroupedPage> {
+        Ok(board_column_page(conn, q, BoardColumn::Todo)?.page)
+    }
+
     /// The dependencies of a page as pairs, the task and the one it waits on.
     fn pairs(page: &GroupedPage) -> Vec<(i64, i64)> {
         page.dependencies.iter().map(|d| (d.task_id, d.blocked_by_id)).collect()
@@ -11104,7 +11263,7 @@ mod tests {
         let tied = vec![(34463, 34464), (34467, 34464), (34466, 34463), (34466, 34467)];
         assert_eq!(pairs(&list), [tied.clone(), vec![(34459, 34458)]].concat());
 
-        let todo = grouped_todo_page(e.conn(), &grouped(&every, 0)).unwrap();
+        let todo = todo_page(e.conn(), &grouped(&every, 0)).unwrap();
         assert_eq!(todo.ids, vec![27865, 34464, 34463, 34467, 34466, 27837, 34459]);
         assert_eq!(pairs(&todo), tied, "both ends are in the column");
     }
@@ -11122,7 +11281,7 @@ mod tests {
 
         let e = grouped_store(&[(1, "todo"), (2, "todo"), (3, "todo"), (4, "todo")], &[(3, 1), (3, 2)]);
         e.put_record("task", 1, &[("draft", Value::Integer(1))]).unwrap();
-        let todo = grouped_todo_page(e.conn(), &grouped(&every, 0)).unwrap();
+        let todo = todo_page(e.conn(), &grouped(&every, 0)).unwrap();
         assert_eq!(todo.ids, vec![2, 1, 3, 4]);
     }
 
@@ -11149,7 +11308,7 @@ mod tests {
 
         for written in ["", "priority:none"] {
             let filter = Filter::parse(written, crate::time::today()).unwrap();
-            let todo = grouped_todo_page(e.conn(), &grouped(&filter, 0)).unwrap();
+            let todo = todo_page(e.conn(), &grouped(&filter, 0)).unwrap();
             assert_eq!(todo.ids, vec![6, 7, 1, 2, 3, 4, 5, 9], "filter: {written:?}");
         }
         let every = Filter::default();
@@ -11164,7 +11323,7 @@ mod tests {
         let chain: Vec<(i64, i64)> = (2..=60).map(|id| (id, id - 1)).collect();
         let e = grouped_store(&tasks, &chain);
         let every = Filter::default();
-        for read in [grouped_list_page, grouped_todo_page] {
+        for read in [grouped_list_page, todo_page] {
             let page = |offset| read(e.conn(), &grouped(&every, offset)).unwrap();
             let (first, second, past) = (page(0), page(GROUPED_PAGE), page(2 * GROUPED_PAGE));
             assert_eq!(first.ids, (1..=50).collect::<Vec<_>>());
@@ -11175,22 +11334,140 @@ mod tests {
         }
     }
 
-    /// The order [`grouped_list_page`] and [`grouped_todo_page`] are to give, worked out over the whole
-    /// store at once. `drafts` are held back by nothing but being drafts.
+    /// In the `todo` column a person's ready tasks come first, and the AI's and nobody's after them alike. A
+    /// task held back is not raised by its assignee, and a group moves with the task it stands by. The other
+    /// columns and the list keep their order whoever the tasks are assigned to.
+    #[test]
+    fn a_persons_ready_tasks_come_first_in_the_todo_column() {
+        let e = grouped_store(
+            &[
+                (1, "todo"),
+                (2, "todo"),
+                (3, "todo"),
+                (4, "todo"),
+                (5, "todo"),
+                (6, "in_progress"),
+                (7, "in_progress"),
+                (8, "blocked"),
+                (9, "blocked"),
+            ],
+            &[(2, 4), (5, 6)],
+        );
+        for (id, kind) in [(1, "ai"), (2, "ai"), (4, "human"), (5, "human"), (7, "human"), (9, "human")] {
+            e.put_record("task", id, &[("assignee_kind", text(kind))]).unwrap();
+        }
+        let every = Filter::default();
+        let column = |filter, column| board_column_page(e.conn(), &grouped(filter, 0), column).unwrap().page.ids;
+        assert_eq!(column(&every, BoardColumn::Todo), vec![4, 2, 1, 3, 5]);
+        assert_eq!(column(&every, BoardColumn::InProgress), vec![6, 7]);
+        assert_eq!(column(&every, BoardColumn::Blocked), vec![8, 9]);
+        assert_eq!(grouped_list_page(e.conn(), &grouped(&every, 0)).unwrap().ids, vec![4, 2, 3, 1, 9, 8, 7, 6, 5]);
+
+        let filter = Filter::parse("priority:none", crate::time::today()).unwrap();
+        assert_eq!(column(&filter, BoardColumn::Todo), vec![4, 1, 3, 2, 5]);
+        assert_eq!(column(&filter, BoardColumn::InProgress), vec![6, 7]);
+    }
+
+    /// A column says how many tasks it holds, on the page or not, and counts what the query matches.
+    #[test]
+    fn a_column_counts_every_task_it_holds() {
+        let mut tasks: Vec<(i64, &str)> = (1..=60).map(|id| (id, "todo")).collect();
+        tasks.extend([(61, "in_progress"), (62, "in_progress"), (63, "blocked"), (64, "done")]);
+        let e = grouped_store(&tasks, &[(2, 1)]);
+        e.put_record("task", 65, &[
+            ("title", text("t")),
+            ("status", text("todo")),
+            ("project_id", Value::Integer(2)),
+            ("order_key", text("a")),
+        ])
+        .unwrap();
+        e.put_record("task", 3, &[("priority", text("high"))]).unwrap();
+        let every = Filter::default();
+        let read = |q: GroupedQuery, column| {
+            let read = board_column_page(e.conn(), &q, column).unwrap();
+            (read.page.ids.len(), read.total)
+        };
+        assert_eq!(read(grouped(&every, 0), BoardColumn::Todo), (50, 60));
+        assert_eq!(read(grouped(&every, 50), BoardColumn::Todo), (10, 60));
+        assert_eq!(read(grouped(&every, 0), BoardColumn::InProgress), (2, 2));
+        assert_eq!(read(grouped(&every, 0), BoardColumn::Blocked), (1, 1));
+
+        let filter = Filter::parse("priority:none", crate::time::today()).unwrap();
+        assert_eq!(read(grouped(&filter, 0), BoardColumn::Todo), (50, 59));
+        let found = GroupedQuery { ids: Some(&[1, 2, 61]), ..grouped(&every, 0) };
+        assert_eq!(read(found, BoardColumn::Todo), (2, 2));
+        assert_eq!(read(GroupedQuery { pin: Some(5), ..found }, BoardColumn::Todo), (3, 3), "let in beside them");
+        let elsewhere = GroupedQuery { reach: crate::reach::Reach::binding(2), ..grouped(&every, 0) };
+        assert_eq!(read(elsewhere, BoardColumn::Todo), (0, 0), "out of reach");
+    }
+
+    /// However many tasks wait on one of the page's, a column gives one of those off the page, and with it
+    /// every dependency between two tasks of the page.
+    #[test]
+    fn a_column_gives_one_dependency_down_off_the_page_for_each_task() {
+        let tasks: Vec<(i64, &str)> = (1..=200).map(|id| (id, "todo")).collect();
+        let fan: Vec<(i64, i64)> = (2..=200).map(|id| (id, 1)).collect();
+        let e = grouped_store(&tasks, &fan);
+        let every = Filter::default();
+        let page = |offset| todo_page(e.conn(), &grouped(&every, offset)).unwrap();
+        assert_eq!(page(0).ids, (1..=50).collect::<Vec<_>>());
+        assert_eq!(pairs(&page(0)), fan[..50], "49 on the page, and the first off it");
+        assert_eq!(pairs(&page(50)), fan[49..99], "each task's own, going up");
+    }
+
+    /// The cards of a column's page name the tasks they wait on with their status, whether those are past
+    /// the page or in another column.
+    #[test]
+    fn a_columns_cards_name_blockers_that_are_not_on_the_page() {
+        let mut tasks: Vec<(i64, &str)> = (1..=60).map(|id| (id, "blocked")).collect();
+        tasks.extend([(61, "in_progress"), (62, "done")]);
+        let e = grouped_store(&tasks, &[(1, 61), (1, 62), (1, 60)]);
+        let filter = Filter::parse("priority:none", crate::time::today()).unwrap();
+        let page = board_column_page(e.conn(), &grouped(&filter, 0), BoardColumn::Blocked).unwrap().page;
+        assert_eq!(page.ids, (1..=50).collect::<Vec<_>>());
+        let cards = task_card_rows(e.conn(), &page.ids).unwrap();
+        let blockers: Vec<(i64, &str)> = cards[&1].blocked_by.iter().map(|b| (b.id, b.status.as_str())).collect();
+        assert_eq!(blockers, vec![(61, "in_progress"), (60, "blocked")]);
+    }
+
+    /// The layouts a grouped page is read in.
+    const LAYOUTS: [GroupedLayout; 4] = [
+        GroupedLayout::List,
+        GroupedLayout::Column(BoardColumn::Todo),
+        GroupedLayout::Column(BoardColumn::InProgress),
+        GroupedLayout::Column(BoardColumn::Blocked),
+    ];
+
+    /// Whether a task of this status is one `layout` makes its groups of.
+    fn in_groups_of(layout: GroupedLayout, status: &str) -> bool {
+        match layout {
+            GroupedLayout::List => !matches!(status, "done" | "rejected"),
+            GroupedLayout::Column(column) => status == column.status().as_str(),
+        }
+    }
+
+    /// The order [`grouped_list_page`] and [`board_column_page`] are to give, worked out over the whole
+    /// store at once. `drafts` are held back by nothing but being drafts, and `persons` are a person's.
     fn grouped_by_hand(
         tasks: &[(i64, &str)],
         dependencies: &[(i64, i64)],
         drafts: &[i64],
+        persons: &[i64],
         layout: GroupedLayout,
     ) -> Vec<i64> {
         let list = layout == GroupedLayout::List;
         let is_open = |status: &str| !matches!(status, "done" | "rejected");
         let status_of: HashMap<i64, &str> = tasks.iter().copied().collect();
-        let in_groups = |id: i64| if list { is_open(status_of[&id]) } else { status_of[&id] == "todo" };
+        let in_groups = |id: i64| in_groups_of(layout, status_of[&id]);
         let ready = |id: i64| {
             status_of[&id] == "todo"
                 && !drafts.contains(&id)
                 && !dependencies.iter().any(|&(task, blocker)| task == id && is_open(status_of[&blocker]))
+        };
+        let standing = |id: i64| match ready(id) {
+            false => 2,
+            true if !list && persons.contains(&id) => 0,
+            true => 1,
         };
         let in_order = |id: i64| if list { -id } else { id };
 
@@ -11202,8 +11479,8 @@ mod tests {
         while let Some(&(task, blocker)) = ties.iter().find(|(task, blocker)| depth[task] <= depth[blocker]) {
             depth.insert(task, depth[&blocker] + 1);
         }
-        let stands = |id: i64| if depth[&id] == 0 { (!ready(id), in_order(id)) } else { (true, i64::MAX) };
-        let mut place: HashMap<i64, (bool, i64)> = members.iter().map(|&id| (id, stands(id))).collect();
+        let stands = |id: i64| if depth[&id] == 0 { (standing(id), in_order(id)) } else { (2, i64::MAX) };
+        let mut place: HashMap<i64, (u8, i64)> = members.iter().map(|&id| (id, stands(id))).collect();
         while let Some(&(a, b)) = ties.iter().find(|(a, b)| place[a] != place[b]) {
             let highest = place[&a].min(place[&b]);
             place.insert(a, highest);
@@ -11211,7 +11488,7 @@ mod tests {
         }
 
         let mut order = members;
-        order.sort_by_key(|&id| (place[&id], depth[&id], !ready(id), in_order(id)));
+        order.sort_by_key(|&id| (place[&id], depth[&id], standing(id), in_order(id)));
         if list {
             let mut ended: Vec<i64> = tasks.iter().map(|t| t.0).filter(|&id| !in_groups(id)).collect();
             ended.sort_by_key(|&id| in_order(id));
@@ -11220,8 +11497,22 @@ mod tests {
         order
     }
 
+    /// The dependencies a page of `ids` is to give, out of `ties`, those inside the groups: in the list all
+    /// that touch it, in a column those inside it and the first of each task's off it, up and down.
+    fn page_dependencies_by_hand(ids: &[i64], ties: &[(i64, i64)], layout: GroupedLayout) -> Vec<(i64, i64)> {
+        let on_page = |id: i64| ids.contains(&id);
+        let given = |&(at, &(task, blocker)): &(usize, &(i64, i64))| match (on_page(task), on_page(blocker)) {
+            (true, true) => true,
+            (false, false) => false,
+            _ if layout == GroupedLayout::List => true,
+            (true, false) => !ties[..at].iter().any(|&(t, b)| t == task && !on_page(b)),
+            (false, true) => !ties[..at].iter().any(|&(t, b)| b == blocker && !on_page(t)),
+        };
+        ties.iter().enumerate().filter(given).map(|(_, tie)| *tie).collect()
+    }
+
     /// Put end to end, the pages hold every task once and in the order worked out over the whole store,
-    /// and each page gives the dependencies that touch it, however the tasks are tied.
+    /// and each page gives its dependencies, however the tasks are tied.
     #[test]
     fn the_grouped_pages_put_end_to_end_are_the_whole_order() {
         let every = Filter::default();
@@ -11231,11 +11522,13 @@ mod tests {
             (state >> 33) % sides
         };
         for ties in [0, 40, 80, 130, 200] {
-            for _ in 0..4 {
-                let statuses = ["todo", "todo", "todo", "todo", "in_progress", "blocked", "done", "rejected"];
+            // One status holds most of the tasks, so that its column goes over a page too.
+            for most in ["todo", "todo", "in_progress", "blocked"] {
+                let statuses = [most, most, most, most, "todo", "in_progress", "blocked", "done", "rejected"];
                 let tasks: Vec<(i64, &str)> =
                     (1..=130).map(|id| (id, statuses[roll(statuses.len() as u64) as usize])).collect();
                 let drafts: Vec<i64> = (1..=130).filter(|_| roll(8) == 0).collect();
+                let persons: Vec<i64> = (1..=130).filter(|_| roll(4) == 0).collect();
                 // A task waits only on one ranked before it, so nothing goes round. The rank mixes the ids up.
                 let rank = |id: i64| id * 57 % 131;
                 let mut dependencies: Vec<(i64, i64)> = Vec::new();
@@ -11250,25 +11543,20 @@ mod tests {
                 for id in &drafts {
                     e.put_record("task", *id, &[("draft", Value::Integer(1))]).unwrap();
                 }
+                for id in &persons {
+                    e.put_record("task", *id, &[("assignee_kind", text("human"))]).unwrap();
+                }
 
-                for layout in [GroupedLayout::List, GroupedLayout::Todo] {
-                    let expected = grouped_by_hand(&tasks, &dependencies, &drafts, layout);
-                    let is_tied = |id: i64| match tasks[id as usize - 1].1 {
-                        "todo" => true,
-                        "in_progress" | "blocked" => layout == GroupedLayout::List,
-                        _ => false,
-                    };
+                for layout in LAYOUTS {
+                    let expected = grouped_by_hand(&tasks, &dependencies, &drafts, &persons, layout);
+                    let is_tied = |id: i64| in_groups_of(layout, tasks[id as usize - 1].1);
+                    let tied: Vec<(i64, i64)> =
+                        dependencies.iter().copied().filter(|(a, b)| is_tied(*a) && is_tied(*b)).collect();
                     let mut read = Vec::new();
                     for offset in (0..=130).step_by(GROUPED_PAGE) {
                         let page = grouped_page(e.conn(), &grouped(&every, offset), layout, "test").unwrap();
                         assert!(page.ids.len() <= GROUPED_PAGE);
-                        let touching: Vec<(i64, i64)> = dependencies
-                            .iter()
-                            .copied()
-                            .filter(|(a, b)| is_tied(*a) && is_tied(*b))
-                            .filter(|(a, b)| page.ids.contains(a) || page.ids.contains(b))
-                            .collect();
-                        assert_eq!(pairs(&page), touching);
+                        assert_eq!(pairs(&page), page_dependencies_by_hand(&page.ids, &tied, layout));
                         read.extend(page.ids);
                     }
                     assert_eq!(read, expected, "{dependencies:?}");
@@ -11291,7 +11579,7 @@ mod tests {
             (page.ids.clone(), pairs(&page))
         };
         let todo = |q: GroupedQuery| {
-            let page = grouped_todo_page(e.conn(), &q).unwrap();
+            let page = todo_page(e.conn(), &q).unwrap();
             (page.ids.clone(), pairs(&page))
         };
 
@@ -11339,21 +11627,28 @@ mod tests {
         assert_eq!(page.ids[..2], [4, 1]);
     }
 
-    /// The first page costs SQLite about the same work whether the project has two hundred open and closed
-    /// tasks or ten thousand of each: neither step that finds the tasks reads the project through.
+    /// The first page costs SQLite about the same work whether the project has four hundred open and closed
+    /// tasks or ten thousand of each: no step that finds the tasks reads the project through. The few ready
+    /// tasks that are a person's come last in order, where looking for them takes the longest.
     #[test]
     fn a_grouped_page_costs_no_more_in_a_larger_project() {
         use std::sync::atomic::{AtomicU64, Ordering};
-        // `open` tasks tied in fours, and `ended` closed ones.
-        let steps = |open: i64, ended: i64| {
+        // `open` tasks of one status tied in fours, and `ended` closed ones.
+        let steps = |layout: GroupedLayout, open: i64, ended: i64| {
+            let status = match layout {
+                GroupedLayout::List => "todo",
+                GroupedLayout::Column(column) => column.status().as_str(),
+            };
             let mut e = StoreEngine::open_in_memory_unchecked().unwrap();
             e.conn()
                 .execute_batch(&format!(
                     "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {all})
-                     INSERT INTO task (id, title, project_id, status, order_key)
-                     SELECT i, 't', 1, CASE WHEN i <= {open} THEN 'todo' ELSE 'done' END, printf('k%09d', i) FROM n;
+                     INSERT INTO task (id, title, project_id, status, order_key, assignee_kind)
+                     SELECT i, 't', 1, CASE WHEN i <= {open} THEN '{status}' ELSE 'done' END, printf('k%09d', i),
+                         CASE WHEN i <= {open} AND i > {open} - 20 THEN 'human' END
+                     FROM n;
                      INSERT INTO task_dependency (task_id, blocked_by_id)
-                     SELECT id, id - 1 FROM task WHERE status = 'todo' AND id % 4 <> 1;",
+                     SELECT id, id - 1 FROM task WHERE status = '{status}' AND id % 4 <> 1;",
                     all = open + ended,
                 ))
                 .unwrap();
@@ -11365,15 +11660,12 @@ mod tests {
             };
             e.conn_mut().progress_handler(1, Some(each)).unwrap();
             let every = Filter::default();
-            [grouped_list_page, grouped_todo_page].map(|read| {
-                let before = taken.load(Ordering::Relaxed);
-                read(e.conn(), &grouped(&every, 0)).unwrap();
-                taken.load(Ordering::Relaxed) - before
-            })
+            grouped_page(e.conn(), &grouped(&every, 0), layout, "test").unwrap();
+            taken.load(Ordering::Relaxed)
         };
-        for (small, large) in [((200, 200), (10_000, 10_000)), ((8, 200), (8, 10_000))] {
-            let (few, many) = (steps(small.0, small.1), steps(large.0, large.1));
-            for (few, many) in few.into_iter().zip(many) {
+        for layout in LAYOUTS {
+            for (small, large) in [((400, 400), (10_000, 10_000)), ((8, 200), (8, 10_000))] {
+                let (few, many) = (steps(layout, small.0, small.1), steps(layout, large.0, large.1));
                 assert!(few > 0, "the steps are counted");
                 assert!(many <= few + few / 5, "{small:?} took {few} steps and {large:?} took {many}");
             }

@@ -2480,6 +2480,9 @@ CREATE INDEX IF NOT EXISTS task_by_project   ON task(project_id);
 -- stops at the tasks it needs, however many the project has.
 CREATE INDEX IF NOT EXISTS task_by_project_status_order ON task(project_id, status, order_key);
 CREATE INDEX IF NOT EXISTS task_by_project_order ON task(project_id, order_key);
+-- The same with the assignee ahead of the order, for the board's `todo` column, which puts a person's tasks
+-- first (`read::board_column_page`): however few they are, they are found without reading the rest.
+CREATE INDEX IF NOT EXISTS task_by_project_status_assignee_order ON task(project_id, status, assignee_kind, order_key);
 -- The tasks that carry a due day, and only those. Partial, because the question every read of it puts
 -- is about dated work — "is anything still owed a warning" (the tick's banner, `AMB-D-718`), and the
 -- warning's own windows — so the tasks with no day on them are not a smaller answer, they are no part of

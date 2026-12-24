@@ -2196,15 +2196,7 @@ pub fn decision_detail(
     let decided_by = row.decided_by_id.map(|id| Ref { id, name: row.decided_by_name.unwrap_or_default() });
     // The tasks a decision produced come out with their status attached, so that "is the work this
     // decision called for finished?" can be read from the decision's side.
-    let linked_tasks = row
-        .linked_tasks
-        .into_iter()
-        .map(|t| crate::view::LinkedTaskRef {
-            id: t.id,
-            name: t.title,
-            status: crate::model::TaskStatus::parse(&t.status).unwrap_or_default(),
-        })
-        .collect();
+    let linked_tasks = row.linked_tasks.into_iter().map(linked_task_ref).collect();
 
     Ok(crate::view::DecisionDetail {
         r#ref: crate::idref::decision(row.id),
@@ -2231,6 +2223,14 @@ pub fn decision_detail(
         created_at: Timestamp::parse_rfc3339(&row.created_at).unwrap_or_default(),
         updated_at: Timestamp::parse_rfc3339(&row.updated_at).unwrap_or_default(),
     })
+}
+
+fn linked_task_ref(row: crate::store_engine::read::LinkedTaskRow) -> crate::view::LinkedTaskRef {
+    crate::view::LinkedTaskRef {
+        id: row.id,
+        name: row.title,
+        status: crate::model::TaskStatus::parse(&row.status).unwrap_or_default(),
+    }
 }
 
 /// The SQL path of `task show`. Indexed SQL over the engine read-model
@@ -2357,6 +2357,22 @@ pub fn task_detail(
             .map(Into::into),
         created_at: Timestamp::parse_rfc3339(&row.created_at).unwrap_or_default(),
         updated_at: Timestamp::parse_rfc3339(&row.updated_at).unwrap_or_default(),
+    })
+}
+
+/// Every task one task is directly tied to by a dependency, with its status and **ended ones included**
+/// ([`crate::store_engine::read::task_dependencies`]). A read for the one task that is open in front of
+/// the reader; readiness is not derived from it. A missing task is `not_found`.
+pub fn task_dependencies(
+    conn: &rusqlite::Connection,
+    task_id: i64,
+) -> Result<crate::view::TaskDependencies> {
+    let row = crate::store_engine::read::task_dependencies(conn, task_id)
+        .map_err(crate::error::engine_on(conn))?
+        .ok_or_else(|| Error::not_found(format!("task '{task_id}' not found")))?;
+    Ok(crate::view::TaskDependencies {
+        blockers: row.blockers.into_iter().map(linked_task_ref).collect(),
+        dependents: row.dependents.into_iter().map(linked_task_ref).collect(),
     })
 }
 

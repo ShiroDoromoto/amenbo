@@ -140,15 +140,26 @@ pub struct TaskRef {
     pub name: String,
 }
 
-/// A reference to a task a decision spawned (id + title + status). It is not a plain [`TaskRef`] because
-/// it has to carry **whether that work is still outstanding**: a bare list of titles never answers "is the
-/// work this decision created finished?", and the reader can sink the done ones only if the status comes
-/// along.
+/// A reference to a task at the far end of a link (id + title + status): one a decision spawned, or one on
+/// either side of a dependency. It is not a plain [`TaskRef`] because it has to carry **whether that work
+/// is still outstanding**: a bare list of titles never answers "is the work this decision created
+/// finished?", and the reader can sink the done ones only if the status comes along.
 #[derive(Clone, Debug, Serialize)]
 pub struct LinkedTaskRef {
     pub id: i64,
     pub name: String,
     pub status: TaskStatus,
+}
+
+/// Every task one task is directly tied to by a dependency, **ended or not** — how the work is connected,
+/// which stays readable after it is finished. What is in the way *now* is a different question, answered
+/// by [`TaskDetail::blocked_by`] and [`TaskDetail::ready`].
+#[derive(Clone, Debug, Serialize)]
+pub struct TaskDependencies {
+    /// The tasks this one waits on, in the order the dependencies were made.
+    pub blockers: Vec<LinkedTaskRef>,
+    /// The tasks that wait on this one, in the same order.
+    pub dependents: Vec<LinkedTaskRef>,
 }
 
 /// A reference to a decision (id + title). The id is an integer key. `name` is `None` when the target

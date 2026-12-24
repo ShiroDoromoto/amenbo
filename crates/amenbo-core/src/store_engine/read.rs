@@ -3646,12 +3646,12 @@ pub struct DecisionDetailRow {
     pub linked_tasks: Vec<LinkedTaskRow>,
 }
 
-/// One task a decision produced, as the read surfaces list it: the link target plus its status, so "is
-/// the work this decision generated still open?" is answerable from the decision alone.
+/// One task at the far end of a link — a task a decision produced, or a task on either side of a
+/// dependency — with its status, so "is that work still open?" is answerable from this end alone.
 pub struct LinkedTaskRow {
     pub id: i64,
     pub title: String,
-    /// The task's stored status (`todo` / `in_progress` / `done` / `blocked`), parsed by the caller.
+    /// The task's stored status ([`TaskStatus`]'s spelling), parsed by the caller.
     pub status: String,
 }
 
@@ -3834,6 +3834,59 @@ fn open_blockers_of(conn: &Connection, task_ids: &[i64]) -> Result<HashMap<i64, 
         out.entry(holder.get(r)?).or_default().push((bid.get(r)?, btitle.get(r)?));
     }
     Ok(out)
+}
+
+/// Every task one task is directly tied to by a dependency, **ended or not**, each list in
+/// dependency-`id` order.
+pub struct TaskDependenciesRow {
+    /// The tasks this one waits on.
+    pub blockers: Vec<LinkedTaskRow>,
+    /// The tasks that wait on this one.
+    pub dependents: Vec<LinkedTaskRow>,
+}
+
+/// Both ends of one task's dependencies, with the status of each task named. Unlike [`open_blockers`] it
+/// keeps the ended ones, so it says how the work is connected and is no answer to whether the task is
+/// `ready`. `None` when the task does not exist.
+pub fn task_dependencies(conn: &Connection, task_id: i64) -> Result<Option<TaskDependenciesRow>> {
+    let started = std::time::Instant::now();
+    const T: col::task::Cols = col::task::ALL;
+    const D: col::task_dependency::Cols = col::task_dependency::of("d");
+    if !exists_row(conn, T.id, &Pred::eq(T.id, task_id))? {
+        return Ok(None);
+    }
+    let blockers = tasks_across_dependency(conn, D.task_id, D.blocked_by_id, task_id)?;
+    let dependents = tasks_across_dependency(conn, D.blocked_by_id, D.task_id, task_id)?;
+    let n = blockers.len() + dependents.len();
+    crate::perf::record_query("engine.task_dependencies", n, n, started.elapsed());
+    Ok(Some(TaskDependenciesRow { blockers, dependents }))
+}
+
+/// The tasks in the `far` column of the dependencies whose `near` column is `task_id`, in
+/// dependency-`id` order. Both columns are `task_dependency`'s under the alias `d`.
+fn tasks_across_dependency(
+    conn: &Connection,
+    near: Col<Int, NotNull>,
+    far: Col<Int, NotNull>,
+    task_id: i64,
+) -> Result<Vec<LinkedTaskRow>> {
+    const D: col::task_dependency::Cols = col::task_dependency::of("d");
+    const T: col::task::Cols = col::task::of("t");
+    let mut sel = Select::new();
+    let (id, title, status) = (sel.col(T.id), sel.col(T.title), sel.col(T.status));
+    let mut sql = Sql::from(&sel, D.table);
+    sql.join(T.table, same(T.id, far))
+        .push_where(Some(&Pred::eq(near, task_id)))
+        .order_by([Sort::by(D.id)]);
+    let mut stmt = conn.prepare(sql.text()).map_err(StoreEngineError::from)?;
+    let rows = stmt
+        .query_map(rusqlite::params_from_iter(sql.params()), |r| {
+            Ok(LinkedTaskRow { id: id.get(r)?, title: title.get(r)?, status: status.get(r)? })
+        })
+        .map_err(StoreEngineError::from)?
+        .collect::<rusqlite::Result<Vec<LinkedTaskRow>>>()
+        .map_err(StoreEngineError::from)?;
+    Ok(rows)
 }
 
 /// What premises a task acquired **after its current status began** — the read behind `AMB-D-366`'s
@@ -9450,6 +9503,76 @@ mod tests {
         // A store predating the column (no stamp) has no instant to compare against → no change, not an error.
         tx.set_field("task", held, "status_changed_at", Value::Null).unwrap();
         assert!(!premise_change_since(tx.conn(), held).unwrap().unwrap().any());
+    }
+
+    /// `task_dependencies` names the tasks on both ends with their status, ended ones included, in the
+    /// order the dependencies were made, and only the direct ones — while `task_detail` over the same
+    /// store still lists the open ones alone. A task tied to nothing has two empty lists, and a task that
+    /// does not exist is `not_found`.
+    #[test]
+    fn task_dependencies_keeps_ended_tasks_that_task_detail_leaves_out() {
+        use crate::model::{ActorKind, TaskStatus};
+        use crate::ops::{dependency, task};
+        use crate::ops::test_support::{mk_project, mk_task_in};
+
+        let engine = StoreEngine::open_in_memory().unwrap();
+        let tx = engine.write().unwrap();
+        let pid = mk_project(&tx, "amenbo 開発");
+        let mk = |title: &str| mk_task_in(&tx, title, Some(pid));
+
+        let (before_done, before_open, before_rejected) = (mk("先行・完了"), mk("先行・未完了"), mk("先行・却下"));
+        let held = mk("中央");
+        let (after_rejected, after_open, after_done) = (mk("後続・却下"), mk("後続・未完了"), mk("後続・完了"));
+        let (far_before, far_after, alone) = (mk("先行の先行"), mk("後続の後続"), mk("つながり無し"));
+
+        // Made in an order that is not the tasks' own id order, so the two cannot be confused.
+        for blocker in [before_rejected, before_done, before_open] {
+            dependency::add(&tx, held, blocker, None).unwrap();
+        }
+        for dependent in [after_done, after_open, after_rejected] {
+            dependency::add(&tx, dependent, held, None).unwrap();
+        }
+        dependency::add(&tx, before_open, far_before, None).unwrap();
+        dependency::add(&tx, far_after, after_open, None).unwrap();
+        for (id, status) in [
+            (before_done, TaskStatus::Done),
+            (before_rejected, TaskStatus::Rejected),
+            (after_done, TaskStatus::Done),
+            (after_rejected, TaskStatus::Rejected),
+        ] {
+            task::set_status(&tx, id, status, ActorKind::Ai).unwrap();
+        }
+
+        let got = crate::query::task_dependencies(tx.conn(), held).unwrap();
+        let listed = |tasks: &[crate::view::LinkedTaskRef]| {
+            tasks.iter().map(|t| (t.id, t.name.clone(), t.status)).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            listed(&got.blockers),
+            vec![
+                (before_rejected, "先行・却下".to_string(), TaskStatus::Rejected),
+                (before_done, "先行・完了".to_string(), TaskStatus::Done),
+                (before_open, "先行・未完了".to_string(), TaskStatus::Todo),
+            ]
+        );
+        assert_eq!(
+            listed(&got.dependents),
+            vec![
+                (after_done, "後続・完了".to_string(), TaskStatus::Done),
+                (after_open, "後続・未完了".to_string(), TaskStatus::Todo),
+                (after_rejected, "後続・却下".to_string(), TaskStatus::Rejected),
+            ]
+        );
+
+        let detail = task_detail(tx.conn(), held).unwrap().unwrap();
+        assert_eq!(detail.blocked_by.iter().map(|(id, _)| *id).collect::<Vec<_>>(), vec![before_open]);
+        assert_eq!(detail.blocks.iter().map(|(id, _)| *id).collect::<Vec<_>>(), vec![after_open]);
+
+        let none = crate::query::task_dependencies(tx.conn(), alone).unwrap();
+        assert!(none.blockers.is_empty() && none.dependents.is_empty());
+
+        let missing = crate::query::task_dependencies(tx.conn(), 9999).unwrap_err();
+        assert!(matches!(missing, crate::error::Error::NotFound(_)), "{missing:?}");
     }
 
     /// `task_card_rows` reads a page of cards in one query per part, and each card it gives back is the

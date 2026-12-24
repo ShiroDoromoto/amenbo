@@ -41,8 +41,7 @@
 //
 // Key convention (QueryKey = an array of primitives; the first element is the namespace, and targeted
 // invalidation narrows on that prefix):
-//   ["taskPage", projectId, filter, sort, limit, offset, ids, pin]  one page of a list/timeline, or the board's closed column
-//   ["boardPage", projectId, filter, ids, pin]            the first cards of the board's open columns, with their totals
+//   ["taskPage", projectId, filter, sort, limit, offset, ids, pin]  one page of a list/board/timeline
 //   ["taskDueSpan", projectId, filter, ids]               the first and the last day matching tasks are due
 //   ["taskDueDays", projectId, filter, from, to, ids, pin]  each day's total and first tasks, for the calendar
 //   ["taskSearch", projectId, text]                       the ids a word search found
@@ -149,7 +148,6 @@ export const SCOPE_WATCHERS: Readonly<Record<string, readonly string[]>> = {
   // A page of cards, each with its classification, narrowed by the project's axes among the rest. The axes,
   // their values and the assignments all fold to "tasks".
   taskPage: ["tasks"],
-  boardPage: ["tasks"],
   taskDueSpan: ["tasks"],
   taskDueDays: ["tasks"],
   // The ids a word search found: a task written, commented on or filed elsewhere may match now, or no longer.

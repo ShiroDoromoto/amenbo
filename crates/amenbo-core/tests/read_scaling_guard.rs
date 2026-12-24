@@ -195,8 +195,7 @@ fn assert_calendar_rows_are_capped(small: &Seeded, big: &Seeded) {
 
 /// Guard 8 — a **grouped page** reads one page of tasks and the dependencies it is drawn from, however many
 /// tasks and dependencies the project holds. Its stores are its own ([`common::seed_grouped`]), because
-/// the open tasks of the shared one do not grow. A column is read with its cards, as the board reads it.
-/// What grows with the store is a column's total.
+/// the open tasks of the shared one do not grow. What grows with the store is a column's total.
 #[test]
 fn a_grouped_page_reads_the_same_rows_as_the_store_grows() {
     use amenbo_core::model::TaskStatus;
@@ -227,14 +226,9 @@ fn a_grouped_page_reads_the_same_rows_as_the_store_grows() {
                 let seeded = common::seed_grouped(open, column.status(), tied);
                 let read = common::run_grouped(&seeded, "", |conn, q| board_column_page(conn, q, column));
                 assert_eq!(read.total, open, "{column:?} {tied:?}: the total counts the whole column");
-                let cards = common::run_card_rows(&seeded, &read.page.ids);
-                (read.page, cards)
+                read.page
             };
-            let label = format!("{column:?} {tied:?}");
-            let ((few, few_cards), (many, many_cards)) = (read(SMALL / 2), read(BIG / 2));
-            assert_capped(&label, &few, &many);
-            assert_eq!(few_cards.0, GROUPED_PAGE, "{label}: every task of the page has its card");
-            assert_eq!(many_cards, few_cards, "{label}: the cards and blockers read grew with the store");
+            assert_capped(&format!("{column:?} {tied:?}"), &read(SMALL / 2), &read(BIG / 2));
         }
     }
 }

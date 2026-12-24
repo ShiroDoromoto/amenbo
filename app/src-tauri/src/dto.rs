@@ -664,7 +664,7 @@ pub struct Snapshot {
     /// `ai_name`.
     pub(crate) roster: Vec<ActorDto>,
     pub(crate) projects: Vec<ProjectDto>,
-    // Tasks and decisions are not carried here in full. Lists come from `task_page`, `board_page` and
+    // Tasks and decisions are not carried here in full. Lists come from `task_page` and
     // `decision_page`, and single records from `tasks_by_ids` / `decisions_by_ids` — each fetching
     // only the window it needs (bounded memory).
     pub(crate) activity: Vec<ActivityItemDto>,
@@ -775,31 +775,6 @@ pub struct TaskDependencyEndsDto {
     pub(crate) task_id: i64,
     #[ts(type = "number")]
     pub(crate) blocked_by_id: i64,
-}
-
-/// What `board_page` returns: the board's three open columns.
-#[derive(Serialize, TS)]
-#[ts(export, export_to = "../../src/bindings/bindings.ts")]
-#[serde(rename_all = "camelCase")]
-pub struct BoardPageDto {
-    pub(crate) todo: BoardColumnDto,
-    pub(crate) in_progress: BoardColumnDto,
-    pub(crate) blocked: BoardColumnDto,
-}
-
-/// One open column of the board.
-#[derive(Serialize, TS)]
-#[ts(export, export_to = "../../src/bindings/bindings.ts")]
-#[serde(rename_all = "camelCase")]
-pub struct BoardColumnDto {
-    /// The first of its cards, 50 at most, in the order they are drawn.
-    pub(crate) tasks: Vec<TaskCardDto>,
-    /// How many tasks the column holds, given or not.
-    pub(crate) total: usize,
-    /// The dependencies between the column's own tasks that its lines are drawn from: every one between two
-    /// of `tasks`, and for a task tied to others past them, one that says so. Empty where the board is
-    /// narrowed.
-    pub(crate) dependencies: Vec<TaskDependencyEndsDto>,
 }
 
 /// One task of the inbox: its card, when it last came to the human (RFC3339 UTC; `null` when neither its

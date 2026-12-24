@@ -41,7 +41,8 @@
 //
 // Key convention (QueryKey = an array of primitives; the first element is the namespace, and targeted
 // invalidation narrows on that prefix):
-//   ["taskPage", projectId, filter, sort, limit, offset, ids, pin]  one page of a list/board
+//   ["taskPage", projectId, filter, sort, limit, offset, ids, pin]  one page of a list/board/timeline
+//   ["taskDueSpan", projectId, filter, ids]               the first and the last day matching tasks are due
 //   ["taskSearch", projectId, text]                       the ids a word search found
 //   ["smartView", viewId, page, pageSize, me]             one page of a smart view
 //   ["task", id]                                          a single task
@@ -143,6 +144,7 @@ export function recheckSetupAgain(): void {
  */
 export const SCOPE_WATCHERS: Readonly<Record<string, readonly string[]>> = {
   taskPage: ["tasks"],
+  taskDueSpan: ["tasks"],
   // The ids a word search found: a task written, commented on or filed elsewhere may match now, or no longer.
   taskSearch: ["tasks"],
   smartView: ["tasks"],

@@ -5066,6 +5066,12 @@ dependents: Array<LinkedTaskRefDto>, };
 export type TaskDimensionAssignmentDto = { dimensionId: number, valueId: number, };
 
 /**
+ * What `task_due_span` returns: the first and the last day (`YYYY-MM-DD`) the matching tasks are due.
+ * A deadline at an instant counts as the reader's day it falls on.
+ */
+export type TaskDueSpanDto = { first: string, last: string, };
+
+/**
  * What `task_page` returns: the task cards on the page, plus the total number of matches before
  * paging. The front end sizes its pager or virtual scroller from `total_matched` and draws only the
  * window in `tasks` (it never holds them all).

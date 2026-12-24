@@ -22,7 +22,7 @@ import { addDays, compareDue, scheduleDay } from "./calendar";
 import { DUE_OVERDUE, DUE_TODAY, DUE_TOMORROW, DUE_WINDOWS, type DueCounts } from "./due";
 import { isClosed } from "./status";
 import type { Schedule, TaskCard } from "../mock/types";
-import type { ArchivedProjectDto, AttachmentDto, DecisionCommentDto, MadeInDto, SearchHitDto, SearchResultDto, TaskCommitDto, TaskDependenciesDto, TaskPageDto, DecisionPageDto, RefTargetDto } from "../bindings/bindings";
+import type { ArchivedProjectDto, AttachmentDto, DecisionCommentDto, MadeInDto, SearchHitDto, SearchResultDto, TaskCommitDto, TaskDependenciesDto, TaskDueSpanDto, TaskPageDto, DecisionPageDto, RefTargetDto } from "../bindings/bindings";
 
 // "Today" for the browser mock only. On the Tauri path core's today() resolves due:today, so this is unused.
 const TODAY = "2026-06-21";
@@ -104,6 +104,35 @@ export function useHeldTaskPage(q: TaskPageQuery): TaskPage {
   if (data) held.current = { scope, page: data };
   else if (error !== undefined || held.current?.scope !== scope) held.current = null;
   return held.current?.page ?? NO_TASKS;
+}
+
+/** Fetch the days the matching tasks are due between, whatever page is up. `null` when none has a due. */
+async function fetchTaskDueSpan(q: Pick<TaskPageQuery, "projectId" | "filter" | "ids">): Promise<TaskDueSpanDto | null> {
+  if (inTauri()) {
+    return invoke<TaskDueSpanDto | null>("task_due_span", {
+      projectId: q.projectId ?? null, filter: q.filter ?? "", ids: q.ids ?? null,
+    });
+  }
+  const days = mockTaskPage(q).tasks.flatMap((t) => (t.due ? [scheduleDay(t.due)] : [])).sort();
+  return days.length > 0 ? { first: days[0], last: days[days.length - 1] } : null;
+}
+
+/**
+ * Subscribing hook around {@link fetchTaskDueSpan}. `undefined` until the first answer arrives; from then on the
+ * last answer stands until the next one, within one project, as {@link useHeldTaskPage}'s does.
+ */
+export function useHeldTaskDueSpan(
+  q: Pick<TaskPageQuery, "projectId" | "filter" | "ids">,
+): TaskDueSpanDto | null | undefined {
+  const { data, error } = useQuery<TaskDueSpanDto | null>(
+    ["taskDueSpan", q.projectId ?? null, q.filter ?? "", q.ids?.join(",") ?? null],
+    () => fetchTaskDueSpan(q),
+  );
+  const scope = q.projectId ?? null;
+  const held = useRef<{ scope: number | null; span: TaskDueSpanDto | null } | null>(null);
+  if (data !== undefined) held.current = { scope, span: data };
+  else if (error !== undefined || held.current?.scope !== scope) held.current = null;
+  return held.current?.span;
 }
 
 /**
@@ -196,11 +225,11 @@ export function useDecisionSearchIds(
  *
  * A card carries no comment body (only the count), no label and no attachment name, so a client-side
  * substring match reaches two of the five faces the word index carries. The typed text therefore goes to
- * `task_search` — the same match the read-model runs — and comes back as ids: the list hands them to
- * `task_page` ({@link TaskPageQuery.ids}), and the other views narrow the tasks they hold by them. It goes
- * as a term rather than through the page's filter expression: the grammar carries no words at all, and could
- * not carry a phrase if it did — it splits on whitespace, so everything after the first word would be dropped
- * (`AMB-D-449`).
+ * `task_search` — the same match the read-model runs — and comes back as ids: the list and the timeline hand
+ * them to `task_page` ({@link TaskPageQuery.ids}), and the other views narrow the tasks they hold by them. It
+ * goes as a term rather than through the page's filter expression: the grammar carries no words at all, and
+ * could not carry a phrase if it did — it splits on whitespace, so everything after the first word would be
+ * dropped (`AMB-D-449`).
  *
  * The three states, and the error, are exactly {@link useDecisionSearchIds}'s — see there.
  */
@@ -789,6 +818,7 @@ function mockDueMatches(due: Schedule | null, value: string): boolean {
   const day = due ? scheduleDay(due) : "";
   switch (value) {
     case "none": return !day;
+    case "any": return !!day;
     case "today": return day === TODAY;
     case "tomorrow": return day === addDays(TODAY, 1);
     case "overdue": return !!day && day < TODAY;
@@ -811,8 +841,8 @@ function mockMatches(t: TaskCard, q: TaskPageQuery): boolean {
       // `done:` asks whether the task is **closed**, not whether it was carried out (`AMB-D-397`).
       case "done": if (isClosed(t.status) !== (value === "true")) return false; break;
       // The mock's day arms, read against the fixtures' fixed TODAY: the three the due view asks for, and
-      // the "no day at all" one. An arm left unhandled would silently match everything, which reads on
-      // screen as a badge counting the whole backlog.
+      // the timeline's two, "any day" and "no day at all". An arm left unhandled would silently match
+      // everything, which reads on screen as a badge counting the whole backlog.
       case "due": if (!mockDueMatches(t.due, value)) return false; break;
       case "priority": if (!anyOf(value, (v) => (t.priority ?? "none") === v)) return false; break;
       case "assignee": if (!anyOf(value, (v) => assigneeIs(t, v))) return false; break;

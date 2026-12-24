@@ -21,6 +21,8 @@
 #![allow(dead_code)] // each consumer (bench / guard) uses a different subset of these helpers.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use amenbo_core::model::{
@@ -30,6 +32,7 @@ use amenbo_core::model::{
 use amenbo_core::store_engine::{self, StoreEngine};
 use amenbo_core::query::Filter;
 use amenbo_core::time::{self, Timestamp};
+use rusqlite::trace::{TraceEvent, TraceEventCodes};
 
 /// Size of the fixed hot carve-out — the set the selective reads (mailbox list, decisions) match,
 /// regardless of N. Above [`amenbo_core::perf::COMPLEXITY_MIN_ROWS`]'s noise floor would defeat the
@@ -526,6 +529,37 @@ pub fn run_calendar(s: &Seeded) -> Vec<store_engine::DayTasks> {
     store_engine::first_tasks_by_due_day(s.engine.conn(), &q, from, to).unwrap()
 }
 
+/// Put every bulk task in the inbox: open, and on the human. Each was created by the AI and carries one of
+/// its comments already.
+pub fn move_the_bulk_into_the_inbox(s: &Seeded) {
+    s.engine
+        .conn()
+        .execute_batch(
+            "UPDATE task SET status = 'todo', completed_at = NULL, assignee_kind = 'human', assigned_at = created_at \
+             WHERE status = 'done';",
+        )
+        .unwrap();
+}
+
+/// Archive every task the human is on.
+pub fn archive_the_inbox(s: &Seeded) {
+    s.engine
+        .conn()
+        .execute_batch("INSERT INTO inbox_archive (task_id) SELECT id FROM task WHERE assignee_kind = 'human';")
+        .unwrap();
+}
+
+/// Read the first page of the inbox, asking for no limit of its own.
+pub fn run_inbox(s: &Seeded) -> store_engine::read::InboxPage {
+    store_engine::read::inbox_page(s.engine.conn(), amenbo_core::reach::Reach::All, usize::MAX, 0).unwrap()
+}
+
+/// Read the first page of the inbox's archive, asking for no limit of its own.
+pub fn run_inbox_archive(s: &Seeded) -> store_engine::read::InboxArchivedPage {
+    store_engine::read::inbox_archived_page(s.engine.conn(), amenbo_core::reach::Reach::All, usize::MAX, 0)
+        .unwrap()
+}
+
 /// Run the **count-only** `list_task_ids` read once — an unfiltered, project-scoped query with
 /// `limit 0`, the shape `task_count_assigned` uses to fetch just a badge total (no page rows). It
 /// matches the whole project, so `total_matched` ≈ N while the page is empty; returns its
@@ -547,6 +581,38 @@ pub fn run_count_only_list(s: &Seeded) -> (usize, usize) {
     };
     let page = store_engine::list_task_ids(s.engine.conn(), &q).unwrap();
     (page.total_matched, page.ids.len())
+}
+
+/// Count the tasks on each value of the first axis ([`store_engine::read::dimension_value_task_count`]),
+/// and beside each count how many rows SQLite handed back for it.
+pub fn run_value_counts(s: &mut Seeded) -> Vec<(usize, usize)> {
+    let rows = Arc::new(AtomicUsize::new(0));
+    let stepped = rows.clone();
+    s.engine
+        .conn_mut()
+        .trace_v2(
+            TraceEventCodes::SQLITE_TRACE_ROW,
+            Some(move |_: TraceEvent<'_>| {
+                stepped.fetch_add(1, Ordering::SeqCst);
+            }),
+        )
+        .unwrap();
+    let counts = (0..VALUES_PER_AXIS)
+        .map(|value| {
+            rows.store(0, Ordering::SeqCst);
+            let count = store_engine::read::dimension_value_task_count(
+                s.engine.conn(),
+                s.project_id,
+                axis_id(0),
+                value_id(0, value),
+            )
+            .unwrap();
+            (count, rows.load(Ordering::SeqCst))
+        })
+        .collect();
+    // The store is shared with the timed guards, so the hook does not outlive the counting.
+    s.engine.conn_mut().trace_v2(TraceEventCodes::empty(), None::<fn(TraceEvent<'_>)>).unwrap();
+    counts
 }
 
 /// Run the **whole word search** ([`amenbo_core::query::search`]) once for one term. The term is the

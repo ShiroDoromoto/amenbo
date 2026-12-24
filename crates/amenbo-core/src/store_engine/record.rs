@@ -176,6 +176,7 @@ pub fn task(t: &Task) -> Record {
                 ("draft", bv(t.draft)),
                 ("created_by_kind", kov(&t.created_by_kind)),
                 ("assignee_kind", kov(&t.assignee_kind)),
+                ("assigned_at", tsov(&t.assigned_at)),
                 ("start_on", dov(&t.start.and_then(|s| s.on()))),
                 ("due_on", dov(&t.due.and_then(|s| s.on()))),
                 ("start_at", tsov(&t.start.and_then(|s| s.at()))),

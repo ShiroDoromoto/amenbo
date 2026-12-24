@@ -3495,6 +3495,24 @@ export type HookOfferDto = {
 cmd: string, };
 
 /**
+ * One task of the inbox: its card, when it last came to the human (RFC3339 UTC; `null` when neither its
+ * assignment nor a comment of the AI's is dated), and whether the AI has commented since this device last
+ * looked at it.
+ */
+export type InboxItemDto = { task: TaskCardDto, triggeredAt: string | null, unread: boolean, };
+
+/**
+ * What `inbox_page` returns: the tasks on the page, and how many the whole inbox holds.
+ */
+export type InboxPageDto = { items: Array<InboxItemDto>, total: number, };
+
+/**
+ * What `inbox_standing` returns: how many tasks the inbox holds, and the ids of those this device has yet
+ * to raise a notification for.
+ */
+export type InboxStandingDto = { total: number, arrivals: Array<number>, };
+
+/**
  * **A place on the ledger a run's pane sends the reader to** (`AMB-T-5539`): one automation's build
  * screen, with the box the run stopped at pressed where there is one, or — with no automation named —
  * the project's automations on the tab the run is listed on, or — with an axis named — the project's

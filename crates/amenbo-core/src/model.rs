@@ -406,6 +406,11 @@ pub struct Task {
     /// assignee is one of exactly two facets, human or ai; `None` means unassigned.
     #[serde(default)]
     pub assignee_kind: Option<ActorKind>,
+    /// When the present assignee was put on the task — overwritten as the assignee changes, and `None` while
+    /// nobody is on it. Assigning the facet already there does not move it. `None` as well for a task
+    /// assigned before the column was there whose assignment the activity ledger no longer held.
+    #[serde(default)]
+    pub assigned_at: Option<Timestamp>,
     /// When it starts, as a day or an instant (`AMB-D-1082`). Carried as the two keys the columns are
     /// named, `start_on` and `start_at`, of which at most one holds a value.
     #[serde(flatten, with = "schedule_wire::start")]

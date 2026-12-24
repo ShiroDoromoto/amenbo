@@ -4,7 +4,7 @@ import { errText, formatNumber, isErr, t, tf, tn } from "../core/i18n";
 import { asTyped, isEnterSubmit } from "../core/keys";
 import { useSingleFlight } from "../core/singleFlight";
 import { confirmDialog } from "../core/dialog";
-import { fetchProjectDimensionAssignments, fetchSequentialHeld, setDimensionValueClosed } from "../core/mutations";
+import { fetchDimensionValueTaskCount, fetchSequentialHeld, setDimensionValueClosed } from "../core/mutations";
 import { pushNotice } from "../core/notice";
 import { useStore } from "../store/store";
 import { todayStr } from "../core/calendar";
@@ -387,7 +387,7 @@ function ValueRow({ value, store, projectId, dimensionId, required, siblings, or
     // they go before it asks whether to delete — and only where there are any. The count is read at
     // the press rather than held: what it decides is one dialog, and a number kept since the panel
     // opened could have moved under it.
-    if (required && (await countOnValue(projectId, dimensionId, value.id)) > 0) {
+    if (required && (await fetchDimensionValueTaskCount(projectId, dimensionId, value.id)) > 0) {
       setMoveTo(0);
       return;
     }
@@ -527,14 +527,6 @@ function ValueRow({ value, store, projectId, dimensionId, required, siblings, or
       )}
     </div>
   );
-}
-
-/** How many tasks on this project answer the axis with this value — the count core refuses a removal
- * over. Outside Tauri the read answers nothing, which reads as an unclassified value and leaves the
- * mock panel on its plain confirm. */
-async function countOnValue(projectId: number, dimensionId: number, valueId: number): Promise<number> {
-  const rows = await fetchProjectDimensionAssignments(projectId, dimensionId);
-  return rows.filter((r) => r.valueId === valueId).length;
 }
 
 // One end of a period. An empty `<input type="date">` is drawn by the webview with **today** as a faint placeholder,

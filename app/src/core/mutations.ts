@@ -2132,6 +2132,17 @@ export async function fetchProjectDimensionAssignments(
   });
 }
 
+/** How many tasks on this project answer the axis with this value — the count core refuses a required
+ * axis's value removal over. Outside Tauri it is 0, which leaves the mock panel on its plain confirm. */
+export async function fetchDimensionValueTaskCount(
+  projectId: number,
+  dimensionId: number,
+  valueId: number,
+): Promise<number> {
+  if (!inTauri()) return 0;
+  return invoke<number>("dimension_value_task_count", { projectId, dimensionId, valueId });
+}
+
 /** Retract a comment posted by mistake (hard delete, attachments and all). */
 export async function removeComment(commentId: number, taskId: number): Promise<void> {
   if (!inTauri()) return;

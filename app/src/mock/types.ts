@@ -30,14 +30,14 @@ export type Schedule = ScheduleDto;
 export type Placement = PlacementDto;
 
 /**
- * A task card. The wire part is the generated `TaskCardDto` (core always sends every field). The last two are
- * **client-only** and core never sends them: the inbox trigger time (`triggeredAt` = when the activity that put it in
- * the inbox last happened, RFC3339 UTC), and the unread dot for things addressed to you (`unread`).
+ * A task card. The wire part is the generated `TaskCardDto` (core always sends every field). The last two are the
+ * **inbox's alone**: core sends them beside the card (`InboxItemDto`) and `core/reads` folds them onto it — the inbox
+ * trigger time (`triggeredAt` = when the activity that put it in the inbox last happened, RFC3339 UTC), and the unread
+ * dot for things addressed to you (`unread`).
  */
 export type TaskCard = TaskCardDto & {
   triggeredAt?: string | null;
   unread?: boolean;            // Inbox: whether an unread comment addressed to you remains (drives the unread dot only)
-  unseen?: boolean;            // Inbox source C: this device entered it after last viewing it (or never) — notification only, no dot
 };
 
 export type Project = ProjectDto;

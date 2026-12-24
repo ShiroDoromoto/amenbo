@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import { tf } from "../core/i18n";
 import { Icon } from "./Icon";
 
-/** Rows per page. The small views (today, inbox) effectively fit on a single one. */
+/** Rows per page. */
 export const PAGE_SIZE = 50;
 
 /**

@@ -88,7 +88,7 @@ pub const ON_WORKER: &[&str] = &[
     "automation_launch_role_hold", "automation_launch_role_release",
     "store_signature", "version_status", "check_updates_fresh",
     "activity_page", "changes_since", "change_cursor", "task_activity", "task_page", "task_due_span",
-    "task_search", "tasks_by_ids",
+    "task_due_days", "task_search", "tasks_by_ids",
     "decision_page", "decision_search", "search", "decisions_by_ids", "resolve_ref", "task_add",
     "task_finish_creating", "task_status", "task_done", "task_reject", "task_delete", "comment_add",
     "comment_remove", "comment_edit", "decision_comments", "decision_comment_add",

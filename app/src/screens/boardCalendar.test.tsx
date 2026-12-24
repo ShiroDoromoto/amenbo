@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // The board's calendar reads the month it shows and the head of the undated, never the project whole. What
-// these guard is the question sent to core — the span of days on the grid, the filters and the search's ids
-// written into both reads — and what the bucket under the grid says of the tasks it did not read.
+// these guard is the question sent to core — the days on the grid, the filters and the search's ids handed to
+// both reads — and what a day and the bucket under the grid say of the tasks that were not read.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,7 +14,13 @@ type PageArgs = {
   ids: number[] | null; pin: number | null;
 };
 
+type DaysArgs = {
+  projectId: number | null; filter: string; from: string; to: string; ids: number[] | null; pin: number | null;
+};
+
 const hoisted = vi.hoisted(() => ({
+  /** Every grid of days asked of core, in order. */
+  askedDays: [] as DaysArgs[],
   /** Every page asked of core, in order. */
   asked: [] as PageArgs[],
   /** What a word search finds. */
@@ -32,22 +38,31 @@ vi.mock("../core/ipc", async (importOriginal) => ({
     if (cmd === "project_bound_folders") {
       return [{ id: 1, path: "/repo", exists: true, mismatch: null, legacy: false, pointerMissing: false, foreign: null }];
     }
+    const day = (tk: TaskCard) => (tk.due?.kind === "day" ? tk.due.day : null);
+    const matching = (q: PageArgs | DaysArgs) => {
+      const status = /status:(\S+)/.exec(q.filter)?.[1].split(",");
+      const undated = /due:none/.test(q.filter);
+      return hoisted.tasks
+        .filter((tk) => !status || status.includes(tk.status))
+        .filter((tk) => !undated || day(tk) === null)
+        .filter((tk) => q.ids === null || q.ids.includes(tk.id) || tk.id === q.pin);
+    };
+    if (cmd === "task_due_days") {
+      const q = args as DaysArgs;
+      hoisted.askedDays.push(q);
+      if (hoisted.gate) await hoisted.gate;
+      const matched = matching(q);
+      const days = [...new Set(matched.map(day))].filter((d): d is string => d !== null && q.from <= d && d <= q.to);
+      return days.sort().map((d) => {
+        const due = matched.filter((tk) => day(tk) === d);
+        return { day: d, total: due.length, first: due.slice(0, 3) };
+      });
+    }
     if (cmd !== "task_page") return [];
     const q = args as PageArgs;
     hoisted.asked.push(q);
     if (hoisted.gate && q.limit !== 0) await hoisted.gate;
-    const status = /status:(\S+)/.exec(q.filter)?.[1].split(",");
-    const span = /due:(\S+)\.\.(\S+)/.exec(q.filter);
-    const undated = /due:none/.test(q.filter);
-    const day = (tk: TaskCard) => (tk.due?.kind === "day" ? tk.due.day : null);
-    const matched = hoisted.tasks
-      .filter((tk) => !status || status.includes(tk.status))
-      .filter((tk) => !undated || day(tk) === null)
-      .filter((tk) => {
-        const d = day(tk);
-        return !span || (d !== null && span[1] <= d && d <= span[2]);
-      })
-      .filter((tk) => q.ids === null || q.ids.includes(tk.id) || tk.id === q.pin);
+    const matched = matching(q);
     const end = q.limit === null ? undefined : q.offset + q.limit;
     return { tasks: matched.slice(q.offset, end), totalMatched: matched.length, offset: q.offset, limit: q.limit };
   },
@@ -83,8 +98,8 @@ import { __queryCache } from "../core/query";
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 // The grids the two months draw: whole weeks, so each reaches into its neighbours.
-const JULY = "due:2026-06-28..2026-08-01";
-const AUGUST = "due:2026-07-26..2026-09-05";
+const JULY = { from: "2026-06-28", to: "2026-08-01" };
+const AUGUST = { from: "2026-07-26", to: "2026-09-05" };
 /** How many undated tasks the bucket lays out. */
 const CAP = 24;
 const UNDATED = CAP + 6;
@@ -146,6 +161,7 @@ beforeEach(() => {
   // The cache outlives a mount, and a page another test read would be painted without being asked for.
   (__queryCache as unknown as Map<string, unknown>).clear();
   hoisted.asked = [];
+  hoisted.askedDays = [];
   hoisted.found = [];
   hoisted.gate = null;
   hoisted.tasks = [
@@ -173,11 +189,19 @@ describe("the board's calendar view", () => {
   it("reads the days on the grid and the head of the undated, and never the project whole", async () => {
     await open();
 
-    expect(rowsAsked().map((q) => [q.filter, q.sort, q.limit])).toEqual([
-      [JULY, "order", null],
-      ["due:none", "order", CAP],
-    ]);
+    expect(hoisted.askedDays).toEqual([{ projectId: 1, filter: "", ...JULY, ids: null, pin: null }]);
+    expect(rowsAsked().map((q) => [q.filter, q.sort, q.limit])).toEqual([["due:none", "order", CAP]]);
     expect(onGrid()).toEqual(["first day", "mid month", "last day"]);
+    expect(container.querySelector(".cal__grid .cal__more")).toBeNull();
+  });
+
+  it("counts the tasks of a day it did not read", async () => {
+    hoisted.tasks = [...Array(10)].map((_, n) => card(3001 + n, `D${n + 1}`, "2026-07-15"));
+    await open();
+
+    expect(onGrid()).toEqual(["D1", "D2", "D3"]);
+    expect([...container.querySelectorAll(".cal__grid .cal__more")].map((e) => e.textContent))
+      .toEqual([tf("cal.more", { n: 7 })]);
   });
 
   it("counts the undated it did not read", async () => {
@@ -199,12 +223,14 @@ describe("the board's calendar view", () => {
   it("reads the next month when turned to it, and keeps what is up until it arrives", async () => {
     await open();
     hoisted.asked = [];
+    hoisted.askedDays = [];
     let answer = () => {};
     hoisted.gate = new Promise<void>((r) => { answer = () => r(); });
 
     nextMonth();
     await settle();
-    expect(rowsAsked().map((q) => q.filter)).toEqual([AUGUST]);
+    expect(hoisted.askedDays).toMatchObject([AUGUST]);
+    expect(rowsAsked()).toEqual([]);
     expect(onGrid()).toEqual(["last day"]);
     expect(undated().length).toBe(CAP);
 
@@ -216,12 +242,14 @@ describe("the board's calendar view", () => {
   it("asks core for the filters in both reads", async () => {
     await open();
     hoisted.asked = [];
+    hoisted.askedDays = [];
 
     click(header.querySelector(".filtertoggle"));
     click([...container.querySelectorAll(".filterpanel .filterchip")].find((b) => b.textContent === statusLabel("todo")));
     await settle();
 
-    expect(rowsAsked().map((q) => q.filter)).toEqual([`${JULY} status:todo`, "due:none status:todo"]);
+    expect(hoisted.askedDays).toMatchObject([{ ...JULY, filter: "status:todo" }]);
+    expect(rowsAsked().map((q) => q.filter)).toEqual(["due:none status:todo"]);
     expect(onGrid()).toEqual(["first day", "last day"]);
   });
 
@@ -231,16 +259,15 @@ describe("the board's calendar view", () => {
     type("1004");
     await settle();
 
-    expect(rowsAsked().slice(-2)).toMatchObject([
-      { filter: JULY, ids: [1003, 2002], pin: 1004 },
-      { filter: "due:none", ids: [1003, 2002], pin: 1004 },
-    ]);
+    expect(hoisted.askedDays.slice(-1)[0]).toMatchObject({ ...JULY, ids: [1003, 2002], pin: 1004 });
+    expect(rowsAsked().slice(-1)[0]).toMatchObject({ filter: "due:none", ids: [1003, 2002], pin: 1004 });
     expect(onGrid()).toEqual(["mid month", "last day"]);
     expect(undated()).toEqual(["U2"]);
 
     hoisted.found = [];
     type("見つからない語");
     await settle();
+    expect(hoisted.askedDays.slice(-1)[0]).toMatchObject({ ids: [], pin: null });
     expect(rowsAsked().slice(-1)[0]).toMatchObject({ ids: [], pin: null });
     expect(onGrid()).toEqual([]);
     expect(container.querySelector(".cal__nodue")).toBeNull();

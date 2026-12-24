@@ -1,6 +1,6 @@
-// The pure logic behind the calendar and timeline views. Everything that needs no DOM — bucketing by date,
-// building the month grid, laying out the gantt axis — lives here, so that the `.tsx` side (CalendarView,
-// TimelineView) computes none of it. A start or a due is a calendar day or an instant (`Schedule`);
+// The pure logic behind the calendar and timeline views. Everything that needs no DOM — building the
+// month grid, laying out the gantt axis — lives here, so that the `.tsx` side (CalendarView, TimelineView)
+// computes none of it. A start or a due is a calendar day or an instant (`Schedule`);
 // wherever it is cut by day it is read as the reader's own calendar day (`scheduleDay`), and day arithmetic on
 // those days runs on the UTC epoch to keep it out of the timezone's reach (no off-by-one from a local DST shift
 // or offset).
@@ -112,12 +112,6 @@ export function monthMatrix(year: number, month: number, weekStart = 0): string[
   return weeks;
 }
 
-// The `due:` token that asks core for the tasks due on the days a month grid draws, both ends included.
-export function gridDueToken(weeks: string[][]): string {
-  const days = weeks.flat();
-  return `due:${days[0]}..${days[days.length - 1]}`;
-}
-
 // Where a date stands relative to today. Tomorrow is a step of its own because the colour ladder needs it:
 // a day that has come is a stop (nothing but doing the work moves it), and the last day it can still be
 // heeded is the one before — see `--c-due-*` in styles/tokens.css.
@@ -130,19 +124,6 @@ export function dueKind(due: Schedule, today: string, now: number = Date.now()):
   if (d < today) return "overdue";
   if (d === today) return "today";
   return d === addDays(today, 1) ? "tomorrow" : "future";
-}
-
-// The reader's due day (`YYYY-MM-DD`) → the tasks due on it. Tasks with no due date are left out.
-export function groupByDue(tasks: TaskCard[]): Map<string, TaskCard[]> {
-  const m = new Map<string, TaskCard[]>();
-  for (const t of tasks) {
-    if (!t.due) continue;
-    const key = scheduleDay(t.due);
-    const arr = m.get(key);
-    if (arr) arr.push(t);
-    else m.set(key, [t]);
-  }
-  return m;
 }
 
 // ───────────────────────── Timeline (gantt) ─────────────────────────

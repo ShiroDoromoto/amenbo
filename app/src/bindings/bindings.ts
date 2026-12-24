@@ -5084,6 +5084,12 @@ dependents: Array<LinkedTaskRefDto>, };
 export type TaskDimensionAssignmentDto = { dimensionId: number, valueId: number, };
 
 /**
+ * One day of what `task_due_days` returns: the day (`YYYY-MM-DD`), how many matching tasks are due on
+ * it, and the cards of the first few. A day with no task is not among the answers.
+ */
+export type TaskDueDayDto = { day: string, total: number, first: Array<TaskCardDto>, };
+
+/**
  * What `task_due_span` returns: the first and the last day (`YYYY-MM-DD`) the matching tasks are due.
  * A deadline at an instant counts as the reader's day it falls on.
  */

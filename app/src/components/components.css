@@ -791,6 +791,43 @@ button.feed__target:hover { color: var(--c-accent); }
    concepts apart. */
 .row__actions { flex: none; display: inline-flex; align-items: center; gap: var(--s-2); }
 
+/* The lines that join the board's list view (`app/src/screens/ListRowLines.tsx`), in a margin left of the rows. The
+   margin is as wide on every row of a page (`--lines-w`), so the statuses and the titles line up. */
+.row--lined { position: relative; padding-left: calc(var(--s-4) + var(--lines-w) + var(--s-4)); }
+/* Over the row's underline as well, so a line meets its other half in the next row. */
+.lanes {
+  position: absolute; left: var(--s-4); top: 0; bottom: calc(-1 * var(--border-w));
+  pointer-events: none;
+}
+/* The lines stop at the edge of the dot, so a dot that is a ring stays empty over whatever ground the row has.
+   A curve is drawn on past the row and cut here, where the next row's half takes over. The cut is 1px past the row,
+   in padding that leaves the lines' own scale alone: rows that start on a fraction of a pixel have their underline
+   and this box rounded apart, and a cut at the edge itself would let the underline show through the line. */
+.lanes__lines {
+  display: block; box-sizing: content-box; width: 100%; height: 100%; margin: -1px 0; padding: 1px 0;
+  overflow: visible; clip-path: inset(0);
+  -webkit-mask-image: radial-gradient(circle at var(--lane-x) 50%, transparent 5px, #000 5.5px);
+  mask-image: radial-gradient(circle at var(--lane-x) 50%, transparent 5px, #000 5.5px);
+}
+/* No row to meet past the ends of a page, so the lines stop at the list's own edge there. The last row cuts them with
+   its margin's box, which is rounded as the underline is. */
+.row--lined:first-child .lanes__lines { clip-path: inset(1px 0 0); }
+.row--lined:last-child .lanes { overflow: hidden; }
+.lanes__lines path { fill: none; stroke: var(--c-edge); stroke-width: 2px; vector-effect: non-scaling-stroke; }
+/* `--c-edge` falls under 3:1 on the ground of the selected row, so the lines take a stronger grey there. */
+.row--selected .lanes__lines path { stroke: var(--c-text-muted); }
+.lanes__dot {
+  position: absolute; left: calc(var(--lane-x) - 6px); top: calc(50% - 6px);
+  width: 12px; height: 12px; border-radius: 50%; border: 2px solid;
+}
+.lanes__dot--ready { color: var(--c-accent); background: currentColor; }
+.lanes__dot--progress { color: var(--c-progress); background: currentColor; }
+.lanes__dot--stop { color: var(--c-stop); }
+.lanes__dot--heed { color: var(--c-heed); }
+.lanes__dot--done { color: var(--c-done); background: currentColor; }
+.lanes__dot--rejected { color: var(--c-text-muted); background: currentColor; }
+.row__morelines { flex: none; white-space: nowrap; }
+
 /* ---------- settings ---------- */
 .settings { padding: var(--s-4); max-width: 720px; display: flex; flex-direction: column; gap: var(--s-4); }
 .settings__section { background: var(--c-surface-pic) var(--c-surface); border: var(--border-w) var(--border-style) var(--c-rule); border-radius: var(--r-md); padding: var(--s-3); }

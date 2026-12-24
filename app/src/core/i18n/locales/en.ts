@@ -298,6 +298,7 @@ const ui = {
   "board.seeClosedInList": "See all {n} closed in a list",
   "board.rejectedCount": "{n} rejected",
   "board.seeMoreInList": "See {n} more in a list",
+  "board.moreLines": "Other lines: {n}",
   "board.notFound": "Project not found",
   "cal.today": "Today", "cal.prevMonth": "Previous month", "cal.nextMonth": "Next month",
   "cal.noDue": "No due date ({n})", "cal.empty": "No tasks with a due date",

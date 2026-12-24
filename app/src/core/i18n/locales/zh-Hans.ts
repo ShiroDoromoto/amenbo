@@ -280,6 +280,7 @@ export const zhHans: Translation = {
     "board.seeClosedInList": "在列表中查看全部 {n} 项已结束",
     "board.rejectedCount": "已否决 {n} 项",
     "board.seeMoreInList": "在列表中再查看 {n} 项",
+    "board.moreLines": "另 {n} 条线",
     "board.notFound": "找不到该项目",
     "cal.today": "今天", "cal.prevMonth": "上个月", "cal.nextMonth": "下个月",
     "cal.noDue": "无到期日（{n}）", "cal.empty": "没有带到期日的任务",

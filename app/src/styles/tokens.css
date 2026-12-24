@@ -151,11 +151,13 @@
   --c-on-done: #ffffff;
   --c-on-ai: #ffffff;
 
-  /* status — one colour, for the one status that is said in colour. A task's status is read off
-     the word in its select (`StatusSelect`), not off a tint, so todo, in progress and blocked have
-     nothing to colour; `done` does, because a done task is marked as done wherever it is listed
-     (`.donetext`, the timeline's closed bar) without the word being there to read. */
+  /* status — two colours, for the two statuses that are said in one of their own. A task's status is
+     read off the word in its select (`StatusSelect`), not off a tint. `done` has a colour because a
+     done task is marked as done wherever it is listed (`.donetext`, the timeline's closed bar)
+     without the word being there to read, and `progress` because the dots of the list view tell a
+     task in progress from one that can be started. The other dots take the accent and the ladder. */
   --c-done: #217a48;
+  --c-progress: #2f62cf;
 
   /* decision status — the three steps a decision reaches, each standing on the family that already
      says that step: a writing still open is a heed, one that was settled went through, and one that
@@ -345,6 +347,7 @@
   --c-on-ai: #2a1245;
 
   --c-done: #46c97e;
+  --c-progress: #8aaef5;
 
   /* The same thirteen, lifted onto the dark ground. `variable` follows the body text, as it does
      on the light side — most of a file is variables, and colouring them would colour everything. */

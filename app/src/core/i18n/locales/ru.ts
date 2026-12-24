@@ -285,6 +285,7 @@ export const ru: Translation = {
     "board.seeClosedInList": "Показать все {n} закрытых списком",
     "board.rejectedCount": "отклонено: {n}",
     "board.seeMoreInList": "Показать ещё {n} списком",
+    "board.moreLines": "Другие линии: {n}",
     "board.notFound": "Проект не найден",
     "cal.today": "Сегодня", "cal.prevMonth": "Предыдущий месяц", "cal.nextMonth": "Следующий месяц",
     "cal.noDue": "Без срока ({n})", "cal.empty": "Задач со сроком нет",

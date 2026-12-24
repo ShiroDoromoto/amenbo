@@ -5078,6 +5078,11 @@ blockers: Array<LinkedTaskRefDto>,
 dependents: Array<LinkedTaskRefDto>, };
 
 /**
+ * One dependency between two tasks: `taskId` waits on `blockedById`.
+ */
+export type TaskDependencyEndsDto = { taskId: number, blockedById: number, };
+
+/**
  * One task × dimension assignment (`valueId` is set on the `dimensionId` axis). A card carries its own
  * and the detail pane reads them for the task it shows — one row per assignment, so a multi-select axis
  * (`AMB-D-826`) answers with several rows naming the same `dimensionId`.
@@ -5113,7 +5118,12 @@ offset: number,
 /**
  * The limit that was applied (page size). None means no cap — everything from `offset` on.
  */
-limit: number | null, };
+limit: number | null, 
+/**
+ * The dependencies between open tasks with at least one end on the page; the other end may be on
+ * another page. Given for the `list` sort alone, and only where nothing narrows it.
+ */
+dependencies: Array<TaskDependencyEndsDto>, };
 
 /**
  * A reference to a task (id + title). The id is an integer key.

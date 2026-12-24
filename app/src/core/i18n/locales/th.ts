@@ -282,6 +282,7 @@ export const th: Translation = {
     "board.seeClosedInList": "ดูรายการที่ปิดแล้วทั้ง {n} รายการในแบบรายการ",
     "board.rejectedCount": "ตีตก {n}",
     "board.seeMoreInList": "ดูอีก {n} รายการในแบบรายการ",
+    "board.moreLines": "เส้นอื่น: {n}",
     "board.notFound": "ไม่พบโปรเจกต์",
     "cal.today": "วันนี้", "cal.prevMonth": "เดือนก่อน", "cal.nextMonth": "เดือนถัดไป",
     "cal.noDue": "ไม่มีกำหนดส่ง ({n})", "cal.empty": "ไม่มีงานที่มีกำหนดส่ง",

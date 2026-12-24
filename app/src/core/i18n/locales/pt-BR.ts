@@ -285,6 +285,7 @@ export const ptBR: Translation = {
     "board.seeClosedInList": "Ver as {n} encerradas em uma lista",
     "board.rejectedCount": "{n} recusadas",
     "board.seeMoreInList": "Ver mais {n} em uma lista",
+    "board.moreLines": "Outras linhas: {n}",
     "board.notFound": "Projeto não encontrado",
     "cal.today": "Hoje", "cal.prevMonth": "Mês anterior", "cal.nextMonth": "Próximo mês",
     "cal.noDue": "Sem prazo ({n})", "cal.empty": "Nenhuma tarefa com prazo",

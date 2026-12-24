@@ -282,6 +282,7 @@ export const vi: Translation = {
     "board.seeClosedInList": "Xem cả {n} mục đã đóng trong danh sách",
     "board.rejectedCount": "{n} bị bác",
     "board.seeMoreInList": "Xem {n} mục nữa trong danh sách",
+    "board.moreLines": "Đường khác: {n}",
     "board.notFound": "Không thấy dự án",
     "cal.today": "Hôm nay", "cal.prevMonth": "Tháng trước", "cal.nextMonth": "Tháng sau",
     "cal.noDue": "Không có hạn ({n})", "cal.empty": "Không có việc nào có hạn",

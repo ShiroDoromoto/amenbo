@@ -285,6 +285,7 @@ export const uk: Translation = {
     "board.seeClosedInList": "Переглянути всі {n} закритих у списку",
     "board.rejectedCount": "відхилено: {n}",
     "board.seeMoreInList": "Переглянути ще {n} у списку",
+    "board.moreLines": "Інші лінії: {n}",
     "board.notFound": "Проєкт не знайдено",
     "cal.today": "Сьогодні", "cal.prevMonth": "Попередній місяць", "cal.nextMonth": "Наступний місяць",
     "cal.noDue": "Без терміну ({n})", "cal.empty": "Завдань із терміном немає",

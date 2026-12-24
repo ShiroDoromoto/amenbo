@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { dataAdapter } from "../mock/adapter";
 import { useStore } from "../store/store";
@@ -8,7 +8,7 @@ import {
 } from "../components/atoms";
 import { isClosed, STATUS_COLUMNS } from "../core/status";
 import { Pager, usePageOffset, usePageWindow } from "../components/Pager";
-import { useHeldTaskPage, useTaskPage, useTaskSearchIds, type TaskPage } from "../core/reads";
+import { NO_TASKS, useHeldTaskPage, useTaskPage, useTaskSearchIds, type TaskPage } from "../core/reads";
 import { asTyped, isEnterSubmit } from "../core/keys";
 import { useSingleFlightPerKey } from "../core/singleFlight";
 import { FirstLoop } from "../components/FirstLoop";
@@ -33,6 +33,8 @@ import { BOARD_FLIP, useBoardFlip } from "./boardFlip";
 import { BOARD_COLUMN_CAP } from "./boardLayout";
 import { chainColumn, chainStep, type ChainLink } from "./boardChains";
 import { cardChips, type CardChip } from "./cardChips";
+import { listLines } from "./listChains";
+import { linesWidth, ListRowLines } from "./ListRowLines";
 import { ErrorNote } from "../components/ErrorNote";
 import { Icon } from "../components/Icon";
 
@@ -59,7 +61,6 @@ const DONE_COLUMN_CAP = 20;
 // What the closed column draws: its first cards, and the two counts its head carries — the done as the
 // column's count, and the rejected beside it (`AMB-D-397`).
 type ClosedColumn = { cards: TaskCard[]; done: number; rejected: number };
-const NO_PAGE: TaskPage = { tasks: [], totalMatched: 0 };
 // For the columns that are not chained: the closed one, which stays newest completion first, and every column
 // while a filter or a search narrows the board.
 const NO_LINKS: ReadonlyMap<number, ChainLink> = new Map();
@@ -254,7 +255,7 @@ export function BoardScreen({
     : count);
   const wanted = (st: Status) => !sel.status?.length || sel.status.includes(st);
   const closed = closedFromHeads(
-    wanted("done") ? doneHead : NO_PAGE, wanted("rejected") ? rejectedHead : NO_PAGE, pinnedId,
+    wanted("done") ? doneHead : NO_TASKS, wanted("rejected") ? rejectedHead : NO_TASKS, pinnedId,
   );
   // What each card draws of its classification (the rule itself is `cardChips`), from the values the cards
   // came with. Memoised, and keyed on identities that only a write or another read moves, so the cards' own
@@ -264,12 +265,12 @@ export function BoardScreen({
     [projectDims, openRead.tasks, doneHead.tasks, rejectedHead.tasks],
   );
   // Whether a filter or a search is on. A task between two others may then be hidden, and a line drawn over what
-  // is left would read as though nothing else joined them, so the columns are not chained.
+  // is left would read as though nothing else joined them, so neither the columns nor the list draws any.
   const narrowed = filter !== "" || rawQ !== "";
-  // view=list (the flat list) is read a page at a time: the filter chips, the ids the search found and the
-  // pinned task all go to core, and the total comes back beside the rows. The pager resets to the first page
-  // when the project, the view, the filters or the search change. While another view is up the read is the
-  // count `projectSize` already asks for.
+  // view=list is read a page at a time, in the order core lays it out in (`sort: "list"`): the filter chips, the
+  // ids the search found and the pinned task all go to core, and the total comes back beside the rows. The pager
+  // resets to the first page when the project, the view, the filters or the search change. While another view is
+  // up the read is the count `projectSize` already asks for.
   // These are Hooks, so they have to sit above the early-return guard below: if the open project is deleted
   // and `project` flips defined→undefined, the number of Hooks must stay the same (Rules of Hooks — a
   // violation throws during render and blacks out the screen). dims above is null-safe through
@@ -278,12 +279,15 @@ export function BoardScreen({
   const listRead = useHeldTaskPage(
     listing
       ? {
-          projectId, filter, sort: "order",
+          projectId, filter, sort: "list",
           limit: listAt.pageSize, offset: listAt.offset, ...searched,
         }
       : count,
   );
   const listPager = usePageWindow(listAt, listRead.totalMatched);
+  // `narrowed` is asked here too: the rows still up from before a search began come with their dependencies.
+  const rowLines = listLines(listRead.tasks.map((t) => t.id), narrowed ? [] : listRead.dependencies);
+  const rowLinesWidth = linesWidth(rowLines);
   // The one standing notice this board carries (`AMB-D-535`). Every candidate answers for itself whether
   // it has something to say, and the ordering — which of them wins when more than one does — is
   // `pickBoardNotice`'s alone.
@@ -502,19 +506,24 @@ export function BoardScreen({
 
       {view === "list" && (
         <>
-          <div className="list">
+          <div className="list" style={{ "--lines-w": `${rowLinesWidth}px` } as CSSProperties}>
             {/* The row is a div, not a button: it carries the status control, and a select may not nest inside a button. */}
-            {listRead.tasks.map((t) => (
-              <div key={t.id} className={`row ${t.id === selectedTaskId ? "row--selected" : ""}`} onClick={() => onSelectTask(t.id)} role="button" data-pane-select>
+            {listRead.tasks.map((t, row) => (
+              <div key={t.id} className={`row row--lined ${t.id === selectedTaskId ? "row--selected" : ""}`} onClick={() => onSelectTask(t.id)} role="button" data-pane-select>
+                <ListRowLines task={t} lines={rowLines[row]} width={rowLinesWidth} />
                 <span className="row__status"><StatusSelect id={t.id} status={t.status} onStatus={store.setStatus} premiseChange={t.premiseChange} draft={t.draft} /></span>
                 <span className={`row__title ${isClosed(t.status) ? "row__title--closed" : ""}`}>{t.title}</span>
                 <span className="row__spacer" />
+                {rowLines[row].hidden > 0 && (
+                  <span className="meta row__morelines">{tf("board.moreLines", { n: rowLines[row].hidden })}</span>
+                )}
                 <BlockedChips task={t} />
                 <PremiseChangedChip task={t} />
                 <TaskRoleChip projectId={t.projectId} roleId={t.roleId} />
                 {t.assignee && <FacetAvatar actor={t.assignee} />}
                 <PriorityDot priority={t.priority} />
                 <DueChip due={t.due} />
+                <TaskIdChip id={t.id} />
               </div>
             ))}
           </div>

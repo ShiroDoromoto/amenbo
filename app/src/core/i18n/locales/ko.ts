@@ -279,6 +279,7 @@ export const ko: Translation = {
     "board.seeClosedInList": "끝난 {n}건을 목록에서 모두 보기",
     "board.rejectedCount": "기각 {n}건",
     "board.seeMoreInList": "{n}건 더 목록에서 보기",
+    "board.moreLines": "외 {n}개 선",
     "board.notFound": "프로젝트를 찾을 수 없습니다",
     "cal.today": "오늘", "cal.prevMonth": "이전 달", "cal.nextMonth": "다음 달",
     "cal.noDue": "기한 없음({n})", "cal.empty": "기한이 있는 작업이 없습니다",

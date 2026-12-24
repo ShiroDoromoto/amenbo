@@ -280,6 +280,7 @@ export const hi: Translation = {
     "board.seeClosedInList": "बंद हुए सभी {n} सूची में देखें",
     "board.rejectedCount": "{n} अस्वीकृत",
     "board.seeMoreInList": "बाकी {n} सूची में देखें",
+    "board.moreLines": "अन्य रेखाएँ: {n}",
     "board.notFound": "प्रोजेक्ट नहीं मिला",
     "cal.today": "आज", "cal.prevMonth": "पिछला महीना", "cal.nextMonth": "अगला महीना",
     "cal.noDue": "कोई समय-सीमा नहीं ({n})", "cal.empty": "समय-सीमा वाला कोई काम नहीं",

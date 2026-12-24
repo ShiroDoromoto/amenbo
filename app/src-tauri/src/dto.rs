@@ -761,6 +761,20 @@ pub struct TaskPageDto {
     pub(crate) offset: usize,
     /// The limit that was applied (page size). None means no cap — everything from `offset` on.
     pub(crate) limit: Option<usize>,
+    /// The dependencies between open tasks with at least one end on the page; the other end may be on
+    /// another page. Given for the `list` sort alone, and only where nothing narrows it.
+    pub(crate) dependencies: Vec<TaskDependencyEndsDto>,
+}
+
+/// One dependency between two tasks: `taskId` waits on `blockedById`.
+#[derive(Serialize, TS)]
+#[ts(export, export_to = "../../src/bindings/bindings.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct TaskDependencyEndsDto {
+    #[ts(type = "number")]
+    pub(crate) task_id: i64,
+    #[ts(type = "number")]
+    pub(crate) blocked_by_id: i64,
 }
 
 /// One task of the inbox: its card, when it last came to the human (RFC3339 UTC; `null` when neither its

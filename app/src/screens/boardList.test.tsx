@@ -3,6 +3,9 @@
 // project held more tasks than SQLite takes variables, so what these guard is the question sent to core — a
 // limit on every read, the offset of the page, the filters and the search's ids written into it — and what
 // stays on the screen while the next answer is on its way.
+//
+// They also hold what is drawn left of the rows: a dot on each, and the lines between the tasks that wait on each
+// other, which go away while anything narrows the list. Where the lines run is `listChains.test.ts`'s.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,9 +13,10 @@ import { PAGE_SIZE } from "../components/Pager";
 import { statusLabel, tf } from "../core/i18n";
 import { tasks as fixtures } from "../mock/data";
 import type { TaskCard } from "../mock/types";
+import type { TaskDependencyEndsDto } from "../bindings/bindings";
 
 type PageArgs = {
-  projectId: number | null; filter: string; limit: number | null; offset: number;
+  projectId: number | null; filter: string; sort: string; limit: number | null; offset: number;
   ids: number[] | null; pin: number | null;
 };
 
@@ -25,6 +29,8 @@ const hoisted = vi.hoisted(() => ({
   found: [] as number[],
   /** The project's tasks, in list order. */
   tasks: [] as TaskCard[],
+  /** What joins them, given with every page that holds an end, whether or not the page was narrowed. */
+  dependencies: [] as TaskDependencyEndsDto[],
   /** While set, no page of rows is answered until it resolves; the counts still are. */
   gate: null as Promise<void> | null,
 }));
@@ -49,7 +55,10 @@ vi.mock("../core/ipc", async (importOriginal) => ({
       .filter((t) => q.ids === null || q.ids.includes(t.id) || t.id === q.pin)
       .sort((a, b) => Number(b.id === q.pin) - Number(a.id === q.pin));
     const end = q.limit === null ? undefined : q.offset + q.limit;
-    return { tasks: matched.slice(q.offset, end), totalMatched: matched.length, offset: q.offset, limit: q.limit };
+    const tasks = matched.slice(q.offset, end);
+    const shown = new Set(tasks.map((t) => t.id));
+    const dependencies = hoisted.dependencies.filter((d) => shown.has(d.taskId) || shown.has(d.blockedById));
+    return { tasks, totalMatched: matched.length, offset: q.offset, limit: q.limit, dependencies };
   },
 }));
 
@@ -110,6 +119,8 @@ async function open(projectId = 1) {
 }
 
 const titles = () => [...container.querySelectorAll(".list .row__title")].map((e) => e.textContent);
+/** How many halves of a line each row draws: one up and one down where a line passes it. */
+const halves = () => [...container.querySelectorAll(".list .lanes")].map((e) => e.querySelectorAll("path").length);
 const pagerInfo = () => container.querySelector(".pager__info")?.textContent;
 /** The pages of rows asked for; a `limit: 0` read is a count and carries none. */
 const pagesAsked = () => hoisted.asked.filter((q) => q.limit !== 0);
@@ -141,6 +152,7 @@ beforeEach(() => {
   hoisted.searched = [];
   hoisted.found = [];
   hoisted.gate = null;
+  hoisted.dependencies = [];
   hoisted.tasks = [...Array(TOTAL)].map((_, n) => ({
     ...fixtures[0], id: 1001 + n, title: `T${n + 1}`, projectId: 1, status: n === 0 ? "done" as const : "todo" as const,
   }));
@@ -163,7 +175,7 @@ describe("the board's list view", () => {
     expect(titles().length).toBe(PAGE_SIZE);
     expect(pagerInfo()).toContain(range(1, PAGE_SIZE));
     expect(hoisted.asked.filter((q) => q.limit === null)).toEqual([]);
-    expect(pagesAsked().map((q) => [q.limit, q.offset])).toEqual([[PAGE_SIZE, 0]]);
+    expect(pagesAsked().map((q) => [q.sort, q.limit, q.offset])).toEqual([["list", PAGE_SIZE, 0]]);
   });
 
   it("keeps the rows and the pager up until the next page arrives", async () => {
@@ -262,5 +274,89 @@ describe("the board's list view", () => {
     await open(2);
     expect(titles()).toEqual([]);
     expect(pagesAsked().map((q) => [q.projectId, q.offset])).toEqual([[2, 0]]);
+  });
+
+  it("draws the rows in the order core gave, with a dot on each and a line between those that wait", async () => {
+    hoisted.dependencies = [{ taskId: 1003, blockedById: 1002 }];
+    await open();
+
+    expect(titles().slice(0, 4)).toEqual(["T1", "T2", "T3", "T4"]);
+    expect(halves().slice(0, 4)).toEqual([0, 1, 1, 0]);
+    expect(container.querySelectorAll(".list .lanes__dot").length).toBe(PAGE_SIZE);
+    expect(container.querySelector(".list .lanes__dot")!.className).toContain("lanes__dot--done");
+  });
+
+  it("carries a straight line past the edge between two rows from both sides", async () => {
+    hoisted.dependencies = [{ taskId: 1003, blockedById: 1002 }];
+    await open();
+
+    const [leaving, reaching] = [...container.querySelectorAll(".list .lanes path")].map((p) =>
+      p.getAttribute("d")!.match(/-?[\d.]+/g)!.map(Number));
+    expect(leaving[leaving.length - 1]).toBeGreaterThan(100);
+    expect(reaching[1]).toBeLessThan(0);
+  });
+
+  it("draws a line that changes lane as one curve that both rows carry past the edge between them", async () => {
+    hoisted.dependencies = [{ taskId: 1003, blockedById: 1002 }, { taskId: 1004, blockedById: 1002 }];
+    await open();
+
+    const curves = [...container.querySelectorAll(".list .lanes")].slice(1, 3).map((lanes) =>
+      [...lanes.querySelectorAll("path")].map((p) => p.getAttribute("d")!).filter((d) => d.includes("C")));
+    expect(curves.map((c) => c.length)).toEqual([1, 1]);
+    const [leaving, reaching] = curves.map(([d]) => d.match(/-?[\d.]+/g)!.map(Number));
+    expect(leaving[leaving.length - 1]).toBeGreaterThan(100);
+    expect(reaching).toEqual(leaving.map((n, i) => (i % 2 === 1 ? n - 100 : n)));
+  });
+
+  it("runs a line off the end of a page and on from the top of the next", async () => {
+    hoisted.dependencies = [{ taskId: 1001 + PAGE_SIZE, blockedById: 1000 + PAGE_SIZE }];
+    await open();
+    expect(halves().slice(-2)).toEqual([0, 1]);
+
+    next();
+    await settle();
+    expect(titles()[0]).toBe(`T${PAGE_SIZE + 1}`);
+    expect(halves().slice(0, 2)).toEqual([1, 0]);
+  });
+
+  it("draws no line while a filter, a word or a number narrows the list, and draws them again after", async () => {
+    hoisted.dependencies = [{ taskId: 1003, blockedById: 1002 }];
+    await open();
+    const lines = () => halves().reduce((sum, n) => sum + n, 0);
+    expect(lines()).toBe(2);
+
+    hoisted.found = [1002, 1003];
+    for (const text of ["配色", "1003"]) {
+      type(text);
+      expect(lines()).toBe(0);
+      await settle();
+      expect(titles().length).toBe(2);
+      expect(lines()).toBe(0);
+      expect(container.querySelectorAll(".list .lanes__dot").length).toBe(2);
+    }
+    type("");
+    await settle();
+    expect(lines()).toBe(2);
+
+    click(header.querySelector(".filtertoggle"));
+    click([...container.querySelectorAll(".filterpanel .filterchip")].find((b) => b.textContent === statusLabel("todo")));
+    await settle();
+    expect(titles()[0]).toBe("T2");
+    expect(lines()).toBe(0);
+  });
+
+  it("says how many lines it leaves out where more than five run side by side", async () => {
+    hoisted.dependencies = [...Array(7)].map((_, n) => ({ taskId: 1003 + n, blockedById: 1002 }));
+    await open();
+    const left = [...container.querySelectorAll(".list .row")].map((e) => e.querySelector(".row__morelines")?.textContent);
+    expect(left[0]).toBeUndefined();
+    expect(left[1]).toBe(tf("board.moreLines", { n: 2 }));
+    expect(left[8]).toBe(tf("board.moreLines", { n: 1 }));
+    expect(left[9]).toBeUndefined();
+  });
+
+  it("ends each row with the task's number", async () => {
+    await open();
+    expect(container.querySelector(".list .row")!.lastElementChild!.textContent).toBe("AMB-T-1001");
   });
 });

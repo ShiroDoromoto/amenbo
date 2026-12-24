@@ -282,6 +282,7 @@ export const id: Translation = {
     "board.seeClosedInList": "Lihat semua {n} yang ditutup dalam daftar",
     "board.rejectedCount": "{n} ditolak",
     "board.seeMoreInList": "Lihat {n} lagi dalam daftar",
+    "board.moreLines": "Garis lain: {n}",
     "board.notFound": "Proyek tidak ditemukan",
     "cal.today": "Hari ini", "cal.prevMonth": "Bulan sebelumnya", "cal.nextMonth": "Bulan berikutnya",
     "cal.noDue": "Tanpa tenggat ({n})", "cal.empty": "Tidak ada tugas bertenggat",

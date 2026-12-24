@@ -280,6 +280,7 @@ export const nl: Translation = {
     "board.seeClosedInList": "Bekijk alle {n} gesloten items in een lijst",
     "board.rejectedCount": "{n} afgewezen",
     "board.seeMoreInList": "Bekijk {n} meer in een lijst",
+    "board.moreLines": "Andere lijnen: {n}",
     "board.notFound": "Project niet gevonden",
     "cal.today": "Vandaag", "cal.prevMonth": "Vorige maand", "cal.nextMonth": "Volgende maand",
     "cal.noDue": "Geen deadline ({n})", "cal.empty": "Geen taken met een deadline",

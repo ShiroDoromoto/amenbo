@@ -67,6 +67,7 @@ fn hot_reads_stay_o_result_as_the_store_grows() {
     assert_count_only_read_not_flagged(&big);
     assert_search_terms_reach_only_the_hot_carve_out(&small, &big);
     assert_search_hits_carry_their_standing(&big);
+    assert_calendar_rows_are_capped(&small, &big);
 
     // Wall-clock guards: only meaningful at the full 10k, so reserved for the heavy tier.
     #[cfg(feature = "scale-heavy")]
@@ -165,6 +166,21 @@ fn assert_search_hits_carry_their_standing(big: &Seeded) {
             hit.r#ref,
             standing.labels
         );
+    }
+}
+
+/// Guard 7 — the **calendar** names a fixed number of tasks however many are due in its grid. Every day
+/// holds more than it names at both sizes, so the read stands at its ceiling at `SMALL` already; what
+/// grows with the store is the count it gives beside them.
+fn assert_calendar_rows_are_capped(small: &Seeded, big: &Seeded) {
+    use amenbo_core::store_engine::{DUE_DAYS_MAX, DUE_DAY_FIRST};
+    for (seeded, bulk) in [(small, SMALL), (big, BIG)] {
+        let days = common::run_calendar(seeded);
+        let named: usize = days.iter().map(|d| d.first.len()).sum();
+        let total: usize = days.iter().map(|d| d.total).sum();
+        assert_eq!(days.len() as i64, DUE_DAYS_MAX, "every day of the grid holds a task at N={bulk}");
+        assert_eq!(named as i64, DUE_DAYS_MAX * DUE_DAY_FIRST, "the calendar's rows moved at N={bulk}");
+        assert_eq!(total, bulk, "the days' totals count every task due in the grid");
     }
 }
 

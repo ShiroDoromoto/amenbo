@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use amenbo_core::model::{
     ActorKind, Database, Decision, DecisionStatus, Dimension, DimensionValue, Priority, Project,
-    Task, TaskComment, TaskDimensionValue, TaskStatus, View,
+    Schedule, Task, TaskComment, TaskDimensionValue, TaskStatus, View,
 };
 use amenbo_core::store_engine::{self, StoreEngine};
 use amenbo_core::query::Filter;
@@ -50,6 +50,12 @@ pub const HOT_TERM_SCAN: &str = "qz";
 /// The **index** half of [`HOT_TERM_SCAN`]: long enough for the trigram index to answer it. Sharing no
 /// characters with the short one, so a search for either reaches the hot titles by its own path alone.
 pub const HOT_TERM_INDEX: &str = "wombat";
+
+/// The first of the days the bulk tasks are due on, [`store_engine::DUE_DAYS_MAX`] of them in a row — a
+/// calendar's whole grid, every day of it holding more tasks the larger the store.
+pub fn first_due_day() -> chrono::NaiveDate {
+    chrono::NaiveDate::from_ymd_opt(2026, 3, 1).unwrap()
+}
 
 /// How many axes every seeded task is filed on — the one-to-many the search collapses after its page is
 /// settled (`AMB-D-567`). Two, because a single label per task would read like one more column on the
@@ -233,8 +239,8 @@ pub fn seed(bulk: usize) -> Seeded {
 
     // Bulk background: done + unassigned, with one comment each. These grow with N and must NOT be
     // touched by the selective hot reads (done ⇒ excluded by the `status:todo,in_progress` index; the comment
-    // feeds the store-wide activity read the bench observes). A direct `TaskComment` push is O(1), so
-    // the loop stays O(N).
+    // feeds the store-wide activity read the bench observes). Their deadlines go round the days of one
+    // calendar grid. A direct `TaskComment` push is O(1), so the loop stays O(N).
     for i in 0..bulk {
         let id = push_task(db, pid, idx, format!("bulk #{i}"), Priority::Low);
         idx += 1;
@@ -243,6 +249,8 @@ pub fn seed(bulk: usize) -> Seeded {
             let t = db.tasks.last_mut().unwrap();
             t.status = TaskStatus::Done;
             t.completed_at = Some(now);
+            let day = first_due_day() + chrono::Duration::days(i as i64 % store_engine::DUE_DAYS_MAX);
+            t.due = Some(Schedule::Day(day));
         }
         db.task_comments.push(TaskComment {
             id: (i + 1) as i64,
@@ -332,6 +340,27 @@ pub fn run_board_list(s: &Seeded) -> (usize, usize) {
     };
     let page = store_engine::list_task_ids(s.engine.conn(), &q).unwrap();
     (page.total_matched, page.ids.len())
+}
+
+/// Run the calendar read ([`store_engine::first_tasks_by_due_day`]) once over the whole grid the bulk is
+/// due in.
+pub fn run_calendar(s: &Seeded) -> Vec<store_engine::DayTasks> {
+    let filter = Filter::parse("", time::today()).unwrap();
+    let q = store_engine::TaskQuery {
+        reach: amenbo_core::reach::Reach::All,
+        project_id: Some(s.project_id),
+        filter: &filter,
+        ids: None,
+        pin: None,
+        sort: "order",
+        today: time::today(),
+        now: time::Timestamp::now(),
+        limit: None,
+        offset: None,
+    };
+    let from = first_due_day();
+    let to = from + chrono::Duration::days(store_engine::DUE_DAYS_MAX - 1);
+    store_engine::first_tasks_by_due_day(s.engine.conn(), &q, from, to).unwrap()
 }
 
 /// Run the **count-only** `list_task_ids` read once — an unfiltered, project-scoped query with

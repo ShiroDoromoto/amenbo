@@ -286,9 +286,9 @@ pub struct TaskQuery<'a> {
     /// an **empty** slice is a search that found nothing, and matches nothing. Any number of ids may be
     /// given: they are bound as one value.
     pub ids: Option<&'a [i64]>,
-    /// The task named by its number: let in beside `ids`, and put first in a page of ids whatever the
-    /// sort. The reach, the project and the filter hold it like any other task, and without `ids` it
-    /// changes the order alone.
+    /// The task named by its number: let in beside `ids`, and put first in a page of ids, or in its day
+    /// ([`first_tasks_by_due_day`]), whatever the sort. The reach, the project and the
+    /// filter hold it like any other task, and without `ids` it changes the order alone.
     pub pin: Option<i64>,
     /// Sort key: `order|due|priority|created|title`, optional leading `-` for descending.
     pub sort: &'a str,
@@ -527,9 +527,8 @@ fn page_ids(conn: &Connection, q: &TaskQuery, pred: Option<&Pred>) -> Result<Vec
     let mut sel = Select::new();
     let id = sel.col(T.id);
     let mut page = from_tasks(&sel, q);
-    let pinned = q.pin.map(|pin| Sort::expr(format!("{} = {pin}", T.id.to_sql())).desc());
     page.push_where(pred)
-        .order_by(pinned.into_iter().chain(order_by(q.sort)?))
+        .order_by(pinned_first(q).into_iter().chain(order_by(q.sort)?))
         .limit(q.limit.map(|n| n as i64).unwrap_or(-1))
         .offset(q.offset.unwrap_or(0) as i64);
 
@@ -540,6 +539,102 @@ fn page_ids(conn: &Connection, q: &TaskQuery, pred: Option<&Pred>) -> Result<Vec
         .collect::<rusqlite::Result<Vec<i64>>>()
         .map_err(StoreEngineError::from)?;
     Ok(ids)
+}
+
+/// The key that puts the pinned task ahead of the sort, when `q` pins one.
+fn pinned_first(q: &TaskQuery) -> Option<Sort> {
+    q.pin.map(|pin| Sort::expr(format!("{} = {pin}", T.id.to_sql())).desc())
+}
+
+/// How many days [`first_tasks_by_due_day`] answers for at once — the six weeks a month's grid can draw.
+pub const DUE_DAYS_MAX: i64 = 42;
+/// How many tasks of one day [`first_tasks_by_due_day`] names.
+pub const DUE_DAY_FIRST: i64 = 3;
+
+/// **The tasks due on one day a query matches** ([`first_tasks_by_due_day`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DayTasks {
+    /// The reader's day they are due on.
+    pub day: NaiveDate,
+    /// How many there are.
+    pub total: usize,
+    /// The first of them, at most [`DUE_DAY_FIRST`]: the pinned task, then the query's order.
+    pub first: Vec<i64>,
+}
+
+/// The day a task is due, as the reader's calendar has it: `due_on` as written, `due_at` on the local day
+/// it falls on (`AMB-D-1082`). Asked only of a task that has a deadline.
+struct DueDay;
+
+impl Expr for DueDay {
+    type Ty = SqlText;
+
+    fn to_sql(&self) -> String {
+        format!(
+            "CASE WHEN {at_blank} THEN {on} ELSE date({at}, 'localtime') END",
+            at_blank = Pred::is_blank(T.due_at).sql(),
+            on = T.due_on.to_sql(),
+            at = T.due_at.to_sql(),
+        )
+    }
+}
+
+/// **How many of the tasks `q` matches are due on each day from `from` to `to`, and the first
+/// [`DUE_DAY_FIRST`] of each day's** — earliest day first, both ends included. A day with no task is not
+/// among the answers. More than [`DUE_DAYS_MAX`] days is refused, so however many tasks match, no more
+/// than the two multiplied are read out. `q.limit` and `q.offset` are not read.
+pub fn first_tasks_by_due_day(
+    conn: &Connection,
+    q: &TaskQuery,
+    from: NaiveDate,
+    to: NaiveDate,
+) -> Result<Vec<DayTasks>> {
+    let asked = (to - from).num_days() + 1;
+    if asked > DUE_DAYS_MAX {
+        return Err(StoreEngineError::TooManyDays { asked, max: DUE_DAYS_MAX });
+    }
+    let started = std::time::Instant::now();
+    let scope = [q.reach.project(), q.project_id]
+        .into_iter()
+        .flatten()
+        .map(|pid| Pred::eq(T.project_id, pid));
+    let within = due_pred(&DueFilter::Between(from, to), q.today, q.now);
+    let pred = Pred::all(scope.chain(filter_preds(q)).chain([within]));
+
+    let day_sql = DueDay.to_sql();
+    let mut placed = Select::new();
+    placed.col(T.id);
+    placed.expr::<String>(format!("{day_sql} AS day"));
+    placed.expr::<i64>(format!("COUNT(*) OVER (PARTITION BY {day_sql}) AS total"));
+    placed.place_in(DueDay, pinned_first(q).into_iter().chain(order_by(q.sort)?), "place");
+    let mut inner = from_tasks(&placed, q);
+    inner.push_where(pred.as_ref());
+
+    const G: col::task::Cols = col::task::of("g");
+    let mut sel = Select::new();
+    let (id, day, total) = (sel.col(G.id), sel.expr::<String>("g.day"), sel.expr::<i64>("g.total"));
+    let mut page = Sql::from_sub(&sel, &inner, "g");
+    page.push(" WHERE g.place <= ")
+        .bind(DUE_DAY_FIRST)
+        .order_by([Sort::expr("g.day"), Sort::expr("g.place")]);
+
+    let mut stmt = conn.prepare(page.text()).map_err(StoreEngineError::from)?;
+    let mut rows = stmt.query(rusqlite::params_from_iter(page.params())).map_err(StoreEngineError::from)?;
+    let mut days: Vec<DayTasks> = Vec::new();
+    while let Some(r) = rows.next().map_err(StoreEngineError::from)? {
+        let written = day.get(r)?;
+        let Ok(day) = NaiveDate::parse_from_str(&written, "%Y-%m-%d") else { continue };
+        if days.last().is_none_or(|d| d.day != day) {
+            days.push(DayTasks { day, total: total.get(r)?.max(0) as usize, first: Vec::new() });
+        }
+        if let Some(d) = days.last_mut() {
+            d.first.push(id.get(r)?);
+        }
+    }
+
+    let matched: usize = days.iter().map(|d| d.total).sum();
+    crate::perf::record_count_query("engine.first_tasks_by_due_day", matched, started.elapsed());
+    Ok(days)
 }
 
 /// **The tasks of one role a query matches** ([`first_tasks_by_role`]).
@@ -9627,6 +9722,105 @@ mod tests {
         let in_reach =
             TaskQuery { reach: crate::reach::Reach::binding(1), ..narrowed(&every, None, None, "due") };
         assert_eq!(span(in_reach), Some((day(-3), day(5))));
+    }
+
+    /// Each day answers with its own count and its first three, over the days asked for and no others,
+    /// whichever column holds the deadline.
+    #[test]
+    fn each_due_day_has_its_total_and_its_first_three() {
+        let e = StoreEngine::open_in_memory_unchecked().unwrap();
+        let today = crate::time::today();
+        let day = |n| today + Duration::days(n);
+        let start_of = |n| crate::time::local_day_start_utc(day(n)).0;
+        let put = |id: i64, col: &str, due: String| {
+            let title = format!("t{id:02}");
+            let cols = [("title", text(&title)), ("status", text("todo")), ("project_id", text("1")), (col, text(&due))];
+            e.put_record("task", id, &cols).unwrap();
+        };
+        let on = |id, n| put(id, "due_on", day(n).to_string());
+        let at = |id, t| put(id, "due_at", crate::time::Timestamp(t).to_rfc3339_z());
+
+        // Day 0 holds five, two of them at its first and its last second; day 1 three; day 3 one.
+        at(1, start_of(1) - Duration::seconds(1));
+        at(2, start_of(0));
+        for id in 3..=5 {
+            on(id, 0);
+        }
+        for id in 6..=8 {
+            on(id, 1);
+        }
+        on(9, 3);
+        // Just outside either end, and with no deadline at all.
+        at(10, start_of(0) - Duration::seconds(1));
+        on(11, -1);
+        at(12, start_of(4));
+        on(13, 4);
+        e.put_record("task", 14, &[("title", text("t14")), ("status", text("todo"))]).unwrap();
+
+        let every = Filter::default();
+        let read = |sort| {
+            let days = first_tasks_by_due_day(e.conn(), &narrowed(&every, None, None, sort), day(0), day(3));
+            days.unwrap().into_iter().map(|d| (d.day, d.total, d.first)).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            read("title"),
+            vec![(day(0), 5, vec![1, 2, 3]), (day(1), 3, vec![6, 7, 8]), (day(3), 1, vec![9])]
+        );
+        assert_eq!(
+            read("-title"),
+            vec![(day(0), 5, vec![5, 4, 3]), (day(1), 3, vec![8, 7, 6]), (day(3), 1, vec![9])]
+        );
+    }
+
+    /// The query narrows the count and the named tasks alike, and the pinned task leads its day even from
+    /// past the third place.
+    #[test]
+    fn the_query_narrows_each_due_day_and_the_pinned_task_leads_its_own() {
+        let e = narrowing_store();
+        let today = crate::time::today();
+        for id in 1..=5 {
+            e.put_record("task", id, &[("due_on", text(&today.to_string()))]).unwrap();
+        }
+        let every = Filter::default();
+        let read = |q: TaskQuery| {
+            let mut days = first_tasks_by_due_day(e.conn(), &q, today, today).unwrap();
+            assert!(days.len() <= 1, "one day was asked for");
+            days.pop().map(|d| (d.total, d.first))
+        };
+        let of = |ids: Option<&[i64]>, pin| read(narrowed(&every, ids, pin, "title"));
+
+        assert_eq!(of(None, None), Some((5, vec![1, 2, 3])));
+        assert_eq!(of(None, Some(5)), Some((5, vec![5, 1, 2])));
+        assert_eq!(of(Some(&[2, 4]), None), Some((2, vec![2, 4])));
+        assert_eq!(of(Some(&[1, 2]), Some(4)), Some((3, vec![4, 1, 2])), "let in beside the ids");
+        assert_eq!(of(Some(&[]), None), None, "nothing found is nothing due");
+
+        let open = Filter::parse("status:todo", today).unwrap();
+        assert_eq!(read(narrowed(&open, None, Some(4), "title")), Some((4, vec![1, 2, 3])));
+        let in_project = TaskQuery { project_id: Some(1), ..narrowed(&every, None, Some(5), "title") };
+        assert_eq!(read(in_project), Some((4, vec![1, 2, 3])));
+        let in_reach =
+            TaskQuery { reach: crate::reach::Reach::binding(1), ..narrowed(&every, None, None, "title") };
+        assert_eq!(read(in_reach), Some((4, vec![1, 2, 3])));
+        let paged = TaskQuery { limit: Some(1), offset: Some(1), ..narrowed(&every, None, None, "title") };
+        assert_eq!(read(paged), Some((5, vec![1, 2, 3])), "a page is not read");
+    }
+
+    /// Six weeks are read; a day more is refused rather than cut short.
+    #[test]
+    fn more_due_days_than_a_grid_draws_are_refused() {
+        let e = narrowing_store();
+        let every = Filter::default();
+        let from = crate::time::today();
+        let read = |days| {
+            let to = from + Duration::days(days - 1);
+            first_tasks_by_due_day(e.conn(), &narrowed(&every, None, None, "due"), from, to)
+        };
+        assert!(read(DUE_DAYS_MAX).unwrap().is_empty());
+        assert!(matches!(
+            read(DUE_DAYS_MAX + 1),
+            Err(StoreEngineError::TooManyDays { asked: 43, max: 42 })
+        ));
     }
 
     /// `due:any` sorted by `due` pages through the tasks that have a deadline, earliest first.

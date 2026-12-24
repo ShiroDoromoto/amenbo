@@ -1,30 +1,57 @@
-import type { TaskCard } from "../mock/types";
 import { daysBetween, timelineModel, todayStr } from "../core/calendar";
+import { useHeldTaskDueSpan, useHeldTaskPage } from "../core/reads";
 import { t, tf } from "../core/i18n";
 import { BlockedChips, PriorityDot } from "../components/atoms";
 import { isClosed } from "../core/status";
 import { Icon } from "../components/Icon";
+import { Pager, usePageOffset, usePageWindow } from "../components/Pager";
 
-// Cap on the chips laid out in the no-due bucket (kept in step with the calendar).
+// How many undated tasks the no-due bucket reads and lays out; the rest are only counted (kept in step with the
+// calendar).
 const NODUE_CAP = 24;
 
 /**
- * Timeline (Gantt) view: every task that carries a `due` is laid out on one shared time axis. A bar
+ * Timeline (Gantt) view: the tasks that carry a `due` are laid out on one shared time axis. A bar
  * spans the interval between today and the due date — a future due extends right from the today
  * line (time left), a past due extends left from the due date back to it (overdue, red) — and a
  * done task gets the completed colour, so which deadlines are near or blown, and how far the work
  * has come, read at a glance. Tasks with no due cannot sit on the axis and go to the bucket below.
  * The layout arithmetic lives in core/calendar's timelineModel (a pure function).
+ *
+ * It reads for itself, and only what it draws: one page of the dated tasks, soonest due first, the first and the
+ * last due day over all of them — the axis is the same on every page — and the head of the undated ones with
+ * their total. All three go to core with the caller's narrowing — the filter chips as `filter`, the ids a word
+ * search found (`null` when nothing was searched) and the task pinned by its number. `search` is the text typed,
+ * and goes into no read: a change of it is what returns the pager to the first page.
  */
-export function TimelineView({ tasks, selectedTaskId, onSelectTask }: {
-  tasks: TaskCard[];
+export function TimelineView({ projectId, filter, ids, pin, search, selectedTaskId, onSelectTask }: {
+  projectId: number;
+  filter: string;
+  ids: readonly number[] | null;
+  pin: number | null;
+  search: string;
   selectedTaskId: number | null;
   onSelectTask: (id: number) => void;
 }) {
   const today = todayStr();
-  const m = timelineModel(tasks, today);
+  // The pinned task joins the ids rather than going as `pin`, which core would put at the head of the first page:
+  // on the axis it stands at its own due date, like any other row.
+  const dated = {
+    projectId,
+    filter: `due:any ${filter}`.trim(),
+    ids: ids && pin !== null && !ids.includes(pin) ? [...ids, pin] : ids,
+  };
+  const at = usePageOffset(`${projectId}|${filter}|${search}`);
+  const page = useHeldTaskPage({ ...dated, sort: "due", limit: at.pageSize, offset: at.offset });
+  const pager = usePageWindow(at, page.totalMatched);
+  const span = useHeldTaskDueSpan(dated);
+  const noDue = useHeldTaskPage({
+    projectId, filter: `due:none ${filter}`.trim(), sort: "order", limit: NODUE_CAP, ids, pin,
+  });
+  // No row is drawn before the span is known: an axis cut to one page would jump once it arrives.
+  const m = timelineModel(span === undefined ? [] : page.tasks, span ?? null, today);
 
-  if (m.rows.length === 0 && m.noDue.length === 0) {
+  if (page.totalMatched === 0 && noDue.totalMatched === 0) {
     return (
       <div className="placeholder">
         <Icon name="calendar" size="lg" />
@@ -85,13 +112,14 @@ export function TimelineView({ tasks, selectedTaskId, onSelectTask }: {
               </button>
             ))}
           </div>
+          <Pager {...pager} />
         </>
       )}
 
-      {m.noDue.length > 0 && (
+      {noDue.totalMatched > 0 && (
         <div className="cal__nodue">
-          <span className="cal__nodue-label">{tf("cal.noDue", { n: m.noDue.length })}</span>
-          {m.noDue.slice(0, NODUE_CAP).map((tk) => (
+          <span className="cal__nodue-label">{tf("cal.noDue", { n: noDue.totalMatched })}</span>
+          {noDue.tasks.map((tk) => (
             <button
               key={tk.id}
               className={`cal__chip ${tk.id === selectedTaskId ? "cal__chip--selected" : ""}`.trim()}
@@ -102,8 +130,8 @@ export function TimelineView({ tasks, selectedTaskId, onSelectTask }: {
               {tk.title}
             </button>
           ))}
-          {m.noDue.length > NODUE_CAP && (
-            <span className="cal__more">{tf("cal.more", { n: m.noDue.length - NODUE_CAP })}</span>
+          {noDue.totalMatched > NODUE_CAP && (
+            <span className="cal__more">{tf("cal.more", { n: noDue.totalMatched - NODUE_CAP })}</span>
           )}
         </div>
       )}

@@ -92,17 +92,16 @@ function closedFromHeads(done: TaskPage, rejected: TaskPage, pin: number | null)
  * The board surface for one project: the view switcher (list/board/…) plus the tasks/decisions tabs. The initial
  * view is the project's default (`project.view`, persisted from the settings screen); switching views from the
  * header is transient and does not rewrite `project.view`. Tasks are fetched one project at a time via task_page
- * (the whole store is never held). The list reads the one page it shows, the calendar the month it shows
- * (`CalendarView`), and the board's closed column its counts and its newest `DONE_COLUMN_CAP` cards, all with the
- * filter chips written into core's query. Everywhere else the chips are layered on client-side (bounded by the
- * size of a project).
+ * (the whole store is never held). The list and the timeline (`TimelineView`) read the one page they show, the
+ * calendar the month it shows (`CalendarView`), and the board's closed column its counts and its newest
+ * `DONE_COLUMN_CAP` cards, all with the filter chips written into core's query. On the board's open columns the
+ * chips are layered on client-side (bounded by what is open in the project).
  *
  * **The search is core's, not the client's.** A task ref (`AMB-T-<n>`, the bare `#<n>` / `T-<n>`, or — this
  * box reading the task side — a number alone) pins that task without asking core at all. The pin is added
  * rather than substituted (`AMB-D-833`): the query still goes to `task_search`
- * ({@link useTaskSearchIds}) and comes back as the ids to narrow the tasks by — in core's query for the list,
- * the board and the calendar, client-side for the timeline — so a number written in someone's notes reaches
- * them below the task it names. It has to: the word index spans
+ * ({@link useTaskSearchIds}) and comes back as the ids to narrow the tasks by, in core's query for every
+ * view, so a number written in someone's notes reaches them beside the task it names. It has to: the word index spans
  * five faces — title, notes, raw comment bodies, the labels the task was placed on, and the names of what is
  * attached to it — and a card carries only the first two (a comment is a count here, not a body). The term
  * goes over structurally rather than through this page's filter, so a phrase survives the trip: the filter
@@ -218,17 +217,15 @@ export function BoardScreen({
   // column is read as its counts and its first DONE_COLUMN_CAP cards (`closed`, below), and `openRead` holds
   // only what is open. What a search found goes into those reads, and their last answer stands until the next one
   // arrives, so the columns do not blink out between two keystrokes.
-  // The timeline draws the closed too, so it reads the project whole (`whole`) and matches the search's ids
-  // here. The list and the calendar read for themselves (`listRead`, below, and `CalendarView`). A Hook cannot
-  // be skipped, so a read the view does not use asks for the count alone, which is the same read as
-  // `projectSize`.
+  // The list, the calendar and the timeline read for themselves (`listRead`, below, `CalendarView` and
+  // `TimelineView`). A Hook cannot be skipped, so a read the view does not use asks for the count alone, which
+  // is the same read as `projectSize`.
   const listing = view === "list";
   const boarding = view === "board";
   const count = { projectId, limit: 0 };
   const openRead = useHeldTaskPage(
     boarding ? { projectId, sort: "order", filter: "done:false", ...searched } : count,
   );
-  const whole = useTaskPage(view === "timeline" ? { projectId, sort: "order" } : count);
   // Whether the project holds anything at all, asked of the store rather than of `openRead`, which
   // is the open part only.
   const { totalMatched: projectSize } = useTaskPage(count);
@@ -278,13 +275,7 @@ export function BoardScreen({
   // How many axes are actually narrowing, counted over the axes that exist: a selection left behind by a
   // deleted dimension narrows nothing and must not be counted as if it did.
   const narrowedAxes = dims.filter((d) => (sel[d.id]?.length ?? 0) > 0).length;
-  const found = boarding
-    ? openRead.tasks
-    : pinnedFirst(
-        whole.tasks.filter((t) => Number(t.id) === pinnedId || hits === null || hits.has(Number(t.id))),
-        pinnedId,
-      );
-  const tasks = found.filter((t) => passesFilters(t, dims, sel));
+  const tasks = openRead.tasks.filter((t) => passesFilters(t, dims, sel));
   // The closed column's head, read by core with the filter chips written into the query, so the counts
   // it draws are the narrowed ones without the rest being read. Done and rejected are read apart: the
   // rejected have no completion time, and `-completed` would put them first rather than below the done.
@@ -570,7 +561,14 @@ export function BoardScreen({
       )}
 
       {view === "timeline" && (
-        <TimelineView tasks={tasks} selectedTaskId={selectedTaskId} onSelectTask={onSelectTask} />
+        <TimelineView
+          projectId={projectId}
+          filter={filter}
+          {...searched}
+          search={rawQ}
+          selectedTaskId={selectedTaskId}
+          onSelectTask={onSelectTask}
+        />
       )}
       {dimMgrOpen && (
         <DimensionManager

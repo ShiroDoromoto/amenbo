@@ -499,20 +499,6 @@ describe("invalidateScopes — a scope reaches the queries drawn from it", () =>
     expect([count("list"), count("def"), count("check")]).toEqual([2, 2, 2]);
   });
 
-  // A search on screen holds ids, not tasks, so a task that came to match — or stopped — shows only once the
-  // search itself is asked again.
-  it("refetches a task search when a task moves", async () => {
-    render(createElement(KeyProbe, { qkey: ["taskSearch", 1, "word"], k: "found" }));
-    await settle();
-    invalidateScopes(new Set(["decisions"]));
-    await settle();
-    expect(count("found")).toBe(1);
-    invalidateScopes(new Set(["tasks"]));
-    await settle();
-    expect(count("found")).toBe(2);
-    expect(ACK_WATCHERS.taskSearch(["taskSearch", 1, "word"], new Set(["tasks"]), new Set(), new Set())).toBe(true);
-  });
-
   // The ack's table and this one are written apart, and a namespace in the first and not the second
   // is the bug above: refetched after a write made on screen, stale after the same write from outside.
   it("watches every namespace a write ack refetches", () => {

@@ -715,9 +715,9 @@ pub struct ListParams {
     /// to it). It is not in the filter grammar, and never was in a form that would do: the grammar splits
     /// on whitespace and so cannot carry more than one word, whereas a search box hands over whatever was
     /// typed, spaces and all. Several words are ANDed, each free to land on a different face. This is the
-    /// list's own narrowing — a screen that already holds a list asking which of its rows the words
-    /// touch; asking *where* words are written is `search`'s ([`search`], `AMB-D-449`). The twin of
-    /// [`DecisionListParams::text`].
+    /// list's own narrowing; asking *where* words are written is `search`'s ([`search`], `AMB-D-449`). A
+    /// screen's box narrows the page it reads instead ([`crate::store_engine::TaskQuery::text`]), and finds
+    /// the same tasks. The twin of [`DecisionListParams::text`].
     pub text: Option<String>,
     pub sort: String,
     /// Page size (the first `limit` items in sort order). `None` = unlimited.
@@ -835,7 +835,6 @@ fn bare_query<'a>(
         reach,
         project_id,
         filter,
-        ids: None,
         text: None,
         pin: None,
         sort: "",
@@ -957,7 +956,6 @@ pub(crate) fn list_in_roles(
             reach,
             project_id,
             filter: &filter,
-            ids: None,
             text: None,
             pin: None,
             sort: &params.sort,
@@ -987,7 +985,6 @@ pub(crate) fn list_in_roles(
                 reach,
                 project_id,
                 filter: &waiting,
-                ids: None,
                 text: None,
                 pin: None,
                 sort: &params.sort,
@@ -1011,7 +1008,6 @@ pub(crate) fn list_in_roles(
                 reach,
                 project_id,
                 filter: &waiting,
-                ids: None,
                 text: None,
                 pin: None,
                 sort: &params.sort,
@@ -2050,7 +2046,8 @@ pub struct DecisionListParams {
     /// grammar splits on whitespace and so cannot carry more than one word, whereas a search box hands over
     /// whatever was typed, spaces and all. Several words are ANDed, each free to land on a different face
     /// (`AMB-D-450`). The twin of [`ListParams::text`]: this is the listing's own narrowing, and asking
-    /// where words are written is `search`'s ([`search`], `AMB-D-449`).
+    /// where words are written is `search`'s ([`search`], `AMB-D-449`). A screen's box narrows the page it
+    /// reads instead ([`crate::store_engine::DecisionQuery::text`]), and finds the same decisions.
     pub text: Option<String>,
     /// `decided` / `created` / `number` / `title` / `status` (leading `-` for descending). Empty is the
     /// default ([`DECISION_SORT_DEFAULT`]), so a caller that builds these params in code and leaves the
@@ -3840,7 +3837,6 @@ mod filter_tests {
                 // closed reach comes out.
                 project_id: None,
                 filter: &Filter::default(),
-                ids: None,
                 text: None,
                 pin: None,
                 sort: "title",

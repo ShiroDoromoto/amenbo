@@ -282,18 +282,12 @@ pub struct TaskQuery<'a> {
     pub project_id: Option<i64>,
     /// Already-parsed filter (the grammar lives in [`crate::query::Filter`]).
     pub filter: &'a Filter,
-    /// Only these tasks, on top of the filter — what a word search found. `None` = no such narrowing;
-    /// an **empty** slice is a search that found nothing, and matches nothing. Any number of ids may be
-    /// given: they are bound as one value.
-    pub ids: Option<&'a [i64]>,
-    /// Only the tasks these words match, on top of the filter and `ids`: every word, each on any face of
-    /// the task. `None` or blank = no such narrowing. Unlike [`Filter::text`], it lets `pin` in beside what it
-    /// finds.
+    /// Only the tasks these words match, on top of the filter: every word, each on any face of the task.
+    /// `None` or blank = no such narrowing. Unlike [`Filter::text`], it lets `pin` in beside what it finds.
     pub text: Option<&'a str>,
-    /// The task named by its number: let in beside `ids` and `text`, and put first in a page of ids, or in
-    /// its day ([`first_tasks_by_due_day`]), whatever the sort. The reach, the project and the filter hold it
-    /// like any other task, and without `ids` or `text` it changes the order alone.
-    pub pin: Option<i64>,
+    /// The task named by its number, let in beside what `text` finds. The reach, the project and the filter
+    /// hold it like any other task, and without `text` it narrows nothing.
+    pub pin: Option<Pin>,
     /// Sort key: `order|due|priority|created|title`, optional leading `-` for descending.
     pub sort: &'a str,
     /// Today (referent of the relative `due:` filters), supplied by the caller.
@@ -305,6 +299,31 @@ pub struct TaskQuery<'a> {
     pub limit: Option<usize>,
     /// Rows to skip; `None` = 0.
     pub offset: Option<usize>,
+}
+
+/// The task a [`TaskQuery`] lets in by its number, and where it stands among the others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pin {
+    /// First in a page of ids, or in its day ([`first_tasks_by_due_day`]), whatever the sort.
+    First(i64),
+    /// Where the sort puts it.
+    InOrder(i64),
+}
+
+impl Pin {
+    fn id(self) -> i64 {
+        match self {
+            Pin::First(id) | Pin::InOrder(id) => id,
+        }
+    }
+
+    /// The task to put ahead of the sort, if it is one.
+    fn leading(self) -> Option<i64> {
+        match self {
+            Pin::First(id) => Some(id),
+            Pin::InOrder(_) => None,
+        }
+    }
 }
 
 /// One page of a task-list query: the total match count (before paging) and the page of ids in
@@ -525,14 +544,14 @@ pub fn task_ids(conn: &Connection, q: &TaskQuery) -> Result<Vec<i64>> {
 }
 
 /// The ids of the tasks `pred` matches, in the order and the page `q` asks for. `LIMIT -1` = no limit;
-/// `OFFSET` skips. The pinned task comes before the sort, and so before the page is cut: it is on the
-/// first page and on no other.
+/// `OFFSET` skips. A task pinned first ([`Pin::First`]) comes before the sort, and so before the page is
+/// cut: it is on the first page and on no other.
 fn page_ids(conn: &Connection, q: &TaskQuery, pred: Option<&Pred>) -> Result<Vec<i64>> {
     let mut sel = Select::new();
     let id = sel.col(T.id);
     let mut page = from_tasks(&sel, q);
     page.push_where(pred)
-        .order_by(pinned_first(q.pin, T.id).into_iter().chain(order_by(q.sort)?))
+        .order_by(pinned_first(q.pin.and_then(Pin::leading), T.id).into_iter().chain(order_by(q.sort)?))
         .limit(q.limit.map(|n| n as i64).unwrap_or(-1))
         .offset(q.offset.unwrap_or(0) as i64);
 
@@ -559,19 +578,17 @@ fn among<N: Nullability>(col: Col<Int, N>, ids: &[i64]) -> Pred {
     )
 }
 
-/// The narrowing a query's `ids`, `text` and `pin` make: the records that are among `ids` and match every
-/// word of `text`, and the pinned one beside them. `matches` says how one word reaches a record of the side
-/// asked. `None` without ids or words — a pin alone narrows nothing.
+/// The narrowing a query's `text` and `pin` make: the records that match every word of `text`, and the pinned
+/// one beside them. `matches` says how one word reaches a record of the side asked. `None` without words — a
+/// pin alone narrows nothing.
 fn found_or_pinned(
     id: Col<Int, NotNull>,
-    ids: Option<&[i64]>,
     text: Option<&str>,
     matches: fn(search::Term<'_>) -> Pred,
     pin: Option<i64>,
 ) -> Option<Pred> {
     let words = search::terms(text.unwrap_or_default());
-    let worded = words.iter().map(|word| matches(search::Term::Inline(word)));
-    let found = Pred::all(ids.map(|ids| among(id, ids)).into_iter().chain(worded))?;
+    let found = Pred::all(words.iter().map(|word| matches(search::Term::Inline(word))))?;
     Some(match pin {
         Some(pin) => found.or(Pred::eq(id, pin)),
         None => found,
@@ -590,7 +607,7 @@ pub struct DayTasks {
     pub day: NaiveDate,
     /// How many there are.
     pub total: usize,
-    /// The first of them, at most [`DUE_DAY_FIRST`]: the pinned task, then the query's order.
+    /// The first of them, at most [`DUE_DAY_FIRST`]: the task pinned first, then the query's order.
     pub first: Vec<i64>,
 }
 
@@ -638,7 +655,8 @@ pub fn first_tasks_by_due_day(
     placed.col(T.id);
     placed.expr::<String>(format!("{day_sql} AS day"));
     placed.expr::<i64>(format!("COUNT(*) OVER (PARTITION BY {day_sql}) AS total"));
-    placed.place_in(DueDay, pinned_first(q.pin, T.id).into_iter().chain(order_by(q.sort)?), "place");
+    let first = pinned_first(q.pin.and_then(Pin::leading), T.id);
+    placed.place_in(DueDay, first.into_iter().chain(order_by(q.sort)?), "place");
     let mut inner = from_tasks(&placed, q);
     inner.push_where(pred.as_ref());
 
@@ -766,11 +784,9 @@ pub struct GroupedQuery<'a> {
     pub project_id: i64,
     /// Already-parsed filter, resolved ([`Filter::resolve`]).
     pub filter: &'a Filter,
-    /// Only these tasks, as [`TaskQuery::ids`] is.
-    pub ids: Option<&'a [i64]>,
     /// Only the tasks these words match, as [`TaskQuery::text`] is.
     pub text: Option<&'a str>,
-    /// The task let in beside `ids` and `text` and put first, as [`TaskQuery::pin`] is.
+    /// The task let in beside what `text` finds and put first, as [`Pin::First`] is.
     pub pin: Option<i64>,
     /// Today, which a start day is held to.
     pub today: NaiveDate,
@@ -785,7 +801,7 @@ impl<'a> GroupedQuery<'a> {
     /// so they are neither gathered into groups nor given with their dependencies.
     fn is_narrowed(&self) -> bool {
         let searched = self.text.is_some_and(|text| !search::terms(text).is_empty());
-        !self.filter.is_empty() || self.ids.is_some() || searched || self.pin.is_some()
+        !self.filter.is_empty() || searched || self.pin.is_some()
     }
 
     /// The same question as the other task reads are asked it.
@@ -794,9 +810,8 @@ impl<'a> GroupedQuery<'a> {
             reach: self.reach,
             project_id: Some(self.project_id),
             filter: self.filter,
-            ids: self.ids,
             text: self.text,
-            pin: self.pin,
+            pin: self.pin.map(Pin::First),
             sort: "order",
             today: self.today,
             now: self.now,
@@ -1387,8 +1402,8 @@ fn attachment_ids(target_type: AttachmentTarget, term: search::Term<'_>) -> IdSe
 
 /// The predicates an already-parsed [`Filter`] stands for — one per filter term, each carrying its own
 /// bind values ([`Pred`]), so the caller can `AND` them, negate them or hand them to two statements
-/// without anything to keep in step. The ids and the words the query is narrowed to ([`TaskQuery::ids`],
-/// [`TaskQuery::text`]) are one more.
+/// without anything to keep in step. The words the query is narrowed to ([`TaskQuery::text`]) are
+/// one more.
 ///
 /// It is also the **only** reading of a task filter. The decision side has two — the predicates below
 /// its own heading, and [`crate::query::DecisionFilter::matches`] over a page already read — which is
@@ -1398,7 +1413,7 @@ fn filter_preds(q: &TaskQuery) -> Vec<Pred> {
     let f = q.filter;
     let mut preds: Vec<Pred> = Vec::new();
 
-    preds.extend(found_or_pinned(T.id, q.ids, q.text, task_text_term, q.pin));
+    preds.extend(found_or_pinned(T.id, q.text, task_text_term, q.pin.map(Pin::id)));
     if let Some(done) = f.done {
         // `done:` asks whether the task is **closed**, not whether it was carried out (`AMB-D-397`): a
         // task decided against is over, so it belongs with `done:true` and must stay out of `done:false`,
@@ -3348,7 +3363,6 @@ fn search_sides(q: &SearchQuery, project_id: Option<i64>) -> (Option<Pred>, Opti
             reach: q.reach,
             project_id,
             filter: f,
-            ids: None,
             text: None,
             pin: None,
             sort: "",
@@ -4307,15 +4321,12 @@ pub struct DecisionQuery<'a> {
     /// Only the decisions in **any** of these states, on top of the filter; empty = no such narrowing. The
     /// filter grammar names one status at a time and ANDs its keys, so this set has a slot of its own.
     pub states: &'a [DecisionState],
-    /// Only these decisions, on top of the rest — what a word search found. `None` = no such narrowing; an
-    /// **empty** slice is a search that found nothing, and matches nothing.
-    pub ids: Option<&'a [i64]>,
     /// Only the decisions these words match, on top of the rest: every word, each on any face of the
     /// decision. `None` or blank = no such narrowing.
     pub text: Option<&'a str>,
-    /// The decision named by its number: let in beside `ids` and `text` and put first, whatever the order.
-    /// The project, the filter and the states hold it like any other, and without `ids` or `text` it changes
-    /// the order alone.
+    /// The decision named by its number: let in beside what `text` finds and put first, whatever the order.
+    /// The project, the filter and the states hold it like any other, and without `text` it changes the order
+    /// alone.
     pub pin: Option<i64>,
     pub order: DecisionOrder,
     /// Page size; `None` = no limit (all rows from `offset`), `Some(0)` = the count alone.
@@ -4343,7 +4354,7 @@ pub fn decision_page(conn: &Connection, q: &DecisionQuery) -> Result<DecisionPag
     let pred = Pred::all(
         [Pred::eq(DEC.project_id, q.project_id)]
             .into_iter()
-            .chain(found_or_pinned(DEC.id, q.ids, q.text, decision_text_term, q.pin))
+            .chain(found_or_pinned(DEC.id, q.text, decision_text_term, q.pin))
             .chain(Pred::any(q.states.iter().map(|s| s.pred())))
             .chain(decision_filter_preds(q.filter)),
     );
@@ -10633,7 +10644,6 @@ mod tests {
             project_id: 1,
             filter,
             states: &[],
-            ids: None,
             text: None,
             pin: None,
             order: DecisionOrder::CreatedDesc,
@@ -10740,30 +10750,11 @@ mod tests {
         assert_eq!(read(&settled, &[Draft, Decided]), vec![1, 2]);
     }
 
-    /// `ids` narrows, `pin` is let in beside it and comes first whatever the order, and the project and the
-    /// rest of the narrowing hold them both. No ids found is not the same as no ids given.
+    /// The cards of more decisions than SQLite takes as separate variables are read at once.
     #[test]
-    fn a_page_of_decisions_is_narrowed_to_ids_with_the_pinned_one_first() {
+    fn decision_cards_are_read_for_more_ids_than_sqlite_takes_variables() {
         let e = decision_store();
-        let every = crate::query::DecisionFilter::default();
-        let read = |ids: Option<&[i64]>, pin, order| page_of(&e, &DecisionQuery { ids, pin, order, ..decisions(&every) });
-        let (up, down) = (DecisionOrder::NumberAsc, DecisionOrder::NumberDesc);
-
-        assert_eq!(read(None, Some(3), up), vec![3, 1, 2, 4, 5], "a pin alone only reorders");
-        assert_eq!(read(Some(&[4, 2]), None, up), vec![2, 4]);
-        assert!(read(Some(&[]), None, up).is_empty(), "nothing found is nothing listed");
-        assert_eq!(read(Some(&[]), Some(3), up), vec![3]);
-        assert_eq!(read(Some(&[1, 5]), Some(3), up), vec![3, 1, 5]);
-        assert_eq!(read(Some(&[1, 5]), Some(3), down), vec![3, 5, 1]);
-        assert_eq!(read(Some(&[1, 5]), Some(5), up), vec![5, 1], "found and pinned is one decision");
-        assert_eq!(read(Some(&[1, 6]), Some(6), up), vec![1], "another project's is neither found nor pinned");
-
-        let states = &[DecisionState::Decided];
-        let held = DecisionQuery { ids: Some(&[1, 3]), pin: Some(5), states, ..decisions(&every) };
-        assert_eq!(page_of(&e, &held), vec![1]);
-        // More ids than SQLite takes as separate variables.
         let many: Vec<i64> = (2..40_000).collect();
-        assert_eq!(read(Some(&many), None, up), vec![2, 3, 4, 5]);
         assert_eq!(decision_card_rows(e.conn(), &many).unwrap().len(), 5);
     }
 
@@ -10822,7 +10813,8 @@ mod tests {
         assert_eq!(read("持つ", Some(6)), vec![1], "another project's is neither found nor pinned");
         let states = &[DecisionState::Decided];
         assert_eq!(page_of(&e, &DecisionQuery { states, ..worded("索引", Some(3)) }), vec![1, 2, 4]);
-        assert_eq!(page_of(&e, &DecisionQuery { ids: Some(&[2, 3]), ..worded("使わない", None) }), vec![2]);
+        let down = DecisionQuery { order: DecisionOrder::NumberDesc, ..worded("索引", Some(3)) };
+        assert_eq!(page_of(&e, &down), vec![3, 5, 4, 2, 1], "found and pinned is one decision, first in any order");
 
         let paged: Vec<i64> = (0..3)
             .flat_map(|n| page_of(&e, &DecisionQuery { limit: Some(2), offset: n * 2, ..worded("索引", Some(4)) }))
@@ -11046,15 +11038,14 @@ mod tests {
         assert!(dimension_assignments_of_decisions(conn, &[]).unwrap().is_empty());
     }
 
-    /// A query narrowed to `ids` and `pin`, over every project and unpaged.
-    fn narrowed<'a>(filter: &'a Filter, ids: Option<&'a [i64]>, pin: Option<i64>, sort: &'a str) -> TaskQuery<'a> {
+    /// A query narrowed to `text`, with `pin` put first, over every project and unpaged.
+    fn narrowed<'a>(filter: &'a Filter, text: Option<&'a str>, pin: Option<i64>, sort: &'a str) -> TaskQuery<'a> {
         TaskQuery {
             reach: crate::reach::Reach::All,
             project_id: None,
             filter,
-            ids,
-            text: None,
-            pin,
+            text,
+            pin: pin.map(Pin::First),
             sort,
             today: crate::time::today(),
             now: crate::time::Timestamp::now(),
@@ -11063,43 +11054,55 @@ mod tests {
         }
     }
 
-    /// Tasks 1–4 in project 1 and task 5 in project 2, titled `a` to `e` in id order. Task 4 is done.
+    /// Tasks 1–4 in project 1 and task 5 in project 2, titled `a` to `e` in id order. Task 4 is done. The notes
+    /// hold the words a search finds several of them by.
     fn narrowing_store() -> StoreEngine {
         let e = StoreEngine::open_in_memory_unchecked().unwrap();
-        for (id, title, status, project) in [
-            (1, "a", "todo", "1"),
-            (2, "b", "todo", "1"),
-            (3, "c", "todo", "1"),
-            (4, "d", "done", "1"),
-            (5, "e", "todo", "2"),
+        for (id, title, status, project, notes) in [
+            (1, "a", "todo", "1", "前半 奇数 両端"),
+            (2, "b", "todo", "1", "前半 偶数"),
+            (3, "c", "todo", "1", "奇数"),
+            (4, "d", "done", "1", "偶数"),
+            (5, "e", "todo", "2", "奇数 両端"),
         ] {
-            let cols = [("title", text(title)), ("status", text(status)), ("project_id", text(project))];
+            let cols = [
+                ("title", text(title)),
+                ("status", text(status)),
+                ("project_id", text(project)),
+                ("notes", text(notes)),
+            ];
             e.put_record("task", id, &cols).unwrap();
         }
         e
     }
 
-    /// `ids` narrows, `pin` is let in beside it and comes first, and the total counts what the page holds.
-    /// No ids found is not the same as no ids given.
+    /// The pinned task is let in beside what the words find, and comes first or where the sort puts it. The
+    /// total counts what the page holds either way.
     #[test]
-    fn a_task_list_is_narrowed_to_ids_with_the_pinned_task_first() {
+    fn the_pinned_task_comes_first_or_in_the_sorts_order() {
         let e = narrowing_store();
         let every = Filter::default();
-        let read = |ids: Option<&[i64]>, pin, sort| {
-            let page = list_task_ids(e.conn(), &narrowed(&every, ids, pin, sort)).unwrap();
+        let read = |text, pin, sort| {
+            let q = TaskQuery { pin, ..narrowed(&every, text, None, sort) };
+            let page = list_task_ids(e.conn(), &q).unwrap();
             assert_eq!(page.total_matched, page.ids.len(), "the total counts the same tasks");
-            assert_eq!(task_ids(e.conn(), &narrowed(&every, ids, pin, sort)).unwrap(), page.ids);
+            assert_eq!(task_ids(e.conn(), &q).unwrap(), page.ids);
             page.ids
         };
+        let found = Some("前半");
 
-        assert_eq!(read(None, None, "title"), vec![1, 2, 3, 4, 5]);
-        assert_eq!(read(None, Some(3), "title"), vec![3, 1, 2, 4, 5], "a pin alone only reorders");
-        assert_eq!(read(Some(&[4, 2]), None, "title"), vec![2, 4]);
-        assert!(read(Some(&[]), None, "title").is_empty(), "nothing found is nothing listed");
-        assert_eq!(read(Some(&[1, 2]), Some(3), "title"), vec![3, 1, 2]);
-        assert_eq!(read(Some(&[1, 2]), Some(3), "-title"), vec![3, 2, 1], "first in a reversed sort too");
-        assert_eq!(read(Some(&[1, 2]), Some(2), "title"), vec![2, 1], "found and pinned is one task");
-        assert_eq!(read(Some(&[]), Some(3), "title"), vec![3]);
+        assert_eq!(read(found, None, "title"), vec![1, 2]);
+        assert_eq!(read(found, Some(Pin::First(3)), "title"), vec![3, 1, 2]);
+        assert_eq!(read(found, Some(Pin::First(3)), "-title"), vec![3, 2, 1], "first in a reversed sort too");
+        assert_eq!(read(found, Some(Pin::First(2)), "title"), vec![2, 1], "found and pinned is one task");
+        assert_eq!(read(found, Some(Pin::InOrder(3)), "title"), vec![1, 2, 3]);
+        assert_eq!(read(found, Some(Pin::InOrder(3)), "-title"), vec![3, 2, 1]);
+        assert_eq!(read(found, Some(Pin::InOrder(2)), "title"), vec![1, 2]);
+        for pin in [Pin::First(3), Pin::InOrder(3)] {
+            assert_eq!(read(Some("どこにもない"), Some(pin), "title"), vec![3], "{pin:?}");
+        }
+        assert_eq!(read(None, Some(Pin::First(3)), "title"), vec![3, 1, 2, 4, 5], "a pin alone only reorders");
+        assert_eq!(read(None, Some(Pin::InOrder(3)), "title"), vec![1, 2, 3, 4, 5], "and in order, not even that");
     }
 
     /// The words narrow a list to the tasks [`crate::query::list`] finds with them, on every face, and the
@@ -11143,8 +11146,6 @@ mod tests {
         assert_eq!(ids(&worded("どこにもない", Some(2))), vec![2]);
         let blank = ids(&worded(" ", Some(2)));
         assert_eq!((blank[0], blank.len()), (2, 3), "blank is no search, and the pin only reorders");
-        assert_eq!(ids(&TaskQuery { ids: Some(&[2, 3]), ..worded("走査", None) }), Vec::<i64>::new());
-        assert_eq!(ids(&TaskQuery { ids: Some(&[1, 3]), ..worded("走査", None) }), vec![1]);
 
         let done = Filter::parse("status:done", crate::time::today()).unwrap();
         assert!(ids(&TaskQuery { filter: &done, ..worded("走査", Some(2)) }).is_empty());
@@ -11166,7 +11167,7 @@ mod tests {
     /// Neither slot reaches past the rest of the query: the filter, the project and the reach hold the
     /// pinned task and the found ones alike.
     #[test]
-    fn the_filter_the_project_and_the_reach_hold_the_ids_and_the_pin() {
+    fn the_filter_the_project_and_the_reach_hold_the_words_and_the_pin() {
         let e = narrowing_store();
         let every = Filter::default();
         let open = Filter::parse("status:todo", crate::time::today()).unwrap();
@@ -11176,19 +11177,18 @@ mod tests {
             page.ids
         };
 
-        assert_eq!(ids(&narrowed(&open, Some(&[1, 4]), Some(4), "title")), vec![1]);
-        for found in [vec![1, 5], vec![1]] {
-            let in_project = TaskQuery { project_id: Some(1), ..narrowed(&every, Some(&found), Some(5), "title") };
+        assert_eq!(ids(&narrowed(&open, Some("偶数"), Some(4), "title")), vec![2]);
+        for found in ["両端", "a"] {
+            let in_project = TaskQuery { project_id: Some(1), ..narrowed(&every, Some(found), Some(5), "title") };
             assert_eq!(ids(&in_project), vec![1]);
             let reach = crate::reach::Reach::binding(1);
-            let in_reach = TaskQuery { reach, ..narrowed(&every, Some(&found), Some(5), "title") };
+            let in_reach = TaskQuery { reach, ..narrowed(&every, Some(found), Some(5), "title") };
             assert_eq!(ids(&in_reach), vec![1]);
         }
     }
 
     /// The span runs over every match and only the matches, whichever column holds the deadline: the page
-    /// does not cut it, and `ids`, `text`, `pin`, the filter, the project and the reach narrow it as they do
-    /// a list.
+    /// does not cut it, and `text`, `pin`, the filter, the project and the reach narrow it as they do a list.
     #[test]
     fn the_due_span_covers_every_task_the_query_matches() {
         let e = narrowing_store();
@@ -11201,7 +11201,7 @@ mod tests {
         };
         let every = Filter::default();
         let span = |q: TaskQuery| due_span(e.conn(), &q).unwrap();
-        let of = |ids: &[i64], pin| span(narrowed(&every, Some(ids), pin, "due"));
+        let of = |text, pin| span(narrowed(&every, Some(text), pin, "due"));
 
         assert_eq!(span(narrowed(&every, None, None, "due")), None, "no task has a deadline");
 
@@ -11212,21 +11212,19 @@ mod tests {
         due_on(5, 9);
 
         assert_eq!(span(narrowed(&every, None, None, "due")), Some((day(-3), day(9))));
-        assert_eq!(of(&[3, 5], None), Some((day(2), day(9))), "days alone");
-        assert_eq!(of(&[2, 4], None), Some((day(-3), day(5))), "instants alone, on the reader's day");
-        assert_eq!(of(&[1, 3], None), Some((day(2), day(2))), "one deadline is both ends");
-        assert_eq!(of(&[1], None), None);
-        assert_eq!(of(&[], None), None, "nothing found is nothing spanned");
-        assert_eq!(of(&[3], Some(4)), Some((day(2), day(5))), "the pinned task counts");
-        let worded = |text, pin| span(TaskQuery { text: Some(text), ..narrowed(&every, None, pin, "due") });
-        assert_eq!(worded("c", None), Some((day(2), day(2))));
-        assert_eq!(worded("c", Some(4)), Some((day(2), day(5))));
-        assert_eq!(worded("a", None), None);
+        assert_eq!(of("奇数", None), Some((day(2), day(9))), "days alone, and a task with no deadline");
+        assert_eq!(of("偶数", None), Some((day(-3), day(5))), "instants alone, on the reader's day");
+        assert_eq!(of("c", None), Some((day(2), day(2))), "one deadline is both ends");
+        assert_eq!(of("a", None), None);
+        assert_eq!(of("どこにもない", None), None, "nothing found is nothing spanned");
+        assert_eq!(of("c", Some(4)), Some((day(2), day(5))), "the pinned task counts");
+        let in_order = TaskQuery { pin: Some(Pin::InOrder(4)), ..narrowed(&every, Some("c"), None, "due") };
+        assert_eq!(span(in_order), Some((day(2), day(5))), "wherever it stands");
 
         let paged = TaskQuery { limit: Some(1), offset: Some(1), ..narrowed(&every, None, None, "due") };
         assert_eq!(span(paged), Some((day(-3), day(9))), "a page is not what is spanned");
         let open = Filter::parse("status:todo", today).unwrap();
-        assert_eq!(span(narrowed(&open, Some(&[3, 4]), None, "due")), Some((day(2), day(2))));
+        assert_eq!(span(narrowed(&open, Some("偶数"), None, "due")), Some((day(-3), day(-3))));
         let in_project = TaskQuery { project_id: Some(1), ..narrowed(&every, None, None, "due") };
         assert_eq!(span(in_project), Some((day(-3), day(5))));
         let in_reach =
@@ -11297,18 +11295,16 @@ mod tests {
             assert!(days.len() <= 1, "one day was asked for");
             days.pop().map(|d| (d.total, d.first))
         };
-        let of = |ids: Option<&[i64]>, pin| read(narrowed(&every, ids, pin, "title"));
+        let of = |text, pin| read(narrowed(&every, text, pin, "title"));
 
         assert_eq!(of(None, None), Some((5, vec![1, 2, 3])));
         assert_eq!(of(None, Some(5)), Some((5, vec![5, 1, 2])));
-        assert_eq!(of(Some(&[2, 4]), None), Some((2, vec![2, 4])));
-        assert_eq!(of(Some(&[1, 2]), Some(4)), Some((3, vec![4, 1, 2])), "let in beside the ids");
-        assert_eq!(of(Some(&[]), None), None, "nothing found is nothing due");
-        let worded = |text, pin| read(TaskQuery { text: Some(text), ..narrowed(&every, None, pin, "title") });
-        assert_eq!(worded("b", None), Some((1, vec![2])));
-        assert_eq!(worded("b", Some(4)), Some((2, vec![4, 2])), "let in beside what the word found");
-        assert_eq!(worded("z", None), None);
-        assert_eq!(worded(" ", Some(5)), Some((5, vec![5, 1, 2])), "blank is no search");
+        assert_eq!(of(Some("偶数"), None), Some((2, vec![2, 4])));
+        assert_eq!(of(Some("前半"), Some(4)), Some((3, vec![4, 1, 2])), "let in beside what the word found");
+        assert_eq!(of(Some("どこにもない"), None), None, "nothing found is nothing due");
+        assert_eq!(of(Some(" "), Some(5)), Some((5, vec![5, 1, 2])), "blank is no search");
+        let in_order = TaskQuery { pin: Some(Pin::InOrder(4)), ..narrowed(&every, Some("前半"), None, "title") };
+        assert_eq!(read(in_order), Some((3, vec![1, 2, 4])), "let in where the sort puts it");
 
         let open = Filter::parse("status:todo", today).unwrap();
         assert_eq!(read(narrowed(&open, None, Some(4), "title")), Some((4, vec![1, 2, 3])));
@@ -11365,7 +11361,6 @@ mod tests {
             reach: crate::reach::Reach::All,
             project_id: 1,
             filter,
-            ids: None,
             text: None,
             pin: None,
             today: crate::time::today(),
@@ -11554,16 +11549,14 @@ mod tests {
 
         let filter = Filter::parse("priority:none", crate::time::today()).unwrap();
         assert_eq!(read(grouped(&filter, 0), BoardColumn::Todo), (50, 59));
-        let found = GroupedQuery { ids: Some(&[1, 2, 61]), ..grouped(&every, 0) };
-        assert_eq!(read(found, BoardColumn::Todo), (2, 2));
-        assert_eq!(read(GroupedQuery { pin: Some(5), ..found }, BoardColumn::Todo), (3, 3), "let in beside them");
         for id in (1..=55).chain([61]) {
             e.put_record("task", id, &[("title", text("worded"))]).unwrap();
         }
         let worded = GroupedQuery { text: Some("worded"), ..grouped(&every, 0) };
         assert_eq!(read(worded, BoardColumn::Todo), (50, 55));
         assert_eq!(read(GroupedQuery { offset: 50, ..worded }, BoardColumn::Todo), (5, 55));
-        assert_eq!(read(GroupedQuery { pin: Some(60), ..worded }, BoardColumn::Todo), (50, 56));
+        let pinned = GroupedQuery { pin: Some(60), ..worded };
+        assert_eq!(read(pinned, BoardColumn::Todo), (50, 56), "let in beside what the word found");
         assert_eq!(read(worded, BoardColumn::InProgress), (1, 1));
         assert_eq!(read(worded, BoardColumn::Blocked), (0, 0));
         let elsewhere = GroupedQuery { reach: crate::reach::Reach::binding(2), ..grouped(&every, 0) };
@@ -11734,8 +11727,8 @@ mod tests {
         }
     }
 
-    /// A query with a filter, with ids, with words or with a pinned task gathers nothing and gives no
-    /// dependency: ready, then the other open tasks, then the closed ones.
+    /// A query with a filter, with words or with a pinned task gathers nothing and gives no dependency: ready,
+    /// then the other open tasks, then the closed ones.
     #[test]
     fn a_narrowed_page_makes_no_groups() {
         let e = grouped_store(
@@ -11761,11 +11754,6 @@ mod tests {
         assert_eq!(todo(grouped(&filter, 0)), (vec![1, 5, 2], vec![]));
         assert_eq!(list(grouped(&filter, 3)), (vec![2, 4], vec![]), "paged the same way");
 
-        let found = GroupedQuery { ids: Some(&[1, 2, 4]), ..grouped(&every, 0) };
-        assert_eq!(list(found), (vec![1, 2, 4], vec![]));
-        assert_eq!(todo(found), (vec![1, 2], vec![]));
-        assert_eq!(list(GroupedQuery { ids: Some(&[]), ..found }), (vec![], vec![]), "nothing found");
-        assert_eq!(list(GroupedQuery { pin: Some(3), ..found }), (vec![3, 1, 2, 4], vec![]), "let in, and first");
         assert_eq!(todo(GroupedQuery { pin: Some(2), ..grouped(&every, 0) }), (vec![2, 1, 5], vec![]));
 
         for id in [1, 2, 4] {
@@ -11878,25 +11866,16 @@ mod tests {
         let every = Filter::default();
         let page = |offset| {
             let q = TaskQuery {
+                project_id: Some(1),
                 limit: Some(2),
                 offset: Some(offset),
-                ..narrowed(&every, Some(&[1, 2, 3, 4]), Some(3), "title")
+                ..narrowed(&every, None, Some(3), "title")
             };
             let page = list_task_ids(e.conn(), &q).unwrap();
             assert_eq!(page.total_matched, 4);
             page.ids
         };
         assert_eq!((page(0), page(2)), (vec![3, 1], vec![2, 4]));
-    }
-
-    /// More ids than SQLite takes variables in one statement (32,766) are read all the same.
-    #[test]
-    fn more_ids_than_sqlite_takes_variables_are_read() {
-        let e = narrowing_store();
-        let every = Filter::default();
-        let found: Vec<i64> = (2..=40_000).collect();
-        let page = list_task_ids(e.conn(), &narrowed(&every, Some(&found), Some(1), "-title")).unwrap();
-        assert_eq!((page.total_matched, page.ids), (5, vec![1, 5, 4, 3, 2]));
     }
 
     /// `premise_change_since` (`AMB-D-366`): a missing task is `None`; an added blocker/decision that

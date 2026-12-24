@@ -23,9 +23,9 @@ const FACES: readonly (SearchFace | null)[] = [null, "title", "body", "comment",
  * comments on either.
  *
  * It is a screen and not a filter on one, because what it answers is not a list. A board's search box
- * narrows the rows in front of you and returns ids; this returns **places** — a face, the record it
- * belongs to, and a short excerpt pointing at it — and a place has nowhere to land in a column of task
- * cards. The excerpt is a pointer and not the reading: pressing the ref opens the record, which is what
+ * narrows the rows in front of you and answers with those rows; this returns **places** — a face, the
+ * record it belongs to, and a short excerpt pointing at it — and a place has nowhere to land in a column
+ * of task cards. The excerpt is a pointer and not the reading: pressing the ref opens the record, which is what
  * holds the whole of it.
  *
  * The words are submitted rather than searched per keystroke. A page of hits is drawn from every record

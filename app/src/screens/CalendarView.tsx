@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { monthMatrix, todayStr, shiftMonth, dueKind, parseYmd } from "../core/calendar";
 import { useHeldTaskDueDays, useHeldTaskPage } from "../core/reads";
 import { monthLabel, t, tf, weekdayLabels } from "../core/i18n";
@@ -17,16 +17,17 @@ const NODUE_CAP = 24;
  *
  * It reads for itself, and only what it draws: the first few tasks due on each day of the grid with the day's
  * total — what a cell does not stack becomes its "N more" line — and the head of the undated ones with theirs.
- * Both go to core with the caller's narrowing — the filter chips as `filter`, the ids a word search found
- * (`null` when nothing was searched) and the task pinned by its number.
+ * Both go to core with the caller's narrowing — the filter chips as `filter`, the words searched for as `text`
+ * and the task pinned by its number. A read that failed is told to `onReadError`, and `undefined` once none is.
  */
-export function CalendarView({ projectId, filter, ids, pin, selectedTaskId, onSelectTask }: {
+export function CalendarView({ projectId, filter, text, pin, selectedTaskId, onSelectTask, onReadError }: {
   projectId: number;
   filter: string;
-  ids: readonly number[] | null;
+  text: string;
   pin: number | null;
   selectedTaskId: number | null;
   onSelectTask: (id: number) => void;
+  onReadError: (error: unknown) => void;
 }) {
   const today = todayStr();
   const [ty, tm] = parseYmd(today); // tm is 1..12
@@ -34,11 +35,16 @@ export function CalendarView({ projectId, filter, ids, pin, selectedTaskId, onSe
   const [{ year, month }, setYM] = useState({ year: ty, month: tm - 1 });
 
   const days = monthMatrix(year, month).flat();
-  const dated = useHeldTaskDueDays({ projectId, filter, from: days[0], to: days[days.length - 1], ids, pin });
+  const dated = useHeldTaskDueDays({ projectId, filter, from: days[0], to: days[days.length - 1], text, pin });
   const noDue = useHeldTaskPage({
-    projectId, filter: `due:none ${filter}`.trim(), sort: "order", limit: NODUE_CAP, ids, pin,
+    projectId, filter: `due:none ${filter}`.trim(), sort: "order", limit: NODUE_CAP, text, pin,
   });
-  const byDay = new Map(dated.map((d) => [d.day, d]));
+  const error = dated.error ?? noDue.error;
+  useEffect(() => {
+    onReadError(error);
+    return () => onReadError(undefined);
+  }, [error, onReadError]);
+  const byDay = new Map(dated.days.map((d) => [d.day, d]));
   const weekdays = weekdayLabels();
 
   const go = (delta: number) => setYM((s) => shiftMonth(s.year, s.month, delta));

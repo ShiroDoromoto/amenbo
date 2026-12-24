@@ -1,19 +1,19 @@
 // @vitest-environment jsdom
 // The board's columns, while a search or a filter is up and while none is. What these guard is the question the
-// board sends to core — no column read whole, the ids a search found and the pinned task written into every read —
+// board sends to core — no column read whole, the words searched for and the pinned task written into every read —
 // and what the columns draw from the answers, up to and including the moment before the next one arrives.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { priorityLabel, tf } from "../core/i18n";
+import { priorityLabel, t, tf } from "../core/i18n";
 import { tasks as fixtures } from "../mock/data";
 import type { TaskDependencyEndsDto } from "../bindings/bindings";
 import type { Status, TaskCard } from "../mock/types";
 
-type BoardArgs = { projectId: number; filter: string; ids: number[] | null; pin: number | null };
+type BoardArgs = { projectId: number; filter: string; text: string | null; pin: number | null };
 type PageArgs = {
   projectId: number | null; filter: string; sort: string; limit: number | null; offset: number;
-  ids: number[] | null; pin: number | null;
+  text: string | null; pin: number | null;
 };
 
 const hoisted = vi.hoisted(() => ({
@@ -21,8 +21,10 @@ const hoisted = vi.hoisted(() => ({
   asked: [] as PageArgs[],
   /** Every read of the open columns asked of core, in order. */
   boards: [] as BoardArgs[],
-  /** What a word search finds. */
+  /** The tasks the words match, whatever they are. */
   found: [] as number[],
+  /** Whether core refuses every read with words in it. */
+  refuse: false,
   /** The project's tasks, in the order core gives them. */
   tasks: [] as TaskCard[],
   /** What joins them, given with every read of the open columns, whether or not it was narrowed. */
@@ -43,7 +45,6 @@ vi.mock("../core/ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../core/ipc")>()),
   invoke: async (cmd: string, args: Record<string, unknown>) => {
     hoisted.commands.add(cmd);
-    if (cmd === "task_search") return hoisted.found;
     if (cmd === "project_bound_folders") {
       return [{ id: 1, path: "/repo", exists: true, mismatch: null, legacy: false, pointerMissing: false, foreign: null }];
     }
@@ -53,12 +54,13 @@ vi.mock("../core/ipc", async (importOriginal) => ({
       return hoisted.tasks
         .filter((t) => !status || status.includes(t.status))
         .filter((t) => values.length === 0 || t.dimensionValues.some((v) => values.includes(v.valueId)))
-        .filter((t) => q.ids === null || q.ids.includes(t.id) || t.id === q.pin)
+        .filter((t) => q.text === null || hoisted.found.includes(t.id) || t.id === q.pin)
         .sort((a, b) => Number(b.id === q.pin) - Number(a.id === q.pin));
     };
     if (cmd === "board_page") {
       const q = args as BoardArgs;
       hoisted.boards.push(q);
+      if (hoisted.refuse && q.text !== null) throw new Error("core refused");
       if (hoisted.gate) await hoisted.gate;
       const matched = matching(q);
       const column = (st: Status) => {
@@ -74,6 +76,7 @@ vi.mock("../core/ipc", async (importOriginal) => ({
     if (cmd !== "task_page") return [];
     const q = args as PageArgs;
     hoisted.asked.push(q);
+    if (hoisted.refuse && q.text !== null) throw new Error("core refused");
     if (hoisted.gate && q.limit !== 0) await hoisted.gate;
     const matched = matching(q);
     if (q.sort === "-completed") matched.sort((a, b) => (b.completedAt ?? "").localeCompare(a.completedAt ?? ""));
@@ -128,7 +131,7 @@ let container: HTMLDivElement;
 let header: HTMLDivElement;
 let root: Root;
 
-/** Let the reads land, and the reads their answers set off: a search answers with ids, and the pages are asked after. */
+/** Let the reads land, and the reads their answers set off. */
 async function settle() {
   for (let round = 0; round < 5; round++) {
     await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
@@ -171,6 +174,7 @@ beforeEach(() => {
   hoisted.asked = [];
   hoisted.boards = [];
   hoisted.found = [];
+  hoisted.refuse = false;
   hoisted.dependencies = [];
   hoisted.gate = null;
   hoisted.commands.clear();
@@ -194,18 +198,17 @@ afterEach(() => {
 });
 
 describe("the board being searched", () => {
-  it("reads the head of the open and of the closed, narrowed to what the search found", async () => {
+  it("reads the head of the open and of the closed, narrowed to the words", async () => {
     await open();
     hoisted.asked = [];
-    const ids = hoisted.tasks.map((t) => t.id).filter((id) => id !== TODO[1]);
-    hoisted.found = ids;
+    hoisted.found = hoisted.tasks.map((t) => t.id).filter((id) => id !== TODO[1]);
     type("配色");
     await settle();
 
-    expect(hoisted.boards.filter((q) => q.ids !== null)).toEqual([{ projectId: 1, filter: "", ids, pin: null }]);
-    expect(pagesAsked().filter((q) => q.ids !== null).map((q) => [q.filter, q.sort, q.limit, q.ids])).toEqual([
-      ["status:done", "-completed", CAP, ids],
-      ["status:rejected", "order", CAP, ids],
+    expect(hoisted.boards.filter((q) => q.text !== null)).toEqual([{ projectId: 1, filter: "", text: "配色", pin: null }]);
+    expect(pagesAsked().filter((q) => q.text !== null).map((q) => [q.filter, q.sort, q.limit, q.text])).toEqual([
+      ["status:done", "-completed", CAP, "配色"],
+      ["status:rejected", "order", CAP, "配色"],
     ]);
     expect(hoisted.asked.filter((q) => q.limit === null)).toEqual([]);
 
@@ -224,6 +227,21 @@ describe("the board being searched", () => {
     expect(cards("todo")).toEqual([]);
     expect(cards("done")).toEqual([]);
     expect(count("done")).toBe("0");
+  });
+
+  it("says a search could not run, with no card up", async () => {
+    await open();
+    hoisted.refuse = true;
+    type("配色");
+    await settle();
+    expect(container.textContent).toContain(t("board.searchFailed"));
+    expect(cards("todo")).toEqual([]);
+    expect(cards("done")).toEqual([]);
+
+    type("");
+    await settle();
+    expect(container.textContent).not.toContain(t("board.searchFailed"));
+    expect(cards("todo").length).toBe(TODO.length);
   });
 
   it("puts the closed task a number names first, past a full column of done", async () => {

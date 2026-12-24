@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { daysBetween, timelineModel, todayStr } from "../core/calendar";
 import { useHeldTaskDueSpan, useHeldTaskPage } from "../core/reads";
 import { t, tf } from "../core/i18n";
@@ -20,38 +21,40 @@ const NODUE_CAP = 24;
  *
  * It reads for itself, and only what it draws: one page of the dated tasks, soonest due first, the first and the
  * last due day over all of them — the axis is the same on every page — and the head of the undated ones with
- * their total. All three go to core with the caller's narrowing — the filter chips as `filter`, the ids a word
- * search found (`null` when nothing was searched) and the task pinned by its number. `search` is the text typed,
- * and goes into no read: a change of it is what returns the pager to the first page.
+ * their total. All three go to core with the caller's narrowing — the filter chips as `filter`, the words
+ * searched for as `text` and the task pinned by its number. A read that failed is told to `onReadError`, and
+ * `undefined` once none is.
  */
-export function TimelineView({ projectId, filter, ids, pin, search, selectedTaskId, onSelectTask }: {
+export function TimelineView({ projectId, filter, text, pin, selectedTaskId, onSelectTask, onReadError }: {
   projectId: number;
   filter: string;
-  ids: readonly number[] | null;
+  text: string;
   pin: number | null;
-  search: string;
   selectedTaskId: number | null;
   onSelectTask: (id: number) => void;
+  onReadError: (error: unknown) => void;
 }) {
   const today = todayStr();
-  // The pinned task joins the ids rather than going as `pin`, which core would put at the head of the first page:
-  // on the axis it stands at its own due date, like any other row.
-  const dated = {
-    projectId,
-    filter: `due:any ${filter}`.trim(),
-    ids: ids && pin !== null && !ids.includes(pin) ? [...ids, pin] : ids,
-  };
-  const at = usePageOffset(`${projectId}|${filter}|${search}`);
-  const page = useHeldTaskPage({ ...dated, sort: "due", limit: at.pageSize, offset: at.offset });
+  const dated = { projectId, filter: `due:any ${filter}`.trim(), text, pin };
+  const at = usePageOffset(`${projectId}|${filter}|${text}`);
+  // On the axis the pinned task stands at its own due date, like any other row.
+  const page = useHeldTaskPage({ ...dated, pinInOrder: true, sort: "due", limit: at.pageSize, offset: at.offset });
   const pager = usePageWindow(at, page.totalMatched);
-  const span = useHeldTaskDueSpan(dated);
+  const { span, error: spanError } = useHeldTaskDueSpan(dated);
   const noDue = useHeldTaskPage({
-    projectId, filter: `due:none ${filter}`.trim(), sort: "order", limit: NODUE_CAP, ids, pin,
+    projectId, filter: `due:none ${filter}`.trim(), sort: "order", limit: NODUE_CAP, text, pin,
   });
+  const error = page.error ?? spanError ?? noDue.error;
+  useEffect(() => {
+    onReadError(error);
+    return () => onReadError(undefined);
+  }, [error, onReadError]);
   // No row is drawn before the span is known: an axis cut to one page would jump once it arrives.
   const m = timelineModel(span === undefined ? [] : page.tasks, span ?? null, today);
 
   if (page.totalMatched === 0 && noDue.totalMatched === 0) {
+    // A search that could not run found nothing out, so it is not said to have found nothing.
+    if (error !== undefined && text !== "") return null;
     return (
       <div className="placeholder">
         <Icon name="calendar" size="lg" />

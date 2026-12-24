@@ -43,7 +43,7 @@ pub use read::{
     grouped_list_page, hydrate_task_cards, list_task_ids,
     project_name, project_overview, status_bucket_ids,
     task_count, task_ids, task_title, waiting_on_start, BoardColumn, BoardColumnPage, DayTasks, DecisionOrder,
-    DecisionPage, DecisionQuery, DecisionState, DependencyEnds, GroupedPage, GroupedQuery, ProjectRow,
+    DecisionPage, DecisionQuery, DecisionState, DependencyEnds, GroupedPage, GroupedQuery, Pin, ProjectRow,
     StatusBucketIds, TaskPage, TaskQuery, DUE_DAYS_MAX, DUE_DAY_FIRST, EDGE_CANDIDATES,
     GROUPED_PAGE,
 };

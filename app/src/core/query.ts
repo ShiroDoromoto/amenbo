@@ -41,15 +41,14 @@
 //
 // Key convention (QueryKey = an array of primitives; the first element is the namespace, and targeted
 // invalidation narrows on that prefix):
-//   ["taskPage", projectId, filter, sort, limit, offset, ids, pin]  one page of a list/timeline, or the board's closed column
-//   ["boardPage", projectId, filter, ids, pin]            the first cards of the board's open columns, with their totals
-//   ["taskDueSpan", projectId, filter, ids]               the first and the last day matching tasks are due
-//   ["taskDueDays", projectId, filter, from, to, ids, pin]  each day's total and first tasks, for the calendar
-//   ["taskSearch", projectId, text]                       the ids a word search found
+//   ["taskPage", projectId, filter, sort, limit, offset, text, pin, pinInOrder]  one page of a list/timeline, or the board's closed column
+//   ["boardPage", projectId, filter, text, pin]           the first cards of the board's open columns, with their totals
+//   ["taskDueSpan", projectId, filter, text, pin]         the first and the last day matching tasks are due
+//   ["taskDueDays", projectId, filter, from, to, text, pin]  each day's total and first tasks, for the calendar
 //   ["smartView", viewId, page, pageSize, me]             one page of a smart view
 //   ["task", id]                                          a single task
 //   ["decisionEdgeCandidates", decisionId, text]          the decisions an edge can be drawn to from one
-//   ["decisionPage", projectId, filter, states, order, limit, offset, ids, pin]  one page of the decision list
+//   ["decisionPage", projectId, filter, states, order, limit, offset, text, pin]  one page of the decision list
 import { useEffect, useReducer, useRef } from "react";
 
 export type QueryKey = ReadonlyArray<string | number | boolean | null | undefined>;
@@ -152,8 +151,6 @@ export const SCOPE_WATCHERS: Readonly<Record<string, readonly string[]>> = {
   boardPage: ["tasks"],
   taskDueSpan: ["tasks"],
   taskDueDays: ["tasks"],
-  // The ids a word search found: a task written, commented on or filed elsewhere may match now, or no longer.
-  taskSearch: ["tasks"],
   smartView: ["tasks"],
   task: ["tasks"],
   // The commit SHAs recorded on a task, on its detail pane. `task commit add` is typed at the

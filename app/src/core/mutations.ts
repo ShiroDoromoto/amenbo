@@ -124,7 +124,6 @@ export const ACK_WATCHERS: Readonly<Record<string, AckWatcher>> = {
   boardPage: (_k, scopes) => scopes.has("tasks"),
   taskDueSpan: (_k, scopes) => scopes.has("tasks"),
   taskDueDays: (_k, scopes) => scopes.has("tasks"),
-  taskSearch: (_k, scopes) => scopes.has("tasks"),
   smartView: (_k, scopes) => scopes.has("tasks"),
   // A page of the decision list. A decision written or classified acks with the "decisions" scope, and an
   // edit to the axes themselves with "tasks" — so both are watched, or a deleted value would leave the

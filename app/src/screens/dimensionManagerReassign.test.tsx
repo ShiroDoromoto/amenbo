@@ -18,7 +18,7 @@ const hoisted = vi.hoisted(() => {
   return {
   MAIN,
   THEME,
-  /** Which value ids the assignments read answers with — the tasks standing on the axis. */
+  /** The value each task standing on the axis answers with — what the count is taken over. */
   answered: [] as number[],
   /** The axis as the panel is to draw it. */
   axis: { required: true, values: [MAIN, THEME] } as { required: boolean; values: (typeof MAIN)[] },
@@ -36,8 +36,8 @@ vi.mock("../core/mutations", async (importOriginal) => {
   const orig = await importOriginal<typeof import("../core/mutations")>();
   return {
     ...orig,
-    fetchProjectDimensionAssignments: async () =>
-      hoisted.answered.map((valueId, i) => ({ taskId: i + 1, valueId })),
+    fetchDimensionValueTaskCount: async (_projectId: number, _dimensionId: number, valueId: number) =>
+      hoisted.answered.filter((id) => id === valueId).length,
     removeDimensionValue: async (valueId: number, reassignTo: number | null = null) => {
       hoisted.removed.push(`${valueId}->${reassignTo ?? "nowhere"}`);
     },

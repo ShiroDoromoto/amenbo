@@ -60,8 +60,8 @@ type TimedRead = fn(&Seeded);
 /// `scale-heavy`, where BIG=10k).
 #[test]
 fn hot_reads_stay_o_result_as_the_store_grows() {
-    let small = seed(SMALL);
-    let big = seed(BIG);
+    let mut small = seed(SMALL);
+    let mut big = seed(BIG);
 
     // Deterministic, machine-independent, seed-size-independent — every PR, medium seed.
     assert_complexity_ratio_n_independent(&small, &big);
@@ -71,6 +71,7 @@ fn hot_reads_stay_o_result_as_the_store_grows() {
     assert_calendar_rows_are_capped(&small, &big);
     assert_decision_page_rows_are_capped();
     assert_task_page_rows_are_capped(&small, &big);
+    assert_value_count_reads_one_row(&mut small, &mut big);
 
     // Wall-clock guards: only meaningful at the full 10k, so reserved for the heavy tier.
     #[cfg(feature = "scale-heavy")]
@@ -238,6 +239,20 @@ fn assert_task_page_rows_are_capped(small: &Seeded, big: &Seeded) {
         assert_eq!(rows.cards, HOT_TASKS, "the cards read outgrew the page at N={bulk}");
         assert_eq!(rows.values, HOT_TASKS * common::AXES, "the values read outgrew the page at N={bulk}");
         assert_eq!(rows.total, seeded.total_tasks, "the total counts every task of the project");
+    }
+}
+
+/// Guard 11 — the **count of tasks on one value** reads one row, the count itself, however many tasks
+/// answer with the value. Every task of the store is filed on the axis, so the counts grow with it.
+fn assert_value_count_reads_one_row(small: &mut Seeded, big: &mut Seeded) {
+    for (seeded, bulk) in [(small, SMALL), (big, BIG)] {
+        let counts = common::run_value_counts(seeded);
+        for (count, rows) in &counts {
+            assert!(*count > bulk / 4, "each value holds its share of the store at N={bulk}, counted {count}");
+            assert_eq!(*rows, 1, "the count read rows out at N={bulk}");
+        }
+        let total: usize = counts.iter().map(|(count, _)| count).sum();
+        assert_eq!(total, seeded.total_tasks, "the values' counts cover every task at N={bulk}");
     }
 }
 

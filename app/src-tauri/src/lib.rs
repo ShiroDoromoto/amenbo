@@ -633,6 +633,7 @@ pub fn run() {
       commands::task_search,
       commands::tasks_by_ids,
       commands::decision_page,
+      commands::decision_edge_candidates,
       commands::decision_search,
       commands::search,
       commands::decisions_by_ids,

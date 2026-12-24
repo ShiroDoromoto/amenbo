@@ -284,14 +284,33 @@ export function useHeldDecisionPage(q: DecisionPageQuery): DecisionPage {
   return held.current?.page ?? NO_DECISIONS;
 }
 
-/** Subscribing read of a project's decision records whole, newest first: what the detail pane's picker of another
- * decision offers. The list reads a page at a time ({@link useHeldDecisionPage}). */
-export function useDecisionPage(projectId: number): Decision[] {
-  const { data } = useQuery<Decision[]>(
-    ["decisions", projectId],
-    () => fetchDecisionPage({ projectId }).then((page) => page.decisions),
+/**
+ * Fetch the decisions an edge can be drawn to from `decisionId` (Tauri: `decision_edge_candidates`; browser: none,
+ * the picker being drawn only inside Tauri).
+ */
+async function fetchDecisionEdgeCandidates(decisionId: number, text: string): Promise<Decision[]> {
+  if (inTauri()) return invoke<Decision[]>("decision_edge_candidates", { decisionId, text });
+  return [];
+}
+
+/**
+ * Subscribing read of the decisions an edge can be drawn to from one decision, narrowed by `text`: the newest
+ * ones, up to core's cap. The last answer stands until the next one, within one decision. `candidates === null`
+ * means no answer yet, which is not the same as "none".
+ */
+export function useDecisionEdgeCandidates(
+  decisionId: number,
+  text: string,
+): { candidates: Decision[] | null; error: unknown } {
+  const q = text.trim();
+  const { data, error } = useQuery<Decision[]>(
+    ["decisionEdgeCandidates", decisionId, q],
+    () => fetchDecisionEdgeCandidates(decisionId, q),
   );
-  return data ?? [];
+  const held = useRef<{ decisionId: number; candidates: Decision[] } | null>(null);
+  if (data) held.current = { decisionId, candidates: data };
+  else if (error !== undefined || held.current?.decisionId !== decisionId) held.current = null;
+  return { candidates: held.current?.candidates ?? null, error };
 }
 
 /**

@@ -13,9 +13,9 @@ import {
   fetchDecisionDimensions, finishWritingDecision, rejectDecision, reopenDecision, removeDecisionComment,
   setDecisionDimensionValue, supersedeDecision, unlinkDecisionEdge, unsetDecisionDimensionValue,
 } from "../core/mutations";
-import { useDecision, useDecisionComments, useDecisionMadeIn, useDecisionPage } from "../core/reads";
+import { useDecision, useDecisionComments, useDecisionEdgeCandidates, useDecisionMadeIn } from "../core/reads";
 import {
-  EDGE_KINDS, edgeCandidates, edgeRows, standingOn, type EdgeKind, type EdgeRow,
+  EDGE_KINDS, edgeRows, standingOn, type EdgeKind, type EdgeRow,
 } from "../core/decisionEdges";
 import { confirmDialog } from "../core/dialog";
 import { invoke } from "../core/ipc";
@@ -556,7 +556,7 @@ function DecisionEdges({ d, onOpenDecision }: {
         </div>
       ))}
       {error && <ErrorNote>{error}</ErrorNote>}
-      {inTauri() && d.project && <DecisionEdgeCompose d={d} projectId={Number(d.project.id)} />}
+      {inTauri() && d.project && <DecisionEdgeCompose d={d} />}
     </div>
   );
 }
@@ -569,12 +569,11 @@ function DecisionEdges({ d, onOpenDecision }: {
  * built on top of that decision is shown beforehand too: as a warning with a way out, never as a
  * block on the supersede itself.
  */
-function DecisionEdgeCompose({ d, projectId }: { d: Decision; projectId: number }) {
+function DecisionEdgeCompose({ d }: { d: Decision }) {
   const [open, setOpen] = useState(false);
   const [kind, setKind] = useState<EdgeKind>("buildsOn");
   const [query, setQuery] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const all = useDecisionPage(projectId);
   const link = async (target: Decision) => {
     const label = target.ref ?? decisionRef(target.id);
     const standing = kind === "supersedes" ? standingOn(target) : [];
@@ -602,7 +601,6 @@ function DecisionEdgeCompose({ d, projectId }: { d: Decision; projectId: number 
       </button>
     );
   }
-  const candidates = edgeCandidates(all, d, query);
   return (
     <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 6, maxWidth: "var(--measure-prose)" }}>
       <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
@@ -624,20 +622,30 @@ function DecisionEdgeCompose({ d, projectId }: { d: Decision; projectId: number 
         <button className="btn" onClick={() => { setOpen(false); setQuery(""); }}>{t("dec.edge.cancel")}</button>
       </div>
       {error && <ErrorNote>{error}</ErrorNote>}
-      {candidates.length === 0 ? (
-        <div className="faint">{t("dec.edge.noCandidates")}</div>
-      ) : (
-        <ul className="apick__menu apick__menu--scroll" role="listbox" style={{ position: "static" }}>
-          {candidates.map((c) => (
-            <li key={c.id} role="option" aria-selected={false}>
-              <button type="button" className="apick__opt" onClick={() => void link(c)}>
-                <span style={{ color: "var(--c-text-muted)", fontVariantNumeric: "tabular-nums" }}>{c.ref}</span>
-                <span>{c.title}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
+      <EdgeCandidates decisionId={d.id} query={query} onPick={(c) => void link(c)} />
     </div>
+  );
+}
+
+/** The decisions an edge can be drawn to. Drawn only while the picker is open, so a closed one reads nothing. */
+function EdgeCandidates({ decisionId, query, onPick }: {
+  decisionId: number;
+  query: string;
+  onPick: (target: Decision) => void;
+}) {
+  const { candidates, error } = useDecisionEdgeCandidates(decisionId, query);
+  if (candidates === null) return error === undefined ? null : <ErrorNote>{errText(error)}</ErrorNote>;
+  if (candidates.length === 0) return <div className="faint">{t("dec.edge.noCandidates")}</div>;
+  return (
+    <ul className="apick__menu apick__menu--scroll" role="listbox" style={{ position: "static" }}>
+      {candidates.map((c) => (
+        <li key={c.id} role="option" aria-selected={false}>
+          <button type="button" className="apick__opt" onClick={() => onPick(c)}>
+            <span style={{ color: "var(--c-text-muted)", fontVariantNumeric: "tabular-nums" }}>{c.ref}</span>
+            <span>{c.title}</span>
+          </button>
+        </li>
+      ))}
+    </ul>
   );
 }

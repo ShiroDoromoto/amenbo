@@ -47,7 +47,7 @@
 //   ["taskSearch", projectId, text]                       the ids a word search found
 //   ["smartView", viewId, page, pageSize, me]             one page of a smart view
 //   ["task", id]                                          a single task
-//   ["decisions", projectId]                              a project's decision records, whole
+//   ["decisionEdgeCandidates", decisionId, text]          the decisions an edge can be drawn to from one
 //   ["decisionPage", projectId, filter, states, order, limit, offset, ids, pin]  one page of the decision list
 import { useEffect, useReducer, useRef } from "react";
 
@@ -160,7 +160,8 @@ export const SCOPE_WATCHERS: Readonly<Record<string, readonly string[]>> = {
   // Both ends of a task's dependencies, on its detail pane, with each other task's title and status.
   taskDependencies: ["tasks"],
   archivedProjects: ["projects", "tasks"],
-  decisions: ["decisions"],
+  // An edge drawn or removed, or a decision written or retitled, changes what an edge can be drawn to.
+  decisionEdgeCandidates: ["decisions"],
   decision: ["decisions"],
   decisionComments: ["decisions"],
   // A page of the decision list, narrowed by the project's axes as well as by the decisions' own state.

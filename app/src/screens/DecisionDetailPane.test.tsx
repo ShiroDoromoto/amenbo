@@ -12,10 +12,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Decision, DecisionRef } from "../core/snapshot";
 
 const hoisted = vi.hoisted(() => ({
-  /** The decisions the detail pane reads (id → decision). The picker's candidates are built from the same set. */
+  /** The decisions the detail pane reads (id → decision). */
   decisions: new Map<number, Decision>(),
-  /** The picker's candidates (`useDecisionPage`). */
-  page: [] as Decision[],
+  /** What the picker's read answers (`useDecisionEdgeCandidates`); `null` is no answer yet. */
+  candidates: [] as Decision[] | null,
+  /** The error that read hands back. */
+  candidatesError: undefined as unknown,
+  /** What the picker's read was asked for, as `[decisionId, text]`, once per render. */
+  candidatesAsked: [] as Array<[number, string]>,
   /** The wording handed to `confirmDialog`, in order. */
   asked: [] as string[],
   /** The confirm dialog's answers, consumed from the front; once exhausted, everything is an OK. */
@@ -35,7 +39,10 @@ vi.mock("../core/snapshot", async (importOriginal) => {
 vi.mock("../core/reads", () => ({
   useDecision: (id: number) => hoisted.decisions.get(id),
   useDecisionComments: () => hoisted.comments,
-  useDecisionPage: () => hoisted.page,
+  useDecisionEdgeCandidates: (decisionId: number, text: string) => {
+    hoisted.candidatesAsked.push([decisionId, text]);
+    return { candidates: hoisted.candidates, error: hoisted.candidatesError };
+  },
   // Nothing in these was made in a pane, so the row the detail pane draws off it never appears
   // (`../components/MadeIn`).
   useDecisionMadeIn: () => null,
@@ -136,7 +143,9 @@ function typeInput(el: HTMLInputElement, text: string) {
 
 beforeEach(() => {
   hoisted.decisions.clear();
-  hoisted.page.length = 0;
+  hoisted.candidates = [];
+  hoisted.candidatesError = undefined;
+  hoisted.candidatesAsked.length = 0;
   hoisted.asked.length = 0;
   hoisted.answers.length = 0;
   hoisted.calls.length = 0;
@@ -264,7 +273,7 @@ describe("drawing an edge (promotion warning and blast radius)", () => {
 
   it("supersede draws the edge and settles nothing, so nothing is asked first", async () => {
     hoisted.decisions.set(1, decision(1));
-    hoisted.page.push(decision(2));
+    hoisted.candidates = [decision(2)];
     render(1);
 
     openPicker("supersedes");
@@ -276,7 +285,7 @@ describe("drawing an edge (promotion warning and blast radius)", () => {
 
   it("amends and builds-on are drawn directly, with no confirmation", async () => {
     hoisted.decisions.set(1, decision(1));
-    hoisted.page.push(decision(2, { builtOnBy: [ref(9)] })); // a blast radius alone warns nobody unless it is a supersede
+    hoisted.candidates = [decision(2, { builtOnBy: [ref(9)] })]; // a blast radius alone warns nobody unless it is a supersede
     render(1);
 
     openPicker("amends");
@@ -293,7 +302,7 @@ describe("drawing an edge (promotion warning and blast radius)", () => {
 
   it("when decisions stand on the target, it asks with a revisit prompt (Cancel does not supersede)", async () => {
     hoisted.decisions.set(1, decision(1));
-    hoisted.page.push(decision(2, { builtOnBy: [ref(9)] }));
+    hoisted.candidates = [decision(2, { builtOnBy: [ref(9)] })];
     render(1);
 
     openPicker("supersedes");
@@ -304,6 +313,59 @@ describe("drawing an edge (promotion warning and blast radius)", () => {
       tf("dec.edge.supersedeRevisitConfirm", { target: "D-2", list: "D-9 決定9" }),
     ]);
     expect(hoisted.calls).toEqual([]);
+  });
+});
+
+describe("what the edge picker reads", () => {
+  const box = () => container.querySelector<HTMLInputElement>(`input[placeholder="${t("dec.edge.searchPh")}"]`);
+
+  it("reads nothing while it is closed, and the decision's candidates once it opens", () => {
+    hoisted.decisions.set(1, decision(1));
+    hoisted.candidates = [decision(2)];
+    render(1);
+    expect(hoisted.candidatesAsked).toEqual([]);
+
+    click(button(t("dec.edge.add")));
+    expect(hoisted.candidatesAsked[hoisted.candidatesAsked.length - 1]).toEqual([1, ""]);
+    expect(button("D-2")).toBeDefined();
+
+    hoisted.candidatesAsked.length = 0;
+    click(button(t("dec.edge.cancel")));
+    render(1);
+    expect(hoisted.candidatesAsked).toEqual([]);
+  });
+
+  it("hands the typed text to the read and draws its answer as it comes", () => {
+    hoisted.decisions.set(1, decision(1));
+    render(1);
+    click(button(t("dec.edge.add")));
+
+    hoisted.candidates = [decision(3)];
+    typeInput(box()!, "台帳");
+    expect(hoisted.candidatesAsked[hoisted.candidatesAsked.length - 1]).toEqual([1, "台帳"]);
+    expect(button("D-3")).toBeDefined(); // its title does not carry the text: the pane narrows nothing itself
+  });
+
+  it("says there is nothing to link only once the read has answered", () => {
+    hoisted.decisions.set(1, decision(1));
+    hoisted.candidates = null;
+    render(1);
+    click(button(t("dec.edge.add")));
+    expect(container.textContent).not.toContain(t("dec.edge.noCandidates"));
+
+    hoisted.candidates = [];
+    render(1);
+    expect(container.textContent).toContain(t("dec.edge.noCandidates"));
+  });
+
+  it("reports a read that failed instead of saying there is nothing to link", () => {
+    hoisted.decisions.set(1, decision(1));
+    hoisted.candidates = null;
+    hoisted.candidatesError = new Error("read refused");
+    render(1);
+    click(button(t("dec.edge.add")));
+    expect(container.querySelector("[role=alert]")?.textContent).toContain("read refused");
+    expect(container.textContent).not.toContain(t("dec.edge.noCandidates"));
   });
 });
 
@@ -459,7 +521,7 @@ describe("the remaining pane writes report a refusal, not swallow it", () => {
   it("keeps the edge picker open and shows the error when wiring is refused", async () => {
     hoisted.failing.add("amendDecision");
     hoisted.decisions.set(1, decision(1));
-    hoisted.page.push(decision(2));
+    hoisted.candidates = [decision(2)];
     render(1);
 
     click(button(t("dec.edge.add")));

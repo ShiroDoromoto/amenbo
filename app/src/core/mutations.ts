@@ -130,7 +130,7 @@ export const ACK_WATCHERS: Readonly<Record<string, AckWatcher>> = {
   // page narrowed by it.
   decisionPage: (_k, scopes) => scopes.has("decisions") || scopes.has("tasks"),
   archivedProjects: (_k, scopes) => scopes.has("tasks"),
-  decisions: (_k, scopes) => scopes.has("decisions"),
+  decisionEdgeCandidates: (_k, scopes) => scopes.has("decisions"),
   decisionComments: (key, _s, _t, decisions) => decisions.has(key[1] as number),
   attachments: (key, _s, tasks, decisions) => tasks.has(Number(key[2])) || decisions.has(Number(key[2])),
   commits: (key, _s, tasks) => tasks.has(key[1] as number),

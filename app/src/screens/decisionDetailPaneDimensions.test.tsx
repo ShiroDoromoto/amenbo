@@ -31,7 +31,7 @@ const hoisted = vi.hoisted(() => ({
 vi.mock("../core/reads", () => ({
   useDecision: () => DECISION,
   useDecisionComments: () => [],
-  useDecisionPage: () => [],
+  useDecisionEdgeCandidates: () => ({ candidates: [], error: undefined }),
   // Nothing here was made in a pane, so the row the detail pane draws off it never appears
   // (`../components/MadeIn`).
   useDecisionMadeIn: () => null,

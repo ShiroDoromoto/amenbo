@@ -1830,6 +1830,22 @@ pub fn decision_page(
     Ok(DecisionPageDto { decisions, total_matched: page.total_matched })
 }
 
+/// The decisions an edge can be drawn to from `decision_id`, for the picker on its detail pane: the newest
+/// ones, up to core's cap, narrowed by `text`, a part of the ref or the title. The decision itself and the
+/// ones it already has an edge with are not among them.
+#[tauri::command]
+pub fn decision_edge_candidates(decision_id: i64, text: String) -> Result<Vec<DecisionDto>, CmdError> {
+    let _perf = amenbo_core::perf::Timer::start("decision_edge_candidates");
+    let store = open_store_read()?;
+    let rows = amenbo_core::store_engine::decision_edge_candidates(
+        store.read_model().conn(),
+        store.reach(),
+        decision_id,
+        &text,
+    )?;
+    Ok(rows.into_iter().map(decision_card_from_row).collect())
+}
+
 impl From<DecisionStateDto> for amenbo_core::store_engine::DecisionState {
     fn from(state: DecisionStateDto) -> Self {
         use amenbo_core::store_engine::DecisionState;
@@ -6296,6 +6312,59 @@ pub(crate) mod tests {
         assert_eq!(answer(found.unwrap()), (vec![made[0], made[3]], 2), "the pinned one comes first");
         let nothing = decision_page(project_id, None, None, Some(vec![]), None, None, Some(50), None);
         assert_eq!(answer(nothing.unwrap()), (vec![], 0));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// `decision_edge_candidates` against a real store: a project well past the cap answers with the newest
+    /// ones up to it, the text reaches the read, and neither the decision itself nor one it already has an
+    /// edge with comes back.
+    #[test]
+    fn decision_edge_candidates_are_capped_and_narrowed_against_a_real_store() {
+        const CAP: usize = 50;
+        let _env = env_guard();
+        let tmp = amenbo_scratch::scratch("decision-edge-candidates");
+        std::env::set_var("AMENBO_HOME", &tmp);
+
+        let mut store = Store::open().unwrap();
+        let project_id = store
+            .project_add(amenbo_core::ops::project::NewProject {
+                name: "テストPJ".into(),
+                view: View::List,
+                notes: String::new(),
+                color: None,
+            })
+            .unwrap()
+            .id;
+        let made: Vec<i64> = (0..CAP * 3)
+            .map(|n| {
+                store
+                    .add_decision(amenbo_core::ops::decision::NewDecision {
+                        proposed_by: None,
+                        title: if n == 0 { "台帳を末尾から読む".into() } else { format!("決定{n}") },
+                        body: String::new(),
+                        project_id,
+                        made_in: None,
+                    })
+                    .unwrap()
+                    .id
+            })
+            .collect();
+        drop(store);
+
+        let newest = made[made.len() - 1];
+        let linked = made[made.len() - 2];
+        decision_builds_on(newest, linked).unwrap();
+        let ids = |decision_id: i64, text: &str| -> Vec<i64> {
+            decision_edge_candidates(decision_id, text.to_string()).unwrap().iter().map(|d| d.id).collect()
+        };
+
+        let expected: Vec<i64> = made.iter().rev().skip(2).take(CAP).copied().collect();
+        assert_eq!(ids(newest, ""), expected);
+        assert!(!ids(linked, "").contains(&newest), "the edge counts from its other end too");
+
+        assert_eq!(ids(newest, "台帳"), vec![made[0]], "the text reaches past the first ones");
+        assert!(ids(newest, "どこにも無い語").is_empty());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

@@ -788,6 +788,17 @@ pub struct TaskPageDto {
     pub(crate) limit: Option<usize>,
 }
 
+/// One day of what `task_due_days` returns: the day (`YYYY-MM-DD`), how many matching tasks are due on
+/// it, and the cards of the first few. A day with no task is not among the answers.
+#[derive(Serialize, TS)]
+#[ts(export, export_to = "../../src/bindings/bindings.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct TaskDueDayDto {
+    pub(crate) day: String,
+    pub(crate) total: usize,
+    pub(crate) first: Vec<TaskCardDto>,
+}
+
 /// What `task_due_span` returns: the first and the last day (`YYYY-MM-DD`) the matching tasks are due.
 /// A deadline at an instant counts as the reader's day it falls on.
 #[derive(Serialize, TS)]

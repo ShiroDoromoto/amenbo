@@ -93,9 +93,9 @@ function closedFromHeads(done: TaskPage, rejected: TaskPage, pin: number | null)
  * view is the project's default (`project.view`, persisted from the settings screen); switching views from the
  * header is transient and does not rewrite `project.view`. Tasks are fetched one project at a time via task_page
  * (the whole store is never held). The list and the timeline (`TimelineView`) read the one page they show, the
- * calendar the month it shows (`CalendarView`), and the board's closed column its counts and its newest
- * `DONE_COLUMN_CAP` cards, all with the filter chips written into core's query. On the board's open columns the
- * chips are layered on client-side (bounded by what is open in the project).
+ * calendar the first tasks of each day it shows (`CalendarView`), and the board's closed column its counts and
+ * its newest `DONE_COLUMN_CAP` cards, all with the filter chips written into core's query. On the board's open
+ * columns the chips are layered on client-side (bounded by what is open in the project).
  *
  * **The search is core's, not the client's.** A task ref (`AMB-T-<n>`, the bare `#<n>` / `T-<n>`, or — this
  * box reading the task side — a number alone) pins that task without asking core at all. The pin is added

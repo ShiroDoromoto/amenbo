@@ -629,6 +629,7 @@ pub fn run() {
       commands::task_activity,
       commands::task_page,
       commands::task_due_span,
+      commands::task_due_days,
       commands::task_search,
       commands::tasks_by_ids,
       commands::decision_page,

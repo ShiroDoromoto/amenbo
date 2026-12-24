@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   parseYmd, fmtDate, todayStr, daysBetween, addDays, shiftMonth,
-  monthMatrix, gridDueToken, dueKind, groupByDue, timelineModel,
+  monthMatrix, dueKind, timelineModel,
   scheduleDay, scheduleText, scheduleTime, parseSchedule, compareDue,
 } from "./calendar";
 import type { Schedule, TaskCard } from "../mock/types";
@@ -130,30 +130,6 @@ describe("dueKind", () => {
     expect(dueKind(day("2026-07-01"), "2026-06-30")).toBe("tomorrow");
     expect(dueKind(day("2027-01-01"), "2026-12-31")).toBe("tomorrow");
     expect(dueKind(day("2026-07-02"), "2026-06-30")).toBe("future");
-  });
-});
-
-describe("groupByDue", () => {
-  it("groups by due day and excludes tasks with no due", () => {
-    const tasks = [task(1, "2026-06-21"), task(2, "2026-06-21"), task(3, "2026-06-22"), task(4, null)];
-    const m = groupByDue(tasks);
-    expect(m.get("2026-06-21")?.map((t) => t.id)).toEqual([1, 2]);
-    expect(m.get("2026-06-22")?.map((t) => t.id)).toEqual([3]);
-    expect(m.has("4")).toBe(false);
-    expect([...m.keys()]).toHaveLength(2);
-  });
-
-  it("puts an instant on the reader's day it falls on", () => {
-    const m = groupByDue([task(1, at(2026, 6, 21, 23, 30)), task(2, at(2026, 6, 22, 0, 30))]);
-    expect(m.get("2026-06-21")?.map((t) => t.id)).toEqual([1]);
-    expect(m.get("2026-06-22")?.map((t) => t.id)).toEqual([2]);
-  });
-});
-
-describe("gridDueToken", () => {
-  it("runs from the first day drawn to the last, the neighbouring months' days included", () => {
-    expect(gridDueToken(monthMatrix(2026, 6))).toBe("due:2026-06-28..2026-08-01"); // July 2026
-    expect(gridDueToken(monthMatrix(2026, 1))).toBe("due:2026-02-01..2026-02-28"); // exactly four weeks
   });
 });
 

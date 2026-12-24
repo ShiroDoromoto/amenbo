@@ -1617,6 +1617,65 @@ pub fn task_due_span(
     Ok(span.map(|(first, last)| TaskDueSpanDto { first: first.to_string(), last: last.to_string() }))
 }
 
+/// The matching tasks due on each day from `from` to `to` (`YYYY-MM-DD`, both ends included): how many
+/// there are, and the cards of the first few in list order. The calendar draws its grid from it. Core
+/// caps the days asked for and the tasks named on each, so the cards read stay bounded however many
+/// match. `filter`, `ids` and `pin` narrow as they do in [`task_page`].
+#[tauri::command]
+pub fn task_due_days(
+    project_id: Option<i64>,
+    filter: Option<String>,
+    from: String,
+    to: String,
+    ids: Option<Vec<i64>>,
+    pin: Option<i64>,
+) -> Result<Vec<TaskDueDayDto>, CmdError> {
+    use amenbo_core::store_engine::{self, TaskQuery};
+
+    let _perf = amenbo_core::perf::Timer::start("task_due_days");
+    let store = open_store_read()?;
+    let today = amenbo_core::time::today();
+    let from = amenbo_core::time::parse_date(&from, today)?;
+    let to = amenbo_core::time::parse_date(&to, today)?;
+    let mut parsed = query::Filter::parse(&filter.unwrap_or_default(), today)?;
+    let read_model = store.read_model();
+    parsed.resolve(read_model.conn())?;
+
+    let days = store_engine::first_tasks_by_due_day(
+        read_model.conn(),
+        &TaskQuery {
+            reach: store.reach(),
+            project_id,
+            filter: &parsed,
+            ids: ids.as_deref(),
+            pin,
+            sort: "order",
+            today,
+            now: Timestamp::now(),
+            limit: None,
+            offset: None,
+        },
+        from,
+        to,
+    )?;
+
+    let named: Vec<i64> = days.iter().flat_map(|d| d.first.iter().copied()).collect();
+    let mut rows = amenbo_core::store_engine::read::task_card_rows(read_model.conn(), &named)?;
+    Ok(days
+        .into_iter()
+        .map(|d| TaskDueDayDto {
+            day: d.day.to_string(),
+            total: d.total,
+            first: d
+                .first
+                .iter()
+                .filter_map(|id| rows.remove(id))
+                .map(|row| task_card_from_row(&store, row))
+                .collect(),
+        })
+        .collect())
+}
+
 /// The ids of a project's tasks matching a free-text search — the task twin of [`decision_search`],
 /// and the board's own door to the match. The term is passed **structurally**, not spelled into a
 /// filter expression: the grammar splits on whitespace, so a search box that hands over two words
@@ -1624,8 +1683,9 @@ pub fn task_due_span(
 /// exactly that kind of reason; the match itself stays).
 ///
 /// It returns ids and not cards because the search is not a second listing: the list, the board, the
-/// calendar and the timeline hand the ids to [`task_page`], which reads only what they show. Both faces
-/// run the same match the read-model carries, so they cannot come to disagree about what a word matches.
+/// calendar and the timeline hand the ids to [`task_page`] and [`task_due_days`], which read only what
+/// they show. Both faces run the same match the read-model carries, so they cannot come to disagree about
+/// what a word matches.
 #[tauri::command]
 pub fn task_search(project_id: i64, text: String) -> Result<Vec<i64>, CmdError> {
     let _perf = amenbo_core::perf::Timer::start("task_search");
@@ -8217,6 +8277,94 @@ pub(crate) mod tests {
         assert_eq!(span(project_id, "", Some(vec![ids[1]])), None, "no deadline spans nothing");
         assert_eq!(span(project_id, "", Some(Vec::new())), None, "nothing found spans nothing");
         assert_eq!(span(project_id + 1, "", None), None, "another project's deadlines are not this one's");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// `task_due_days` hands over the same few cards of a day however many are due on it, counts them
+    /// all, and takes the filter, the ids of a search and the pin. Which day a deadline falls on is
+    /// covered by the tests on core's read layer.
+    #[test]
+    fn task_due_days_caps_the_cards_of_a_day_and_counts_them_all() {
+        let _env = env_guard();
+        let tmp = amenbo_scratch::scratch("app-duedays");
+        std::env::set_var("AMENBO_HOME", &tmp);
+
+        let project_id = {
+            let mut store = Store::open().unwrap();
+            store
+                .project_add(amenbo_core::ops::project::NewProject {
+                    name: "DaysPJ".into(),
+                    view: View::Calendar,
+                    notes: String::new(),
+                    color: None,
+                })
+                .unwrap()
+                .id
+        };
+        let add = |due: &str, count: usize| -> Vec<i64> {
+            let mut store = Store::open().unwrap();
+            (0..count)
+                .map(|_| {
+                    store
+                        .add_task(amenbo_core::ops::task::NewTask {
+                            title: "T".into(),
+                            project_id: Some(project_id),
+                            due: day_arg(Some(due)).unwrap().map(amenbo_core::model::Schedule::Day),
+                            start: None,
+                            priority: None,
+                            notes: String::new(),
+                            created_by_kind: Some(ActorKind::Human),
+                            at_binding_id: None,
+                            role_id: None,
+                            made_in_run_step_id: None,
+                            made_in: None,
+                        })
+                        .unwrap()
+                        .id
+                })
+                .collect()
+        };
+        let read = |filter: &str, ids: Option<Vec<i64>>, pin: Option<i64>| {
+            task_due_days(Some(project_id), Some(filter.into()), "2026-06-28".into(), "2026-08-01".into(), ids, pin)
+                .unwrap()
+                .into_iter()
+                .map(|d| (d.day, d.total, d.first.iter().map(|t| t.id).collect::<Vec<i64>>()))
+                .collect::<Vec<_>>()
+        };
+        let on = |day: &str, total: usize, first: &[i64]| (day.to_string(), total, first.to_vec());
+
+        add("2026-06-27", 1);
+        add("2026-08-02", 1);
+        let last = add("2026-08-01", 1);
+        let busy = add("2026-07-10", 4);
+        let few = read("", None, None);
+        assert_eq!(few.len(), 2, "only the days asked for that hold a task");
+        assert_eq!((few[0].0.as_str(), few[0].1, few[0].2.len()), ("2026-07-10", 4, 3));
+        assert_eq!(few[1], on("2026-08-01", 1, &last));
+
+        add("2026-07-10", 30);
+        let many = read("", None, None);
+        assert_eq!((many[0].1, many[0].2.len()), (34, 3), "the total grows, the cards do not");
+
+        {
+            let mut store = Store::open().unwrap();
+            store.finish_task_creation(busy[0], ActorKind::Human).unwrap();
+            store.set_task_completed(busy[0], true, ActorKind::Human).unwrap();
+        }
+        assert_eq!(read("status:done", None, None), vec![on("2026-07-10", 1, &busy[..1])], "the filter narrows it");
+        assert_eq!(read("", Some(vec![busy[1]]), None), vec![on("2026-07-10", 1, &busy[1..2])], "so do the ids");
+        assert_eq!(read("", Some(Vec::new()), None), vec![], "nothing found is due on no day");
+        assert_eq!(
+            read("", Some(vec![busy[1]]), Some(busy[3])),
+            vec![on("2026-07-10", 2, &[busy[3], busy[1]])],
+            "the pin is added, and first"
+        );
+
+        assert!(
+            task_due_days(Some(project_id), None, "2026-06-28".into(), "2026-08-09".into(), None, None).is_err(),
+            "more days than a month's grid draws are refused"
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

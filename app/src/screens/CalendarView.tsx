@@ -1,16 +1,11 @@
 import { useState } from "react";
-import {
-  monthMatrix, gridDueToken, groupByDue, todayStr, shiftMonth, dueKind, parseYmd,
-} from "../core/calendar";
-import { useHeldTaskPage } from "../core/reads";
+import { monthMatrix, todayStr, shiftMonth, dueKind, parseYmd } from "../core/calendar";
+import { useHeldTaskDueDays, useHeldTaskPage } from "../core/reads";
 import { monthLabel, t, tf, weekdayLabels } from "../core/i18n";
 import { BlockedChips } from "../components/atoms";
 import { isClosed } from "../core/status";
 import { Icon } from "../components/Icon";
 
-// How many tasks a single day cell will stack; the overflow becomes an "N more" line pointing at the
-// list/detail view. Keeps a month row from growing without bound.
-const DAY_CAP = 3;
 // How many undated tasks the no-due bucket reads and lays out; the rest are only counted, so a backlog that is
 // mostly undated stays cheap.
 const NODUE_CAP = 24;
@@ -20,9 +15,10 @@ const NODUE_CAP = 24;
  * between months, jump to today, and highlights today's cell. Tasks with no due date go to a
  * dedicated bucket under the grid, since the month grid has nowhere to put them.
  *
- * It reads for itself, and only what it draws: the tasks due on the days of the grid, and the head of the
- * undated ones with their total. Both go to core with the caller's narrowing — the filter chips as `filter`,
- * the ids a word search found (`null` when nothing was searched) and the task pinned by its number.
+ * It reads for itself, and only what it draws: the first few tasks due on each day of the grid with the day's
+ * total — what a cell does not stack becomes its "N more" line — and the head of the undated ones with theirs.
+ * Both go to core with the caller's narrowing — the filter chips as `filter`, the ids a word search found
+ * (`null` when nothing was searched) and the task pinned by its number.
  */
 export function CalendarView({ projectId, filter, ids, pin, selectedTaskId, onSelectTask }: {
   projectId: number;
@@ -37,15 +33,12 @@ export function CalendarView({ projectId, filter, ids, pin, selectedTaskId, onSe
   // The month on screen (month is 0..11), starting on today's.
   const [{ year, month }, setYM] = useState({ year: ty, month: tm - 1 });
 
-  const weeks = monthMatrix(year, month);
-  // Held over a turn of the month: a chip is placed by its own day, so the month before cannot land on a wrong one.
-  const dated = useHeldTaskPage({
-    projectId, filter: `${gridDueToken(weeks)} ${filter}`.trim(), sort: "order", ids, pin,
-  });
+  const days = monthMatrix(year, month).flat();
+  const dated = useHeldTaskDueDays({ projectId, filter, from: days[0], to: days[days.length - 1], ids, pin });
   const noDue = useHeldTaskPage({
     projectId, filter: `due:none ${filter}`.trim(), sort: "order", limit: NODUE_CAP, ids, pin,
   });
-  const byDue = groupByDue(dated.tasks);
+  const byDay = new Map(dated.map((d) => [d.day, d]));
   const weekdays = weekdayLabels();
 
   const go = (delta: number) => setYM((s) => shiftMonth(s.year, s.month, delta));
@@ -65,12 +58,12 @@ export function CalendarView({ projectId, filter, ids, pin, selectedTaskId, onSe
       </div>
 
       <div className="cal__grid">
-        {weeks.flat().map((day) => {
+        {days.map((day) => {
           const [, mo, dom] = parseYmd(day);
           const inMonth = mo === month + 1;
-          const dayTasks = byDue.get(day) ?? [];
-          const shown = dayTasks.slice(0, DAY_CAP);
-          const extra = dayTasks.length - shown.length;
+          const due = byDay.get(day);
+          const shown = due?.first ?? [];
+          const extra = (due?.total ?? 0) - shown.length;
           return (
             <div
               key={day}

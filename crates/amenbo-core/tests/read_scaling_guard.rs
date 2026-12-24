@@ -47,7 +47,7 @@ type RatioRead = fn(&Seeded) -> (usize, usize);
 #[cfg(feature = "scale-heavy")]
 type TimedRead = fn(&Seeded);
 
-/// All guards but guards 8, 9 and 12, which seed stores of their own, run off **one** pair of seeded stores
+/// All guards but guards 8, 9 and 13, which seed stores of their own, run off **one** pair of seeded stores
 /// (building the big store is most of the test's cost, so we pay it once, not once per guard). They split
 /// into two kinds: the **complexity ratio stays bounded and N-independent** (deterministic,
 /// machine-independent — for the instrumented paged reads the recorded `scanned` is the total matched
@@ -80,6 +80,9 @@ fn hot_reads_stay_o_result_as_the_store_grows() {
         assert_time_sublinear(&small, &big);
         assert_board_read_within_budget(&big);
     }
+
+    // Last, because it moves the bulk tasks into the inbox and on into its archive.
+    assert_inbox_rows_are_capped(&small, &big);
 }
 
 /// Guard 4 — a **count-only** read (`limit 0`, the `task_count_assigned` badge shape) must not be
@@ -257,7 +260,25 @@ fn assert_value_count_reads_one_row(small: &mut Seeded, big: &mut Seeded) {
     }
 }
 
-/// Guard 12 — the **decisions an edge can be drawn to** come out at a fixed number however many the project
+/// Guard 12 — the **inbox and its archive** hand back one page however many tasks they hold: every bulk task
+/// is in the inbox, then every one of them in the archive, and only the count beside the page grows.
+fn assert_inbox_rows_are_capped(small: &Seeded, big: &Seeded) {
+    use amenbo_core::store_engine::read::INBOX_PAGE_MAX;
+    for (seeded, bulk) in [(small, SMALL), (big, BIG)] {
+        common::move_the_bulk_into_the_inbox(seeded);
+        let page = common::run_inbox(seeded);
+        assert_eq!(page.items.len(), INBOX_PAGE_MAX, "the inbox's rows moved at N={bulk}");
+        assert_eq!(page.total, bulk, "the inbox counts every task in it");
+
+        common::archive_the_inbox(seeded);
+        let archived = common::run_inbox_archive(seeded);
+        assert_eq!(archived.ids.len(), INBOX_PAGE_MAX, "the archive's rows moved at N={bulk}");
+        assert_eq!(archived.total, bulk, "the archive counts every task in it");
+        assert_eq!(common::run_inbox(seeded).total, 0, "and none of them is left in the inbox");
+    }
+}
+
+/// Guard 13 — the **decisions an edge can be drawn to** come out at a fixed number however many the project
 /// holds, with nothing typed and with a text every one of them matches, in its title or in its ref. Both
 /// sizes are far past the cut.
 fn assert_edge_candidates_are_capped() {

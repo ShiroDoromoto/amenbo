@@ -5,17 +5,16 @@ import type { Status, TaskCard } from "../mock/types";
 import {
   BlockedChips, DueChip, FacetAvatar, PremiseChangedChip, PriorityDot, StatusSelect, TaskIdChip, TriggeredAtChip,
 } from "../components/atoms";
-import { Pager, PAGE_SIZE } from "../components/Pager";
+import { Pager, usePageOffset, usePageWindow } from "../components/Pager";
 import { Icon } from "../components/Icon";
 import { TaskRoleChip } from "../components/TaskRoleChip";
 import { useSmartView } from "../core/reads";
 import { t } from "../core/i18n";
 import { isClosed } from "../core/status";
 
-// Shared list view for the list smart views (inbox / archive / due). They are saved filters — the same
-// query the AI uses via mailbox. Each view pulls only its current page via core/reads (server-side
-// LIMIT/OFFSET, or a bounded refine for inbox and due); no full task array is held in JS. The view's name is
-// the sidebar's job alone — the header row carries only controls.
+// Shared list view for the list smart views (the inbox, its archive, and due). Each view pulls only its current
+// page via core/reads (server-side LIMIT/OFFSET for the inbox and its archive, a bounded refine for due); no full
+// task array is held in JS. The view's name is the sidebar's job alone — the header row carries only controls.
 export function ListScreen({
   viewId, headerSlot, selectedTaskId, onSelectTask,
 }: {
@@ -26,22 +25,18 @@ export function ListScreen({
   onSelectTask: (id: number) => void;
 }) {
   const store = useStore();
-  const [page, setPage] = useState(0);
   const isInbox = viewId === "inbox";
   const [tab, setTab] = useState<"inbox" | "archived">("inbox");
   const archived = isInbox && tab === "archived";
   // The archive tab reads a smart view of its own (inbox-archived).
   const effectiveViewId = archived ? "inbox-archived" : viewId;
-  // Switching view or tab goes back to the first page.
-  useEffect(() => { setPage(0); }, [effectiveViewId]);
   // Leaving the inbox resets the tab, so the next visit starts on the inbox tab.
   useEffect(() => { if (!isInbox) setTab("inbox"); }, [isInbox]);
 
-  const { tasks, total } = useSmartView(effectiveViewId, page, PAGE_SIZE);
-  const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  // Clamp the page once the count shrinks out from under it (a filter, or a change arriving from elsewhere).
-  useEffect(() => { if (page > 0 && page >= pageCount) setPage(pageCount - 1); }, [page, pageCount]);
-  const start = page * PAGE_SIZE;
+  // Switching view or tab goes back to the first page.
+  const at = usePageOffset(effectiveViewId);
+  const { tasks, total } = useSmartView(effectiveViewId, at.page, at.pageSize);
+  const pager = usePageWindow(at, total);
 
   // The header band carries controls and nothing else, so it is raised only by a view that has some. The
   // inbox has its two tabs; the due row has nothing to put there, and an empty bordered band above its
@@ -91,14 +86,7 @@ export function ListScreen({
               />
             ))}
           </div>
-          <Pager
-            page={page}
-            pageCount={pageCount}
-            total={total}
-            start={start}
-            pageSize={PAGE_SIZE}
-            onPage={setPage}
-          />
+          <Pager {...pager} />
         </>
       )}
     </>

@@ -238,23 +238,6 @@ pub fn retain_live_read_receipts(engine: &StoreEngine, keep: impl Fn(i64) -> boo
 
 // ───────────────────────── inbox archive ─────────────────────────
 
-/// The task ids this device has dismissed from the inbox, ascending (the table's PK order). The inbox
-/// view excludes these; the empty default means nothing dismissed yet.
-pub fn inbox_archive_ids(engine: &StoreEngine) -> Result<Vec<i64>> {
-    let conn = engine.conn();
-    let mut sel = Select::new();
-    let task_id = sel.col(IA.task_id);
-    let mut sql = Sql::from(&sel, IA.table);
-    sql.order_by([Sort::by(IA.task_id)]);
-    let mut stmt = conn.prepare(sql.text()).map_err(StoreEngineError::from)?;
-    let rows = stmt.query_map([], |r| task_id.get(r)).map_err(StoreEngineError::from)?;
-    let mut ids = Vec::new();
-    for row in rows {
-        ids.push(row.map_err(StoreEngineError::from)?);
-    }
-    Ok(ids)
-}
-
 /// Dismiss a task from the inbox: INSERT one row. Idempotent — re-dismissing an already-archived task
 /// is a no-op (the insert conflicts on the task's key and does nothing).
 pub fn inbox_archive_add(engine: &StoreEngine, task_id: i64) -> Result<()> {
@@ -285,23 +268,6 @@ pub fn retain_live_inbox_archive(engine: &StoreEngine, keep: impl Fn(i64) -> boo
 }
 
 // ───────────────────────── mailbox notified set ─────────────────────────
-
-/// The task ids this device has already raised an OS notification for, ascending (the table's PK
-/// order). The empty default means nothing has been announced yet — the state a fresh store is in.
-pub fn mailbox_notified_ids(engine: &StoreEngine) -> Result<Vec<i64>> {
-    let conn = engine.conn();
-    let mut sel = Select::new();
-    let task_id = sel.col(MN.task_id);
-    let mut sql = Sql::from(&sel, MN.table);
-    sql.order_by([Sort::by(MN.task_id)]);
-    let mut stmt = conn.prepare(sql.text()).map_err(StoreEngineError::from)?;
-    let rows = stmt.query_map([], |r| task_id.get(r)).map_err(StoreEngineError::from)?;
-    let mut ids = Vec::new();
-    for row in rows {
-        ids.push(row.map_err(StoreEngineError::from)?);
-    }
-    Ok(ids)
-}
 
 /// Record that these tasks have now been notified: INSERT one row each, in one transaction.
 /// Idempotent — a task already in the set conflicts on its key and is left as it was, so a re-announce
@@ -609,6 +575,17 @@ const PRUNE_CHUNK: usize = 500;
 mod tests {
     use super::*;
 
+    /// Every task id a set table holds, ascending.
+    fn ids(engine: &StoreEngine, table: Table, task_id: Col<Int>) -> Vec<i64> {
+        let mut sel = Select::new();
+        let id = sel.col(task_id);
+        let mut sql = Sql::from(&sel, table);
+        sql.order_by([Sort::by(task_id)]);
+        let mut stmt = engine.conn().prepare(sql.text()).unwrap();
+        let rows = stmt.query_map([], |r| id.get(r)).unwrap();
+        rows.collect::<rusqlite::Result<_>>().unwrap()
+    }
+
     /// The unified database carries the overview tables, and this module reads and writes them
     /// through a plain store engine.
     #[test]
@@ -644,22 +621,22 @@ mod tests {
         inbox_archive_add(&engine, 12).unwrap();
         inbox_archive_add(&engine, 11).unwrap();
         inbox_archive_add(&engine, 11).unwrap();
-        assert_eq!(inbox_archive_ids(&engine).unwrap(), [11, 12]);
+        assert_eq!(ids(&engine, IA.table, IA.task_id), [11, 12]);
         inbox_archive_remove(&engine, 11).unwrap();
         inbox_archive_remove(&engine, 11).unwrap();
-        assert_eq!(inbox_archive_ids(&engine).unwrap(), [12]);
+        assert_eq!(ids(&engine, IA.table, IA.task_id), [12]);
         assert!(retain_live_inbox_archive(&engine, |_| false).unwrap());
-        assert!(inbox_archive_ids(&engine).unwrap().is_empty());
+        assert!(ids(&engine, IA.table, IA.task_id).is_empty());
 
         // Mailbox notified set: a batched, idempotent set of announced tasks, prunable the same way.
-        assert!(mailbox_notified_ids(&engine).unwrap().is_empty(), "fresh store has announced nothing");
+        assert!(ids(&engine, MN.table, MN.task_id).is_empty(), "fresh store has announced nothing");
         mailbox_notified_add(&engine, &[]).unwrap(); // an empty batch is a no-op, not an error
-        assert!(mailbox_notified_ids(&engine).unwrap().is_empty());
+        assert!(ids(&engine, MN.table, MN.task_id).is_empty());
         mailbox_notified_add(&engine, &[12, 11]).unwrap();
         mailbox_notified_add(&engine, &[11]).unwrap(); // re-announcing an id already in the set is a no-op
-        assert_eq!(mailbox_notified_ids(&engine).unwrap(), [11, 12]);
+        assert_eq!(ids(&engine, MN.table, MN.task_id), [11, 12]);
         assert!(retain_live_mailbox_notified(&engine, |id| id == 11).unwrap());
-        assert_eq!(mailbox_notified_ids(&engine).unwrap(), [11]);
+        assert_eq!(ids(&engine, MN.table, MN.task_id), [11]);
         assert!(!retain_live_mailbox_notified(&engine, |id| id == 11).unwrap(), "nothing left to prune");
 
         // Nudge log: keyed by the nudge's declared id, and the instant is replaced rather than appended

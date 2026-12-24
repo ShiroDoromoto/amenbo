@@ -14,21 +14,18 @@
 import { useRef } from "react";
 import { getSnapshot, inTauri, type Decision } from "./snapshot";
 import { useQuery, type QueryKey } from "./query";
-import { loadCommentTasks, loadTriggeredAt, loadReadReceipts } from "./readReceipts";
-import { loadInboxArchived } from "./inboxArchive";
 import { invoke } from "./ipc";
 import { decisionRef, parseRef, taskRef } from "./idref";
 import { addDays, compareDue, scheduleDay } from "./calendar";
 import { DUE_OVERDUE, DUE_TODAY, DUE_TOMORROW, DUE_WINDOWS, type DueCounts } from "./due";
 import { isClosed } from "./status";
 import type { Schedule, TaskCard } from "../mock/types";
-import type { ArchivedProjectDto, AttachmentDto, DecisionCommentDto, MadeInDto, SearchHitDto, SearchResultDto, TaskCommitDto, TaskDependenciesDto, TaskDueDayDto, TaskDueSpanDto, TaskPageDto, DecisionPageDto, RefTargetDto } from "../bindings/bindings";
+import type { ArchivedProjectDto, AttachmentDto, DecisionCommentDto, InboxPageDto, InboxStandingDto, MadeInDto, SearchHitDto, SearchResultDto, TaskCommitDto, TaskDependenciesDto, TaskDueDayDto, TaskDueSpanDto, TaskPageDto, DecisionPageDto, RefTargetDto } from "../bindings/bindings";
 
 // "Today" for the browser mock only. On the Tauri path core's today() resolves due:today, so this is unused.
 const TODAY = "2026-06-21";
 
-// The inbox is a small derived view refined on the client. Rather than every task, we pull at most this many
-// candidates and narrow them down (my open tasks + unread ones is realistically a small set).
+// The most tasks the due view pulls for one of its windows.
 const SUPERSET_CAP = 500;
 
 export interface TaskPageQuery {
@@ -702,7 +699,7 @@ export function useDecisionMadeIn(decisionId: number | null): MadeIn | null {
   return data ?? null;
 }
 
-/** Pull a bounded candidate set (at most SUPERSET_CAP), the raw material the inbox is refined from. */
+/** Pull a bounded set of tasks (at most SUPERSET_CAP) — one of the due view's windows. */
 async function fetchSuperset(query: { filter: string; sort: string }): Promise<TaskCard[]> {
   const page = await fetchTaskPage({ ...query, limit: SUPERSET_CAP });
   return dedupById(page.tasks);
@@ -710,29 +707,28 @@ async function fetchSuperset(query: { filter: string; sort: string }): Promise<T
 
 /**
  * One page of a smart view. There are two that list tasks — the inbox and the due row — and browsing completed
- * work is neither: that is a project's list view plus a `status:done` filter. Neither fits a single query (the
- * inbox is an OR of conditions, the unread-comment set and a state machine; the due row is three day windows),
- * so each pulls a bounded candidate set, refines it on the client, and only then cuts a `page` window out of it
- * — no full copy of the store ever lands in JS.
+ * work is neither: that is a project's list view plus a `status:done` filter. The inbox and its archive are read
+ * from core one page at a time. The due row is three day windows, so it pulls a bounded set for each and cuts
+ * the `page` window out of them here.
+ *
+ * The last answer stands until the next one, within one view, as {@link useHeldTaskPage}'s does: a page still being
+ * read has no total of its own, and a total of zero would send the pager back to the first page.
  */
 export function useSmartView(viewId: string, page: number, pageSize: number): { tasks: TaskCard[]; total: number } {
-  const { data } = useQuery<{ tasks: TaskCard[]; total: number }>(
+  const { data, error } = useQuery<{ tasks: TaskCard[]; total: number }>(
     ["smartView", viewId, page, pageSize],
     () => fetchSmartView(viewId, page, pageSize),
   );
-  return data ?? { tasks: [], total: 0 };
+  const held = useRef<{ viewId: string; page: { tasks: TaskCard[]; total: number } } | null>(null);
+  if (data) held.current = { viewId, page: data };
+  else if (error !== undefined || held.current?.viewId !== viewId) held.current = null;
+  return held.current?.page ?? { tasks: [], total: 0 };
 }
 
 /** Fetch one page of a smart view (the plain async that useQuery calls behind the hook). */
 async function fetchSmartView(viewId: string, page: number, pageSize: number): Promise<{ tasks: TaskCard[]; total: number }> {
-  if (viewId === "inbox") {
-    const full = await fetchInboxTasks();
-    return { tasks: full.slice(page * pageSize, (page + 1) * pageSize), total: full.length };
-  }
-  if (viewId === "inbox-archived") {
-    const full = await fetchInboxArchivedTasks();
-    return { tasks: full.slice(page * pageSize, (page + 1) * pageSize), total: full.length };
-  }
+  if (viewId === "inbox") return fetchInboxPage(page, pageSize);
+  if (viewId === "inbox-archived") return fetchInboxArchivedPage(page, pageSize);
   if (viewId === "due") {
     const full = await fetchDueTasks();
     return { tasks: full.slice(page * pageSize, (page + 1) * pageSize), total: full.length };
@@ -752,80 +748,47 @@ async function fetchDueTasks(): Promise<TaskCard[]> {
 }
 
 /**
- * The inbox's archived tab: the inbox items archived on *this* machine. Hydrates the ids in the device-local
- * `inbox_archive` table and orders them most-recently-archived first (the table appends, so reverse it). Any item
- * can be unarchived back into the inbox. The tasks themselves are untouched, so ids that were deleted or moved
- * simply fall out during hydration.
+ * One page of the inbox's archived tab: the inbox items archived on *this* machine, highest number first. Any item
+ * can be unarchived back into the inbox. The tasks themselves are untouched, so one deleted since simply falls out.
+ * Empty outside Tauri: the mock has no archive.
  */
-async function fetchInboxArchivedTasks(): Promise<TaskCard[]> {
-  const archivedIds = await loadInboxArchived();
-  return fetchTasksByIds([...archivedIds].reverse());
+async function fetchInboxArchivedPage(page: number, pageSize: number): Promise<{ tasks: TaskCard[]; total: number }> {
+  if (!inTauri()) return { tasks: [], total: 0 };
+  const r = await invoke<TaskPageDto>("inbox_archived_page", { limit: pageSize, offset: page * pageSize });
+  return { tasks: r.tasks, total: r.totalMatched };
 }
 
 /**
- * The inbox is "what I have to look at or act on". It is the union of a state-based set C (assigned to my human
- * facet, created by an AI, not yet started — the AI→human hand-off) and a comment-based set D (tasks carrying
- * a comment addressed to me). Membership does not depend on having read anything — clicking an item does not
- * evict it; archiving is the only way out. Read state feeds each item's `unread` display flag and nothing else.
+ * One page of the inbox — "what I have to look at or act on": tasks on my human facet that an AI handed over and
+ * nobody has started, or that an AI has commented on. Who is in it, the order (what came last first) and the unread
+ * mark are core's. Membership does not depend on having read anything — clicking an item does not evict it;
+ * archiving is the only way out.
  */
-async function fetchInboxTasks(): Promise<TaskCard[]> {
-  const [cand, commentTasks, archivedIds] = await Promise.all([
-    // C candidates: assigned to me (assignee:me = the human facet) and not done.
-    fetchSuperset({ filter: "assignee:me done:false", sort: "order" }),
-    loadCommentTasks(),
-    loadInboxArchived(),
-  ]);
-  const archived = new Set(archivedIds);
-  const unreadById = new Map(commentTasks.map((c) => [c.id, c.unread]));
-  // D: tasks with a comment addressed to me (they stay once read, and leave when the task closes — either
-  // terminal, since a task decided against has no more to say to me than a finished one).
-  const dTasks = (await fetchTasksByIds(commentTasks.map((c) => c.id))).filter((t) => !isClosed(t.status));
-  const cTasks = cand.filter((t) => {
-    // Mine = assigned to my human facet, handed over by an AI facet that created it (the AI→human hand-off).
-    if (t.assignee?.kind !== "human") return false;
-    return t.status === "todo" && t.createdBy?.kind === "ai";
-  });
-  // The archive set evicts unconditionally — the one and only exit, shared by C and D.
-  const dIds = new Set(dTasks.map((t) => t.id));
-  const inbox = dedupById([...dTasks, ...cTasks]).filter((t) => !archived.has(t.id));
-  // Ask core when each item last became inbox-worthy (its C/D trigger) and carry it on the item, for display and sorting.
-  const triggers = await loadTriggeredAt(inbox.map((t) => t.id));
-  // Source C carries no unread flag (unread is D's, comment-derived), so its notification eligibility is "unseen":
-  // it entered the inbox (triggeredAt) after this device last viewed the task, or was never viewed. Load last-seen
-  // state only when a C-only item exists to judge — D items are gated by `unread` and need none.
-  const cOnly = inbox.some((t) => !dIds.has(t.id));
-  const seenByTask = cOnly ? (await loadReadReceipts()).tasks : {};
-  const withTrigger = inbox.map((t) => {
-    const triggeredAt = triggers[t.id] ?? null;
-    const lastSeen = seenByTask[String(t.id)];
-    // Only source C is judged by unseen; D stays on `unread`. Unseen = never viewed, or entered after last view.
-    const unseen = !dIds.has(t.id) && (!lastSeen || (triggeredAt !== null && lastSeen < triggeredAt));
-    return { ...t, triggeredAt, unread: unreadById.get(t.id) ?? false, unseen };
-  });
-  // Newest first (triggeredAt descending); unknown (null) sinks to the bottom. RFC3339 UTC, so a string compare is a time compare.
-  return withTrigger.sort((a, b) => (b.triggeredAt ?? "").localeCompare(a.triggeredAt ?? ""));
+async function fetchInboxPage(page: number, pageSize: number): Promise<{ tasks: TaskCard[]; total: number }> {
+  if (!inTauri()) {
+    const full = mockInbox();
+    return { tasks: full.slice(page * pageSize, (page + 1) * pageSize), total: full.length };
+  }
+  const r = await invoke<InboxPageDto>("inbox_page", { limit: pageSize, offset: page * pageSize });
+  return { tasks: r.items.map(({ task, triggeredAt, unread }) => ({ ...task, triggeredAt, unread })), total: r.total };
+}
+
+/** The browser mock's inbox: the hand-overs alone, since the fixtures date no comment and archive nothing. */
+function mockInbox(): TaskCard[] {
+  return mockTaskPage({ filter: "assignee:me status:todo", sort: "order" }).tasks.filter(
+    (t) => t.assignee?.kind === "human" && t.createdBy?.kind === "ai",
+  );
 }
 
 /**
- * One inbox item, reduced to what arrival detection needs: its id, whether it is unread (source D's comment-derived
- * flag), and whether it is unseen (source C's device-local "entered after last viewed, or never viewed"). A source
- * announces on its own gate — D on `unread`, C on `unseen` — so the two never overlap on one item.
+ * How many tasks the inbox holds, and the ids of those this device has yet to announce — what the nav badge and
+ * arrival detection (`mailbox.ts`) go by without the view being open, and with no card read. Nothing before the
+ * snapshot loads (the roster is the tell — it is filled only then). The mock announces nothing.
  */
-export interface InboxItemBrief {
-  id: number;
-  unread: boolean;
-  unseen: boolean;
-}
-
-/**
- * The current inbox (C ∪ D) as `{ id, unread, unseen }`, in the view's own order. Exported so the nav badge count
- * and arrival detection (`mailbox.ts`) can consult it without the view being open: the badge counts the whole set,
- * while the notification fires for the ones eligible on their source's gate — D's `unread` or C's `unseen`, both
- * computed by `fetchInboxTasks`. Empty before the snapshot loads (the roster is the tell — it is filled only then).
- */
-export async function loadInboxItems(): Promise<InboxItemBrief[]> {
-  if (getSnapshot().roster.length === 0) return [];
-  return (await fetchInboxTasks()).map((t) => ({ id: t.id, unread: t.unread ?? false, unseen: t.unseen ?? false }));
+export async function loadInboxStanding(): Promise<InboxStandingDto> {
+  if (getSnapshot().roster.length === 0) return { total: 0, arrivals: [] };
+  if (!inTauri()) return { total: mockInbox().length, arrivals: [] };
+  return invoke<InboxStandingDto>("inbox_standing");
 }
 
 function dedupById(tasks: TaskCard[]): TaskCard[] {

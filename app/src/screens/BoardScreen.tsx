@@ -46,14 +46,19 @@ const VIEWS: View[] = ["list", "board", "calendar", "timeline"];
 // stays empty). A fresh `{}` per render would re-render every card for nothing.
 const NO_ASSIGNMENTS: DimAssignments = {};
 
-// Rank of the todo column: what can be reserved now comes first. Ties keep `order_key` — sort is stable, so
-// the waiting cards follow further down the same column, `BlockedChips` and all, rather than moving to a column
-// of their own. On a board nothing narrows, tasks that wait on each other are then gathered from this rank
-// (`chainColumn`). Only todo is ranked this way: in_progress is already reserved, so readiness has nothing left
-// to say about it, and blocked is a physical stop rather than a premise the reader clears by taking the card.
-function byReadyFirst(a: TaskCard, b: TaskCard): number {
-  if (a.ready === b.ready) return 0;
-  return a.ready ? -1 : 1;
+// Rank of the todo column: what can be reserved now comes first, and among that what a person is assigned to, so
+// people find their own next task above the rest — an AI's and the unassigned, which rank alike. A waiting card
+// is not raised by its assignee. Ties keep `order_key` — sort is stable, so the waiting cards follow further down
+// the same column, `BlockedChips` and all, rather than moving to a column of their own. On a board nothing
+// narrows, tasks that wait on each other are then gathered from this rank (`chainColumn`). Only todo is ranked
+// this way: in_progress is already reserved, so readiness has nothing left to say about it, and blocked is a
+// physical stop rather than a premise the reader clears by taking the card.
+function byTodoRank(a: TaskCard, b: TaskCard): number {
+  return todoRank(a) - todoRank(b);
+}
+function todoRank(t: TaskCard): number {
+  if (!t.ready) return 2;
+  return t.assignee?.kind === "human" ? 0 : 1;
 }
 // Which cards the status board lets go of: a task still being created has no status to move (`AMB-D-846`),
 // so its card takes no drag rather than being dropped into a refusal. Module-level, so the columns' memo
@@ -487,10 +492,10 @@ export function BoardScreen({
             const isDone = st === "done";
             // Newest completion first, the rejected below the done (`closed`, above). The todo column is read
             // top-down as "what to take next", so there what is ready rises above what is still waiting on a
-            // premise. Unless the board is narrowed, every column but the closed one then draws the tasks that wait
-            // on each other together.
+            // premise, a person's tasks first. Unless the board is narrowed, every column but the closed one then
+            // draws the tasks that wait on each other together.
             const colTasks = isDone ? closed.cards : tasks.filter((t) => t.status === st);
-            const ranked = st === "todo" ? colTasks.slice().sort(byReadyFirst) : colTasks;
+            const ranked = st === "todo" ? colTasks.slice().sort(byTodoRank) : colTasks;
             const { cards, links } = isDone || narrowed ? { cards: ranked, links: NO_LINKS } : chainColumn(ranked);
             const closedTotal = closed.done + closed.rejected;
             const overflow = isDone && closedTotal > DONE_COLUMN_CAP

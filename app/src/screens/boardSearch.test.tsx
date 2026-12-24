@@ -291,3 +291,39 @@ describe("the lines between tasks that wait on each other", () => {
     expect(drawn()).toEqual(CHAINED);
   });
 });
+
+describe("the todo column's order", () => {
+  const [AI, NOBODY, HUMAN, HELD, HEAD, TAIL] = [1201, 1202, 1203, 1204, 1205, 1206];
+  const human: TaskCard["assignee"] = { name: "Alice", kind: "human" };
+  const ai: TaskCard["assignee"] = { name: "Alice", kind: "ai" };
+  const ids = (st: Status) => cards(st).map((title) => Number(title?.slice(1)));
+
+  beforeEach(() => {
+    const task = (id: number, assignee: TaskCard["assignee"], over: Partial<TaskCard> = {}): TaskCard => ({
+      ...fixtures[0], id, title: `T${id}`, projectId: 1, status: "todo", ready: true, blockedBy: [], assignee, ...over,
+    });
+    const waitsOn = (id: number): Partial<TaskCard> => ({ ready: false, blockedBy: [{ id, name: `T${id}` }] });
+    hoisted.tasks = [
+      task(HELD, human, waitsOn(9999)),
+      task(AI, ai), task(NOBODY, null),
+      task(TAIL, ai, waitsOn(HEAD)),
+      task(HUMAN, human), task(HEAD, human),
+      task(1301, ai, { status: "in_progress" }), task(1302, human, { status: "in_progress" }),
+    ];
+  });
+
+  it("puts a person's ready tasks first, a chain moving with its first task", async () => {
+    await open();
+    expect(ids("todo")).toEqual([HUMAN, HEAD, TAIL, AI, NOBODY, HELD]);
+    expect(ids("in_progress")).toEqual([1301, 1302]);
+  });
+
+  it("puts them first on a narrowed board too", async () => {
+    await open();
+    hoisted.found = hoisted.tasks.map((t) => t.id);
+    type("配色");
+    await settle();
+    expect(ids("todo")).toEqual([HUMAN, HEAD, AI, NOBODY, HELD, TAIL]);
+    expect(ids("in_progress")).toEqual([1301, 1302]);
+  });
+});

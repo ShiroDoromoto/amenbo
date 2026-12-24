@@ -92,11 +92,11 @@ export function useTaskPage(q: TaskPageQuery): TaskPage & { loading: boolean } {
 }
 
 /**
- * {@link useTaskPage} for a view turned page by page, or month by month: the last answer stands until the next
- * one arrives, so neither the rows nor the pager blink out between two pages. It stands only within one project
- * and one page size — another project's rows are not an answer about this one, and neither is a count read with
- * `limit: 0`.
- * A read that failed holds nothing either: the rows of an earlier query would pass for its answer.
+ * {@link useTaskPage} for a view turned page by page, or month by month, and for a board being searched: the last
+ * answer stands until the next one arrives, so neither the rows nor the pager blink out between two reads. It
+ * stands only within one project and one page size — another project's rows are not an answer about this one, and
+ * neither is a count read with `limit: 0`. A read that failed holds nothing either: the rows of an earlier query
+ * would pass for its answer.
  */
 export function useHeldTaskPage(q: TaskPageQuery): TaskPage {
   const { data, error } = useQuery<TaskPage>(taskPageKey(q), () => fetchTaskPage(q));
@@ -197,11 +197,11 @@ export function useDecisionSearchIds(
  *
  * A card carries no comment body (only the count), no label and no attachment name, so a client-side
  * substring match reaches two of the five faces the word index carries. The typed text therefore goes to
- * `task_search` — the same match the read-model runs — and comes back as ids: the list and the calendar hand
- * them to `task_page` ({@link TaskPageQuery.ids}), and the other views narrow the tasks they hold by them. It
- * goes as a term rather than through the page's filter expression: the grammar carries no words at all, and
- * could not carry a phrase if it did — it splits on whitespace, so everything after the first word would be
- * dropped (`AMB-D-449`).
+ * `task_search` — the same match the read-model runs — and comes back as ids: the list, the board and the
+ * calendar hand them to `task_page` ({@link TaskPageQuery.ids}), and the timeline narrows the tasks it holds by
+ * them. It goes as a term rather than through the page's filter expression: the grammar carries no words at
+ * all, and could not carry a phrase if it did — it splits on whitespace, so everything after the first word
+ * would be dropped (`AMB-D-449`).
  *
  * The three states, and the error, are exactly {@link useDecisionSearchIds}'s — see there.
  */

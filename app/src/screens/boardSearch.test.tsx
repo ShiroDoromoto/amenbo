@@ -1,0 +1,220 @@
+// @vitest-environment jsdom
+// The board's columns while a search is up. What these guard is the question sent to core — the closed never
+// read whole, the ids the search found and the pinned task written into every read — and what the columns draw
+// from the answers, up to and including the moment before the next one arrives.
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { tf } from "../core/i18n";
+import { tasks as fixtures } from "../mock/data";
+import type { Status, TaskCard } from "../mock/types";
+
+type PageArgs = {
+  projectId: number | null; filter: string; sort: string; limit: number | null; offset: number;
+  ids: number[] | null; pin: number | null;
+};
+
+const hoisted = vi.hoisted(() => ({
+  /** Every page asked of core, in order. */
+  asked: [] as PageArgs[],
+  /** What a word search finds. */
+  found: [] as number[],
+  /** The project's tasks, in list order. */
+  tasks: [] as TaskCard[],
+  /** While set, no page of rows is answered until it resolves; the counts still are. */
+  gate: null as Promise<void> | null,
+}));
+
+vi.mock("../core/ipc", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../core/ipc")>()),
+  invoke: async (cmd: string, args: Record<string, unknown>) => {
+    if (cmd === "task_search") return hoisted.found;
+    if (cmd === "project_bound_folders") {
+      return [{ id: 1, path: "/repo", exists: true, mismatch: null, legacy: false, pointerMissing: false, foreign: null }];
+    }
+    if (cmd !== "task_page") return [];
+    const q = args as PageArgs;
+    hoisted.asked.push(q);
+    if (hoisted.gate && q.limit !== 0) await hoisted.gate;
+    const status = /status:(\S+)/.exec(q.filter)?.[1].split(",");
+    const openOnly = q.filter.includes("done:false");
+    const matched = hoisted.tasks
+      .filter((t) => !status || status.includes(t.status))
+      .filter((t) => !openOnly || (t.status !== "done" && t.status !== "rejected"))
+      .filter((t) => q.ids === null || q.ids.includes(t.id) || t.id === q.pin);
+    if (q.sort === "-completed") matched.sort((a, b) => (b.completedAt ?? "").localeCompare(a.completedAt ?? ""));
+    matched.sort((a, b) => Number(b.id === q.pin) - Number(a.id === q.pin));
+    const end = q.limit === null ? undefined : q.offset + q.limit;
+    return { tasks: matched.slice(q.offset, end), totalMatched: matched.length, offset: q.offset, limit: q.limit };
+  },
+}));
+
+// The screens are inside Tauri, so their reads go to the core above; the project opens on the board.
+vi.mock("../core/snapshot", async (importOriginal) => {
+  const orig = await importOriginal<typeof import("../core/snapshot")>();
+  let from: unknown;
+  let onBoard: ReturnType<typeof orig.getSnapshot>;
+  return {
+    ...orig,
+    inTauri: () => true,
+    getSnapshot: () => {
+      const snap = orig.getSnapshot();
+      if (snap !== from) {
+        from = snap;
+        onBoard = { ...snap, projects: snap.projects.map((p) => ({ ...p, view: "board" as const })) };
+      }
+      return onBoard;
+    },
+  };
+});
+
+// Drawn for the moment before the project's count comes back, and no part of the columns.
+vi.mock("../components/FirstLoop", () => ({ FirstLoop: () => null }));
+
+import { BoardScreen } from "./BoardScreen";
+import { DROP_ATTR } from "./boardDrag";
+import { StoreProvider } from "../store/store";
+import { loadSnapshot } from "../core/snapshot";
+import { __queryCache } from "../core/query";
+
+(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+/** What the closed column stacks at most. */
+const CAP = 20;
+const DONE = 30;
+/** The two open tasks, the done (a later id completed later) and the two rejected. */
+const TODO = [1001, 1002];
+const doneId = (n: number) => 2000 + n;
+const REJECTED = [3001, 3002];
+
+let container: HTMLDivElement;
+let header: HTMLDivElement;
+let root: Root;
+
+/** Let the reads land, and the reads their answers set off: a search answers with ids, and the pages are asked after. */
+async function settle() {
+  for (let round = 0; round < 5; round++) {
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+  }
+}
+
+async function open() {
+  act(() => root.render(createElement(
+    StoreProvider, null,
+    createElement(BoardScreen, {
+      projectId: 1, headerSlot: header, selectedTaskId: null, onSelectTask: () => {}, selectedDecisionId: null,
+      onSelectDecision: () => {}, onComposeTask: () => {}, onOpenSettings: () => {}, onStartTerminal: () => {},
+      onOpenAutomations: () => {},
+    }),
+  )));
+  await settle();
+}
+
+function type(text: string) {
+  const box = container.querySelector<HTMLInputElement>(".board__search")!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box, text);
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+const column = (st: Status) => container.querySelector(`.column[${DROP_ATTR}="${st}"]`)!;
+const cards = (st: Status) => [...column(st).querySelectorAll(".card__title")].map((e) => e.textContent);
+const count = (st: Status) => column(st).querySelector(".column__count")?.textContent;
+/** The pages of rows asked for; a `limit: 0` read is a count and carries none. */
+const pagesAsked = () => hoisted.asked.filter((q) => q.limit !== 0);
+
+beforeAll(async () => {
+  await loadSnapshot();
+});
+
+beforeEach(() => {
+  // The cache outlives a mount, and a page another test read would be painted without being asked for.
+  (__queryCache as unknown as Map<string, unknown>).clear();
+  hoisted.asked = [];
+  hoisted.found = [];
+  hoisted.gate = null;
+  const task = (id: number, status: Status, completedAt: string | null = null): TaskCard =>
+    ({ ...fixtures[0], id, title: `T${id}`, projectId: 1, status, completedAt });
+  hoisted.tasks = [
+    ...TODO.map((id) => task(id, "todo")),
+    ...[...Array(DONE)].map((_, n) => task(doneId(n), "done", `2026-06-01T00:00:${String(n).padStart(2, "0")}Z`)),
+    ...REJECTED.map((id) => task(id, "rejected")),
+  ];
+  container = document.createElement("div");
+  header = document.createElement("div");
+  document.body.append(header, container);
+  root = createRoot(container);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  header.remove();
+});
+
+describe("the board being searched", () => {
+  it("reads the open and the head of the closed, narrowed to what the search found", async () => {
+    await open();
+    hoisted.asked = [];
+    const ids = hoisted.tasks.map((t) => t.id).filter((id) => id !== TODO[1]);
+    hoisted.found = ids;
+    type("配色");
+    await settle();
+
+    expect(pagesAsked().filter((q) => q.ids !== null).map((q) => [q.filter, q.sort, q.limit, q.ids])).toEqual([
+      ["done:false", "order", null, ids],
+      ["status:done", "-completed", CAP, ids],
+      ["status:rejected", "order", CAP, ids],
+    ]);
+    expect(hoisted.asked.filter((q) => q.limit === null && q.filter !== "done:false")).toEqual([]);
+
+    expect(cards("todo")).toEqual([`T${TODO[0]}`]);
+    expect(cards("done")).toEqual([...Array(CAP)].map((_, n) => `T${doneId(DONE - 1 - n)}`));
+    expect(count("done")).toBe(String(DONE));
+    expect(column("done").querySelector(".column__note")?.textContent)
+      .toBe(tf("board.rejectedCount", { n: REJECTED.length }));
+  });
+
+  it("empties the columns when the search finds nothing", async () => {
+    await open();
+    type("見つからない語");
+    await settle();
+
+    expect(cards("todo")).toEqual([]);
+    expect(cards("done")).toEqual([]);
+    expect(count("done")).toBe("0");
+  });
+
+  it("puts the closed task a number names first, past a full column of done", async () => {
+    await open();
+    hoisted.found = [...Array(DONE)].map((_, n) => doneId(n));
+    for (const id of [doneId(0), REJECTED[1]]) {
+      type(String(id));
+      await settle();
+      expect(cards("done").length).toBe(CAP);
+      expect(cards("done")[0]).toBe(`T${id}`);
+      expect(cards("todo")).toEqual([]);
+    }
+  });
+
+  it("keeps the columns up until the next answer arrives", async () => {
+    await open();
+    hoisted.found = [TODO[0], doneId(3)];
+    type("前");
+    await settle();
+    let answer = () => {};
+    hoisted.gate = new Promise<void>((r) => { answer = () => r(); });
+
+    hoisted.found = [TODO[1], doneId(4)];
+    type("前提");
+    await settle();
+    expect(cards("todo")).toEqual([`T${TODO[0]}`]);
+    expect(cards("done")).toEqual([`T${doneId(3)}`]);
+
+    answer();
+    await settle();
+    expect(cards("todo")).toEqual([`T${TODO[1]}`]);
+    expect(cards("done")).toEqual([`T${doneId(4)}`]);
+  });
+});

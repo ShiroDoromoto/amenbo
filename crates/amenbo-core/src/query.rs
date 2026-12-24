@@ -296,6 +296,39 @@ pub enum DueFilter {
     None,
     /// Due on the named day.
     On(NaiveDate),
+    /// Due from the first day through the last, both included, whether or not it is past.
+    Between(NaiveDate, NaiveDate),
+}
+
+impl DueFilter {
+    /// Two days joined by `..` are a range, and each end takes every form a single day does. Both ends
+    /// have to be written, and in order: a range that can hold no day is a slip of the pen, and answering
+    /// it with an empty list would hide that.
+    fn parse(value: &str, today: NaiveDate) -> Result<DueFilter> {
+        Ok(match value {
+            "today" => DueFilter::Today,
+            "overdue" => DueFilter::Overdue,
+            "week" => DueFilter::Week,
+            "none" => DueFilter::None,
+            other => match other.split_once("..") {
+                None => DueFilter::On(time::parse_date(other, today)?),
+                Some((from, to)) => {
+                    if from.is_empty() || to.is_empty() {
+                        return Err(Error::invalid(
+                            "a due range needs a day at both ends (e.g. due:2026-11-01..2026-11-30)",
+                        ));
+                    }
+                    let (from, to) = (time::parse_date(from, today)?, time::parse_date(to, today)?);
+                    if from > to {
+                        return Err(Error::invalid(format!(
+                            "a due range runs from the earlier day to the later one, but {from} is after {to}"
+                        )));
+                    }
+                    DueFilter::Between(from, to)
+                }
+            },
+        })
+    }
 }
 
 /// The value of `start:` — the read-side counterpart of the start day that `ready` now stands on. It
@@ -437,15 +470,7 @@ impl Filter {
                 "status" => parse_any_of(value, &mut f.status, TaskStatus::parse, || {
                     Error::invalid("status must be todo / in_progress / done / blocked / rejected")
                 })?,
-                "due" => {
-                    f.due = Some(match value {
-                        "today" => DueFilter::Today,
-                        "overdue" => DueFilter::Overdue,
-                        "week" => DueFilter::Week,
-                        "none" => DueFilter::None,
-                        other => DueFilter::On(time::parse_date(other, today)?),
-                    })
-                }
+                "due" => f.due = Some(DueFilter::parse(value, today)?),
                 "start" => {
                     // Three named arms and no bare date: `due:` takes one because a deadline is asked about
                     // by the day it falls on, whereas a start day is asked about by whether it has come.
@@ -3237,6 +3262,32 @@ mod filter_tests {
         assert_eq!(ids(tx, Some("ai:false")), not_ai, "assigned to a human, or unassigned, is not delegated");
         let day = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
         assert!(Filter::parse("ai:maybe", day).is_err(), "anything other than true/false is an error");
+    }
+
+    /// `due:<day>..<day>` reads each end as a day in any form `due:` takes one, and refuses a range with an
+    /// end missing, unreadable, or out of order rather than answering it with nothing.
+    #[test]
+    fn a_due_range_takes_two_days_in_order() {
+        let day = |m, d| NaiveDate::from_ymd_opt(2026, m, d).unwrap();
+        let today = day(12, 10);
+        let range = |expr: &str| match Filter::parse(expr, today).unwrap().due {
+            Some(DueFilter::Between(from, to)) => (from, to),
+            other => panic!("{expr} is not read as a range: {other:?}"),
+        };
+        assert_eq!(range("due:2026-11-29..2026-12-31"), (day(11, 29), day(12, 31)));
+        assert_eq!(range("due:-3d..tomorrow"), (day(12, 7), day(12, 11)), "a relative day at either end");
+        assert_eq!(range("due:today..today"), (today, today), "one day is a range too");
+        for broken in [
+            "due:..",
+            "due:..2026-12-31",
+            "due:2026-11-29..",
+            "due:2026-12-31..2026-11-29",
+            "due:2026-11-29..2026-11-31",
+            "due:2026-11-29...2026-12-31",
+            "due:2026-11-29..week",
+        ] {
+            assert!(Filter::parse(broken, today).is_err(), "{broken} is an error");
+        }
     }
 
     /// `status:` is a comma-separated any-of set. `status:todo,in_progress` picks up both todo and

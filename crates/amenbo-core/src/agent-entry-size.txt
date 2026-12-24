@@ -8,7 +8,7 @@ commandDetail    568
 commands         3967
 conventions      5282
 cycles           13964
-filterGrammar    5681
+filterGrammar    5658
 inspect          150
 mode             10
 notes            645
@@ -17,5 +17,5 @@ principles       350
 schemaVersion    3
 updateAvailable  5
 version          7
-TOTAL            49999
-TOTAL_IN_A_PANE  50514
+TOTAL            49976
+TOTAL_IN_A_PANE  50491

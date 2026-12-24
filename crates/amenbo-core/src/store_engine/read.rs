@@ -835,6 +835,9 @@ fn due_pred(due: &DueFilter, today: NaiveDate, now: crate::time::Timestamp) -> P
         }
         DueFilter::None => Pred::is_blank(T.due_on).and(Pred::is_blank(T.due_at)),
         DueFilter::On(d) => Pred::eq(T.due_on, d.to_string()).or(at_within(day_start(*d), *d)),
+        DueFilter::Between(from, to) => Pred::cmp(T.due_on, ">=", from.to_string())
+            .and(Pred::cmp(T.due_on, "<=", to.to_string()))
+            .or(at_within(day_start(*from), *to)),
     }
 }
 

@@ -34,6 +34,7 @@ import { useQuery } from "../core/query";
 import { DimensionManager } from "./DimensionManager";
 import { BOARD_FLIP, useBoardFlip } from "./boardFlip";
 import { BOARD_COLUMN_CAP } from "./boardLayout";
+import { chainColumn, chainStep, type ChainLink } from "./boardChains";
 import { cardChips, type CardChip } from "./cardChips";
 import { ErrorNote } from "../components/ErrorNote";
 import { Icon } from "../components/Icon";
@@ -57,10 +58,11 @@ function byCompletedDesc(a: TaskCard, b: TaskCard): number {
   if (!bv) return -1;
   return av < bv ? 1 : -1;
 }
-// Order of the todo column: what can be reserved now comes first. Ties keep `order_key` — sort is stable, so
+// Rank of the todo column: what can be reserved now comes first. Ties keep `order_key` — sort is stable, so
 // the waiting cards follow further down the same column, `BlockedChips` and all, rather than moving to a column
-// of their own. Only todo is read this way: in_progress is already reserved, so readiness has nothing left to
-// say about it, and blocked is a physical stop rather than a premise the reader clears by taking the card.
+// of their own. Tasks that wait on each other are then gathered from this rank (`chainColumn`). Only todo is
+// ranked this way: in_progress is already reserved, so readiness has nothing left to say about it, and blocked
+// is a physical stop rather than a premise the reader clears by taking the card.
 function byReadyFirst(a: TaskCard, b: TaskCard): number {
   if (a.ready === b.ready) return 0;
   return a.ready ? -1 : 1;
@@ -77,6 +79,8 @@ const DONE_COLUMN_CAP = 20;
 // column's count, and the rejected beside it (`AMB-D-397`).
 type ClosedColumn = { cards: TaskCard[]; done: number; rejected: number };
 const NO_PAGE: TaskPage = { tasks: [], totalMatched: 0 };
+// The closed column is not chained: it stays newest completion first.
+const NO_LINKS: ReadonlyMap<number, ChainLink> = new Map();
 
 // The column from the two heads core read: the done newest first, then the rejected below them.
 function closedFromHeads(done: TaskPage, rejected: TaskPage): ClosedColumn {
@@ -476,11 +480,11 @@ export function BoardScreen({
             const isDone = st === "done";
             // Newest completion first, the rejected below the done (`closed`, above). The todo column is read
             // top-down as "what to take next", so there what is ready rises above what is still waiting on a
-            // premise.
+            // premise. Every column but the closed one then draws the tasks that wait on each other together.
             const colTasks = isDone ? [] : tasks.filter((t) => t.status === st);
-            const cards = isDone
-              ? closed.cards
-              : st === "todo" ? colTasks.slice().sort(byReadyFirst) : colTasks;
+            const { cards, links } = isDone
+              ? { cards: closed.cards, links: NO_LINKS }
+              : chainColumn(st === "todo" ? colTasks.slice().sort(byReadyFirst) : colTasks);
             const closedTotal = closed.done + closed.rejected;
             const overflow = isDone && closedTotal > DONE_COLUMN_CAP
               ? {
@@ -495,6 +499,7 @@ export function BoardScreen({
                 key={st}
                 name={statusLabel(st)}
                 cards={cards}
+                links={links}
                 chips={chips}
                 count={isDone ? closed.done : undefined}
                 note={isDone && closed.rejected > 0 ? tf("board.rejectedCount", { n: closed.rejected }) : undefined}
@@ -610,11 +615,16 @@ function AddDimension({ onAdd }: { onAdd: (name: string) => void }) {
 // the cards whose props are unchanged. The column itself usually does re-render (the card array and the drop
 // handlers are fresh each render); what matters is that a change of selection stops before the sibling cards.
 const Column = memo(function Column({
-  name, cards, chips, count, note, overflow, onSeeAllList, selectedTaskId, onSelectTask, onStatus, onAdd,
+  name, cards, links, chips, count, note, overflow, onSeeAllList, selectedTaskId, onSelectTask, onStatus, onAdd,
   dropKey, over, draggingId, homeOf, canGrab, onPress,
 }: {
   name: string;
   cards: TaskCard[];
+  /**
+   * How each card is joined to its neighbours, by task id (see `chainColumn`). Taken over the whole column,
+   * so a chain cut by the cap still runs down from the last card shown.
+   */
+  links: ReadonlyMap<number, ChainLink>;
   /**
    * The classification each card draws, by task id (see `cardChips`). One map for the whole board, so the
    * per-card arrays keep their identity and the cards' memo survives a re-render of the column.
@@ -681,20 +691,27 @@ const Column = memo(function Column({
           <button className="column__addbtn" title={t("card.addTaskTip")} onClick={onAdd}><Icon name="plus" /></button>
         )}
       </div>
-      {shownCards.map((t) => (
-        <TaskCardView
-          key={t.id}
-          task={t}
-          chips={chips[t.id]}
-          selected={t.id === selectedTaskId}
-          home={homeOf?.(t)}
-          canGrab={canGrab?.(t) ?? true}
-          dragging={t.id === draggingId}
-          onPress={onPress}
-          onSelect={onSelectTask}
-          onStatus={onStatus}
-        />
-      ))}
+      {shownCards.map((t) => {
+        const link = links.get(Number(t.id));
+        return (
+          // The line and the dot are drawn on this box and not on the card, which clips what leaves its own
+          // edge (`content-visibility`). Every card has the box, so joining a chain does not remount it.
+          <div key={t.id} className={link ? `chain chain--${link}` : "chain"}>
+            {link && <span className={`chain__dot chain__dot--${chainStep(t)}`} aria-hidden="true" />}
+            <TaskCardView
+              task={t}
+              chips={chips[t.id]}
+              selected={t.id === selectedTaskId}
+              home={homeOf?.(t)}
+              canGrab={canGrab?.(t) ?? true}
+              dragging={t.id === draggingId}
+              onPress={onPress}
+              onSelect={onSelectTask}
+              onStatus={onStatus}
+            />
+          </div>
+        );
+      })}
       {overflow ? (
         <button className="column__seeall" onClick={overflow.onSeeAll}>
           {tf("board.seeClosedInList", { n: overflow.total })}

@@ -11,7 +11,7 @@
 // through the wholesale swap that each write performs. Nor do the bulk task and decision rows of
 // the list and board live in the cache — the `tasks`/`decisions` fields are **for the browser mock
 // fallback only** and core leaves them empty on the Tauri path, where the paging hooks in
-// `core/reads` (task_page/decision_page/tasks_by_ids/decisions_by_ids) fetch a window at a time and
+// `core/reads` (task_page/board_page/decision_page/tasks_by_ids/decisions_by_ids) fetch a window at a time and
 // keep memory bounded.
 import type { TaskCard } from "../mock/types";
 import type {

@@ -1616,12 +1616,70 @@ pub fn task_page(
         .map(|row| task_card_from_row(&store, row))
         .collect();
 
-    let dependencies = dependencies
+    let dependencies = dependency_ends(dependencies);
+    Ok(TaskPageDto { tasks, total_matched, offset: offset.unwrap_or(0), limit, dependencies })
+}
+
+/// The board's three open columns, each with its first 50 cards at most, how many tasks it holds, and the
+/// dependencies its lines are drawn from ([`amenbo_core::store_engine::board_column_page`]). `filter`,
+/// `ids` and `pin` narrow as they do in [`task_page`]; the filter carries only what the reader chose, since
+/// anything in it counts as narrowing and leaves the columns without dependencies.
+///
+/// The columns come in one answer read from one state of the store, so a task that is moving from one to
+/// another is in exactly one of them.
+#[tauri::command]
+pub fn board_page(
+    project_id: i64,
+    filter: Option<String>,
+    ids: Option<Vec<i64>>,
+    pin: Option<i64>,
+) -> Result<BoardPageDto, CmdError> {
+    use amenbo_core::store_engine::{self, BoardColumn, BoardColumnPage, GroupedQuery, StoreEngineError};
+
+    let _perf = amenbo_core::perf::Timer::start("board_page");
+    let store = open_store_read()?;
+    let today = amenbo_core::time::today();
+    let mut parsed = query::Filter::parse(&filter.unwrap_or_default(), today)?;
+    let snapshot = store.read_model().conn().unchecked_transaction().map_err(StoreEngineError::from)?;
+    parsed.resolve(&snapshot)?;
+
+    let query = GroupedQuery {
+        reach: store.reach(),
+        project_id,
+        filter: &parsed,
+        ids: ids.as_deref(),
+        text: None,
+        pin,
+        today,
+        now: Timestamp::now(),
+        offset: 0,
+    };
+    let read = |column| store_engine::board_column_page(&snapshot, &query, column);
+    let (todo, in_progress, blocked) =
+        (read(BoardColumn::Todo)?, read(BoardColumn::InProgress)?, read(BoardColumn::Blocked)?);
+
+    let shown: Vec<i64> =
+        [&todo, &in_progress, &blocked].into_iter().flat_map(|c| c.page.ids.iter().copied()).collect();
+    let mut rows = store_engine::read::task_card_rows(&snapshot, &shown)?;
+    let mut column = |c: BoardColumnPage| BoardColumnDto {
+        tasks: c
+            .page
+            .ids
+            .iter()
+            .filter_map(|id| rows.remove(id))
+            .map(|row| task_card_from_row(&store, row))
+            .collect(),
+        total: c.total,
+        dependencies: dependency_ends(c.page.dependencies),
+    };
+    Ok(BoardPageDto { todo: column(todo), in_progress: column(in_progress), blocked: column(blocked) })
+}
+
+fn dependency_ends(found: Vec<amenbo_core::store_engine::DependencyEnds>) -> Vec<TaskDependencyEndsDto> {
+    found
         .into_iter()
         .map(|d| TaskDependencyEndsDto { task_id: d.task_id, blocked_by_id: d.blocked_by_id })
-        .collect();
-
-    Ok(TaskPageDto { tasks, total_matched, offset: offset.unwrap_or(0), limit, dependencies })
+        .collect()
 }
 
 /// The first and the last day the matching tasks are due, or nothing when none of them has a deadline.
@@ -1728,9 +1786,9 @@ pub fn task_due_days(
 /// exactly that kind of reason; the match itself stays).
 ///
 /// It returns ids and not cards because the search is not a second listing: the list, the board, the
-/// calendar and the timeline hand the ids to [`task_page`] and [`task_due_days`], which read only what
-/// they show. Both faces run the same match the read-model carries, so they cannot come to disagree about
-/// what a word matches.
+/// calendar and the timeline hand the ids to [`task_page`], [`board_page`] and [`task_due_days`], which read
+/// only what they show. Both faces run the same match the read-model carries, so they cannot come to
+/// disagree about what a word matches.
 #[tauri::command]
 pub fn task_search(project_id: i64, text: String) -> Result<Vec<i64>, CmdError> {
     let _perf = amenbo_core::perf::Timer::start("task_search");
@@ -8481,6 +8539,93 @@ pub(crate) mod tests {
             task_page(None, None, Some("list".into()), None, None, None, None).is_err(),
             "the order is one project's"
         );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// `board_page` gives each open column its first cards, its own total and the dependencies that join
+    /// them, takes the narrowing, and leaves the closed out. The order is covered by the tests on core's
+    /// read layer.
+    #[test]
+    fn board_page_gives_each_open_column_its_head_and_its_total() {
+        let _env = env_guard();
+        let tmp = amenbo_scratch::scratch("app-boardpage");
+        std::env::set_var("AMENBO_HOME", &tmp);
+
+        // Two past a full todo column, beside one task in each other column and a closed one.
+        let (project_id, moving, stopped, closed, todo) = {
+            let mut store = Store::open().unwrap();
+            let p = store
+                .project_add(amenbo_core::ops::project::NewProject {
+                    name: "BoardPJ".into(),
+                    view: View::Board,
+                    notes: String::new(),
+                    color: None,
+                })
+                .unwrap();
+            let ids: Vec<i64> = (0..55)
+                .map(|i| {
+                    let id = store
+                        .add_task(amenbo_core::ops::task::NewTask {
+                            title: format!("T{i}"),
+                            project_id: Some(p.id),
+                            due: None,
+                            start: None,
+                            priority: None,
+                            notes: String::new(),
+                            created_by_kind: Some(ActorKind::Human),
+                            at_binding_id: None,
+                            role_id: None,
+                            made_in_run_step_id: None,
+                            made_in: None,
+                        })
+                        .unwrap()
+                        .id;
+                    store.finish_task_creation(id, ActorKind::Human).unwrap();
+                    id
+                })
+                .collect();
+            let (moving, stopped, closed, todo) = (ids[0], ids[1], ids[2], ids[3..].to_vec());
+            store.set_task_status(moving, TaskStatus::InProgress, ActorKind::Human).unwrap();
+            store.set_task_status(stopped, TaskStatus::Blocked, ActorKind::Human).unwrap();
+            store.set_task_completed(closed, true, ActorKind::Human).unwrap();
+            // The second waits on the first and on a task of another column; the last waits on the 50th.
+            store.depend_task(todo[1], todo[0], Some(ActorKind::Human)).unwrap();
+            store.depend_task(todo[1], moving, Some(ActorKind::Human)).unwrap();
+            store.depend_task(todo[51], todo[49], Some(ActorKind::Human)).unwrap();
+            (p.id, moving, stopped, closed, todo)
+        };
+
+        let shown = |c: &BoardColumnDto| c.tasks.iter().map(|t| t.id).collect::<Vec<i64>>();
+        let ends = |c: &BoardColumnDto| {
+            c.dependencies.iter().map(|d| (d.task_id, d.blocked_by_id)).collect::<Vec<(i64, i64)>>()
+        };
+
+        let board = board_page(project_id, None, None, None).unwrap();
+        assert_eq!(shown(&board.todo), todo[..50].to_vec(), "a full column and no more");
+        assert_eq!(board.todo.total, 52, "the total counts the ones not given too");
+        assert_eq!(
+            ends(&board.todo),
+            vec![(todo[1], todo[0]), (todo[51], todo[49])],
+            "one inside the column, one going on past its head, and none to another column"
+        );
+        let waits_on: Vec<(i64, &str)> =
+            board.todo.tasks[1].blocked_by.iter().map(|b| (b.id, b.status.as_str())).collect();
+        assert_eq!(waits_on, vec![(todo[0], "todo"), (moving, "in_progress")], "the card names them all");
+        assert_eq!((shown(&board.in_progress), board.in_progress.total), (vec![moving], 1));
+        assert_eq!((shown(&board.blocked), board.blocked.total), (vec![stopped], 1));
+
+        let found = vec![todo[0], todo[1], stopped, closed];
+        let searched = board_page(project_id, None, Some(found), Some(todo[51])).unwrap();
+        assert_eq!(shown(&searched.todo), vec![todo[51], todo[0], todo[1]], "the pin is added, and first");
+        assert_eq!(searched.todo.total, 3);
+        assert!(searched.todo.dependencies.is_empty(), "a narrowed column may hold one end alone");
+        assert_eq!((shown(&searched.in_progress), searched.in_progress.total), (Vec::new(), 0));
+        assert_eq!(shown(&searched.blocked), vec![stopped]);
+
+        let filtered = board_page(project_id, Some("status:in_progress".into()), None, None).unwrap();
+        assert_eq!((shown(&filtered.todo), filtered.todo.total), (Vec::new(), 0));
+        assert_eq!(shown(&filtered.in_progress), vec![moving]);
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

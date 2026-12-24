@@ -2243,6 +2243,30 @@ path: string,
 bytes: number, };
 
 /**
+ * One open column of the board.
+ */
+export type BoardColumnDto = { 
+/**
+ * The first of its cards, 50 at most, in the order they are drawn.
+ */
+tasks: Array<TaskCardDto>, 
+/**
+ * How many tasks the column holds, given or not.
+ */
+total: number, 
+/**
+ * The dependencies between the column's own tasks that its lines are drawn from: every one between two
+ * of `tasks`, and for a task tied to others past them, one that says so. Empty where the board is
+ * narrowed.
+ */
+dependencies: Array<TaskDependencyEndsDto>, };
+
+/**
+ * What `board_page` returns: the board's three open columns.
+ */
+export type BoardPageDto = { todo: BoardColumnDto, inProgress: BoardColumnDto, blocked: BoardColumnDto, };
+
+/**
  * One bound folder, as listed by the folder manager on the project settings screen. `path` is the
  * absolute path where the `.amenbo` pointer was placed; `exists` says whether that folder is still
  * there (false means moved or deleted — stale, and we offer a way to clean it up). Same shape as

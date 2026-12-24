@@ -58,6 +58,11 @@ pub enum StoreEngineError {
     UnknownColumn { dataset: String, col: String },
     #[error("unknown sort key: {0}")]
     InvalidSort(String),
+    /// A read by day was asked for more days than it answers for at once
+    /// ([`super::read::first_tasks_by_due_day`]). Refused rather than cut short: a day left out would look
+    /// like a day with nothing due.
+    #[error("{asked} days asked for, but at most {max} are read at once")]
+    TooManyDays { asked: i64, max: i64 },
     /// A migration step read the store's own `CREATE TABLE` text and did not find the clause it was
     /// written to rewrite. Refusing is the point: a step that edits a store's declaration in place has to
     /// know exactly what it is editing, and one that guessed would leave the declaration saying something

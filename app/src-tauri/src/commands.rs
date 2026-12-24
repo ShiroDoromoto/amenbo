@@ -1525,6 +1525,10 @@ pub fn task_activity(task_id: i64, limit: Option<usize>) -> Result<Vec<ActivityI
 /// on return (it adds nothing resident). A read that goes straight to the engine **passes its reach
 /// explicitly** (the GUI is the human's place — the whole machine): leave it to the default, and on
 /// the day another surface appears, the reach could quietly fall back to All with nobody noticing.
+///
+/// `ids` narrows to what a word search found ([`task_search`]): left out it narrows nothing, and an
+/// empty list matches nothing. `pin` is the task named by its number, let in beside `ids` and put
+/// first; the filter holds it like any other task.
 #[tauri::command]
 pub fn task_page(
     project_id: Option<i64>,
@@ -1532,6 +1536,8 @@ pub fn task_page(
     sort: Option<String>,
     limit: Option<usize>,
     offset: Option<usize>,
+    ids: Option<Vec<i64>>,
+    pin: Option<i64>,
 ) -> Result<TaskPageDto, CmdError> {
     use amenbo_core::store_engine::{self, TaskQuery};
 
@@ -1553,8 +1559,8 @@ pub fn task_page(
             reach: store.reach(),
             project_id,
             filter: &parsed,
-            ids: None,
-            pin: None,
+            ids: ids.as_deref(),
+            pin,
             sort: &sort,
             today,
             now: Timestamp::now(),
@@ -1581,9 +1587,10 @@ pub fn task_page(
 /// would silently lose everything after the first (`AMB-D-449` takes `text:` out of the grammar for
 /// exactly that kind of reason; the match itself stays).
 ///
-/// It returns ids and not cards because the screen already holds the project's tasks: the search
-/// narrows what it has rather than being a second listing to reconcile with the first. Both faces run
-/// the same match the read-model carries, so they cannot come to disagree about what a word matches.
+/// It returns ids and not cards because the search is not a second listing: the list hands the ids to
+/// [`task_page`], which reads one page of them, and the other views narrow the tasks they hold. Both
+/// faces run the same match the read-model carries, so they cannot come to disagree about what a word
+/// matches.
 #[tauri::command]
 pub fn task_search(project_id: i64, text: String) -> Result<Vec<i64>, CmdError> {
     let _perf = amenbo_core::perf::Timer::start("task_search");
@@ -1594,7 +1601,7 @@ pub fn task_search(project_id: i64, text: String) -> Result<Vec<i64>, CmdError> 
         query::ListParams {
             project_id: Some(project_id),
             text: Some(text),
-            // The board re-sorts what it holds, so the order here is only a stable one to page by.
+            // The ids are only what a listing is narrowed by, and the listing has its own order.
             sort: "order".to_string(),
             ..Default::default()
         },
@@ -7803,7 +7810,7 @@ pub(crate) mod tests {
         assert!(ack.scopes.contains(&"tasks"), "task_add invalidates the board lists");
         let task_id = ack.tasks[0];
 
-        let page = task_page(Some(project_id), Some(String::new()), None, None, None).unwrap();
+        let page = task_page(Some(project_id), Some(String::new()), None, None, None, None, None).unwrap();
         assert_eq!(page.total_matched, 1, "the task belongs to the project");
         assert!(page.tasks.iter().any(|t| t.id == task_id), "the new task shows on the project board");
 
@@ -7996,15 +8003,15 @@ pub(crate) mod tests {
             p.id
         };
 
-        let p1 = task_page(None, Some(String::new()), Some("created".into()), Some(2), Some(0)).unwrap();
+        let p1 = task_page(None, Some(String::new()), Some("created".into()), Some(2), Some(0), None, None).unwrap();
         assert_eq!(p1.total_matched, 5, "total counts every match before paging");
         assert_eq!(p1.tasks.len(), 2, "page returns only the window");
         assert_eq!(p1.offset, 0);
         assert_eq!(p1.limit, Some(2));
         assert!(p1.tasks[0].r#ref.starts_with("AMB-T-"), "hydrated card carries its ref");
 
-        let p2 = task_page(None, Some(String::new()), Some("created".into()), Some(2), Some(2)).unwrap();
-        let p3 = task_page(None, Some(String::new()), Some("created".into()), Some(2), Some(4)).unwrap();
+        let p2 = task_page(None, Some(String::new()), Some("created".into()), Some(2), Some(2), None, None).unwrap();
+        let p3 = task_page(None, Some(String::new()), Some("created".into()), Some(2), Some(4), None, None).unwrap();
         assert_eq!(p2.tasks.len(), 2);
         assert_eq!(p3.tasks.len(), 1, "last page holds the remainder");
         let mut titles: Vec<String> = p1.tasks.iter().chain(&p2.tasks).chain(&p3.tasks).map(|t| t.title.clone()).collect();
@@ -8012,13 +8019,31 @@ pub(crate) mod tests {
         titles.dedup();
         assert_eq!(titles, vec!["T0", "T1", "T2", "T3", "T4"], "paging covers every task exactly once");
 
-        let todo = task_page(None, Some("status:todo".into()), Some("created".into()), None, None).unwrap();
+        let todo = task_page(None, Some("status:todo".into()), Some("created".into()), None, None, None, None).unwrap();
         assert_eq!(todo.total_matched, 4, "status:todo excludes the done task");
         assert_eq!(todo.tasks.len(), 4, "no limit returns all matches");
         assert!(todo.tasks.iter().all(|t| t.status == "todo"));
 
-        let scoped = task_page(Some(project_id), Some(String::new()), None, None, None).unwrap();
+        let scoped = task_page(Some(project_id), Some(String::new()), None, None, None, None, None).unwrap();
         assert_eq!(scoped.total_matched, 5, "project scope matches the whole set");
+
+        let narrowed = |filter: &str, ids: Option<Vec<i64>>, pin: Option<i64>| {
+            let page =
+                task_page(Some(project_id), Some(filter.into()), Some("created".into()), Some(2), Some(0), ids, pin)
+                    .unwrap();
+            (page.tasks.iter().map(|t| t.id).collect::<Vec<i64>>(), page.total_matched)
+        };
+        let done = scoped.tasks.iter().find(|t| t.status == "done").unwrap().id;
+        let open = todo.tasks[0].id;
+        assert_eq!(narrowed("", Some(vec![open]), None), (vec![open], 1), "ids narrow the page and the total");
+        assert_eq!(narrowed("", Some(Vec::new()), None), (Vec::new(), 0), "no ids found matches nothing");
+        assert_eq!(narrowed("", None, None).1, 5, "no ids given narrows nothing");
+        assert_eq!(narrowed("", Some(vec![open]), Some(done)), (vec![done, open], 2), "the pin is added, and first");
+        assert_eq!(
+            narrowed("status:todo", Some(vec![open]), Some(done)),
+            (vec![open], 1),
+            "the filter holds the pin too"
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

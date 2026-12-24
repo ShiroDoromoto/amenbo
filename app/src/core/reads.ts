@@ -13,7 +13,7 @@
 // store, and stops every write from refetching every view.
 import { useRef } from "react";
 import { getSnapshot, inTauri, type Decision } from "./snapshot";
-import { useQuery } from "./query";
+import { useQuery, type QueryKey } from "./query";
 import { loadCommentTasks, loadTriggeredAt, loadReadReceipts } from "./readReceipts";
 import { loadInboxArchived } from "./inboxArchive";
 import { invoke } from "./ipc";
@@ -37,12 +37,18 @@ export interface TaskPageQuery {
   sort?: string;
   limit?: number | null;
   offset?: number;
+  /** Only these tasks, on top of the filter: what a word search found. `null` narrows nothing; `[]` matches nothing. */
+  ids?: readonly number[] | null;
+  /** The task named by its number: let in beside `ids` and put first. The filter holds it like any other task. */
+  pin?: number | null;
 }
 
 export interface TaskPage {
   tasks: TaskCard[];
   totalMatched: number;
 }
+
+const NO_TASKS: TaskPage = { tasks: [], totalMatched: 0 };
 
 /** Fetch one page of tasks (Tauri: `task_page`; browser: mock fixtures filtered with the same grammar). */
 export async function fetchTaskPage(q: TaskPageQuery): Promise<TaskPage> {
@@ -53,6 +59,8 @@ export async function fetchTaskPage(q: TaskPageQuery): Promise<TaskPage> {
       sort: q.sort ?? "order",
       limit: q.limit ?? null,
       offset: q.offset ?? 0,
+      ids: q.ids ?? null,
+      pin: q.pin ?? null,
     });
     return { tasks: r.tasks, totalMatched: r.totalMatched };
   }
@@ -69,13 +77,33 @@ export async function fetchTasksByIds(ids: number[]): Promise<TaskCard[]> {
   return ids.map((id) => map.get(id)).filter((t): t is TaskCard => !!t);
 }
 
+/** The cache key of a paged query. `ids` rides as text, where "no ids given" (`null`) and "none found" (`""`) stay apart. */
+function taskPageKey(q: TaskPageQuery): QueryKey {
+  return [
+    "taskPage", q.projectId ?? null, q.filter ?? "", q.sort ?? "order", q.limit ?? null, q.offset ?? 0,
+    q.ids?.join(",") ?? null, q.pin ?? null,
+  ];
+}
+
 /** Subscribing hook around a paged query (refetches when the query, the page, or the data changes). */
 export function useTaskPage(q: TaskPageQuery): TaskPage & { loading: boolean } {
-  const { data, loading } = useQuery<TaskPage>(
-    ["taskPage", q.projectId ?? null, q.filter ?? "", q.sort ?? "order", q.limit ?? null, q.offset ?? 0],
-    () => fetchTaskPage(q),
-  );
+  const { data, loading } = useQuery<TaskPage>(taskPageKey(q), () => fetchTaskPage(q));
   return { tasks: data?.tasks ?? [], totalMatched: data?.totalMatched ?? 0, loading };
+}
+
+/**
+ * {@link useTaskPage} for a list turned page by page: the last answer stands until the next one arrives, so
+ * neither the rows nor the pager blink out between two pages. It stands only within one project and one page
+ * size — another project's rows are not an answer about this one, and neither is a count read with `limit: 0`.
+ * A read that failed holds nothing either: the rows of an earlier query would pass for its answer.
+ */
+export function useHeldTaskPage(q: TaskPageQuery): TaskPage {
+  const { data, error } = useQuery<TaskPage>(taskPageKey(q), () => fetchTaskPage(q));
+  const scope = `${q.projectId ?? ""}|${q.limit ?? ""}`;
+  const held = useRef<{ scope: string; page: TaskPage } | null>(null);
+  if (data) held.current = { scope, page: data };
+  else if (error !== undefined || held.current?.scope !== scope) held.current = null;
+  return held.current?.page ?? NO_TASKS;
 }
 
 /**
@@ -133,7 +161,7 @@ export async function fetchDecisionPage(projectId: number): Promise<Decision[]> 
 }
 
 /** Subscribing read of a project's decision records, used by the decisions tab. Status filtering and sorting
- * are layered on top client-side because the row count is bounded (same policy as the board's tasks); the
+ * are layered on top client-side because the page is the project's decisions whole; the
  * text search is not — see {@link useDecisionSearchIds}. */
 export function useDecisionPage(projectId: number): Decision[] {
   const { data } = useQuery<Decision[]>(["decisions", projectId], () => fetchDecisionPage(projectId));
@@ -166,12 +194,13 @@ export function useDecisionSearchIds(
  * The ids of a project's tasks matching `text` — the board's search, and the task twin of
  * {@link useDecisionSearchIds}.
  *
- * The board holds a page of the project's tasks, but a card carries no comment body (only the count),
- * no label and no attachment name, so a client-side substring match reaches two of the five faces the word
- * index carries. The typed text therefore goes to `task_search` — the same match the read-model runs — and
- * comes back as the ids to narrow what the screen already holds by. It goes as a term rather than through
- * the page's filter expression: the grammar carries no words at all, and could not carry a phrase if it did
- * — it splits on whitespace, so everything after the first word would be dropped (`AMB-D-449`).
+ * A card carries no comment body (only the count), no label and no attachment name, so a client-side
+ * substring match reaches two of the five faces the word index carries. The typed text therefore goes to
+ * `task_search` — the same match the read-model runs — and comes back as ids: the list hands them to
+ * `task_page` ({@link TaskPageQuery.ids}), and the other views narrow the tasks they hold by them. It goes
+ * as a term rather than through the page's filter expression: the grammar carries no words at all, and could
+ * not carry a phrase if it did — it splits on whitespace, so everything after the first word would be dropped
+ * (`AMB-D-449`).
  *
  * The three states, and the error, are exactly {@link useDecisionSearchIds}'s — see there.
  */
@@ -762,8 +791,8 @@ function mockMatches(t: TaskCard, q: TaskPageQuery): boolean {
       case "priority": if (!anyOf(value, (v) => (t.priority ?? "none") === v)) return false; break;
       case "assignee": if (!anyOf(value, (v) => assigneeIs(t, v))) return false; break;
       // The fixtures carry no dimension assignments, so every task sits on no value of any axis: only
-      // `dim:<axis>=none` lets one through. The board writes its classification chips into the closed
-      // column's query, and this is what that query answers here.
+      // `dim:<axis>=none` lets one through. The board writes its classification chips into the queries of
+      // the list and of the closed column, and this is what those answer here.
       case "dim": if (!token.endsWith("=none")) return false; break;
       // Unsupported tokens are ignored — the mock is an approximation for iterating.
       default: break;
@@ -799,7 +828,11 @@ function mockSort(tasks: TaskCard[], sort: string): TaskCard[] {
 }
 
 function mockTaskPage(q: TaskPageQuery): TaskPage {
-  const matched = mockSort(getSnapshot().tasks.filter((t) => mockMatches(t, q)), q.sort ?? "order");
+  const ids = q.ids ? new Set(q.ids) : null;
+  const matched = mockSort(
+    getSnapshot().tasks.filter((t) => mockMatches(t, q) && (!ids || ids.has(t.id) || t.id === q.pin)),
+    q.sort ?? "order",
+  ).sort((a, b) => Number(b.id === q.pin) - Number(a.id === q.pin));
   const offset = q.offset ?? 0;
   const limit = q.limit ?? matched.length;
   return { tasks: matched.slice(offset, offset + limit), totalMatched: matched.length };

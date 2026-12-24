@@ -7,8 +7,8 @@ import {
   BlockedChips, CloseTaskModal, DueChip, FacetAvatar, PremiseChangedChip, PriorityDot, StatusSelect, TaskIdChip,
 } from "../components/atoms";
 import { isClosed, STATUS_COLUMNS } from "../core/status";
-import { Pager, usePager } from "../components/Pager";
-import { useTaskPage, useTaskSearchIds, type TaskPage } from "../core/reads";
+import { Pager, usePageOffset, usePageWindow } from "../components/Pager";
+import { useHeldTaskPage, useTaskPage, useTaskSearchIds, type TaskPage } from "../core/reads";
 import { asTyped, isEnterSubmit } from "../core/keys";
 import { useSingleFlightPerKey } from "../core/singleFlight";
 import { FirstLoop } from "../components/FirstLoop";
@@ -101,14 +101,14 @@ function closedFromWhole(tasks: TaskCard[]): ClosedColumn {
  * The board surface for one project: the view switcher (list/board/…) plus the tasks/decisions tabs. The initial
  * view is the project's default (`project.view`, persisted from the settings screen); switching views from the
  * header is transient and does not rewrite `project.view`. Tasks are fetched one project at a time via task_page
- * (the whole store is never held), and the filter chips are layered on client-side (bounded by the size of a
- * project). The board's closed column is the exception: it is read as its counts and its newest
- * `DONE_COLUMN_CAP` cards, with the filter chips written into core's query.
+ * (the whole store is never held). The list reads the one page it shows, and the board's closed column its counts
+ * and its newest `DONE_COLUMN_CAP` cards, both with the filter chips written into core's query. Everywhere else
+ * the chips are layered on client-side (bounded by the size of a project).
  *
  * **The search is core's, not the client's.** A task ref (`AMB-T-<n>`, the bare `#<n>` / `T-<n>`, or — this
  * box reading the task side — a number alone) pins that task without asking core at all. The pin is added
  * rather than substituted (`AMB-D-833`): the query still goes to `task_search`
- * ({@link useTaskSearchIds}) and comes back as the ids to narrow the page by, so a number written in
+ * ({@link useTaskSearchIds}) and comes back as the ids to narrow the tasks by, so a number written in
  * someone's notes reaches them below the task it names. It has to: the word index spans
  * five faces — title, notes, raw comment bodies, the labels the task was placed on, and the names of what is
  * attached to it — and a card carries only the first two (a comment is a count here, not a body). The term
@@ -219,10 +219,15 @@ export function BoardScreen({
   const { hits, error: searchError } = useTaskSearchIds(projectId, rawQ);
   // What has closed grows without bound, so the board does not read it whole: the closed column is read
   // as its counts and its first DONE_COLUMN_CAP cards (`closed`, below), and the page here holds only
-  // what is open. Everywhere else the page is the project whole — the list, calendar and timeline draw the
-  // closed too, and a search narrows by ids that only the whole page can be matched against.
+  // what is open. For the calendar, the timeline and a board being searched the page is the project whole —
+  // the first two draw the closed too, and the search's ids are matched here against the whole page.
+  // The list reads a page of its own (`listRead`, below) and nothing here: a Hook cannot be skipped, so it
+  // asks for the count alone, which is the same read as `projectSize`.
+  const listing = view === "list";
   const closedCapped = view === "board" && rawQ === "";
-  const { tasks: all } = useTaskPage({ projectId, sort: "order", filter: closedCapped ? "done:false" : "" });
+  const { tasks: all } = useTaskPage(
+    listing ? { projectId, limit: 0 } : { projectId, sort: "order", filter: closedCapped ? "done:false" : "" },
+  );
   // Whether the project holds anything at all, asked of the store rather than of `all`, which on the
   // board is the open part only.
   const { totalMatched: projectSize } = useTaskPage({ projectId, limit: 0 });
@@ -273,8 +278,8 @@ export function BoardScreen({
   // deleted dimension narrows nothing and must not be counted as if it did.
   const narrowedAxes = dims.filter((d) => (sel[d.id]?.length ?? 0) > 0).length;
   // The pinned task is kept whatever the words did, and drawn ahead of them — in the flat list it is the
-  // first row, and in the columns the first card of its own. The sort is stable, so everything the words
-  // matched keeps the order the page came in.
+  // first row (core puts it there), and in the columns the first card of its own. The sort is stable, so
+  // everything the words matched keeps the order the page came in.
   const pinnedId = ref?.space === "task" ? ref.num : null;
   const tasks = all
     .filter((t) => passesFilters(t, dims, sel))
@@ -299,12 +304,24 @@ export function BoardScreen({
   const closed: ClosedColumn = closedCapped
     ? closedFromHeads(wanted("done") ? doneHead : NO_PAGE, wanted("rejected") ? rejectedHead : NO_PAGE)
     : closedFromWhole(tasks);
-  // view=list (the flat list) is windowed by the pager, which resets to the first page when the view or filters
-  // change. usePager is a Hook, so it has to sit above the early-return guard below: if the open project is
-  // deleted and `project` flips defined→undefined, the number of Hooks must stay the same (Rules of Hooks — a
+  // view=list (the flat list) is read a page at a time: the filter chips, the ids the search found and the
+  // pinned task all go to core, and the total comes back beside the rows. The pager resets to the first page
+  // when the project, the view, the filters or the search change. While another view is up the read is the
+  // count `projectSize` already asks for.
+  // These are Hooks, so they have to sit above the early-return guard below: if the open project is deleted
+  // and `project` flips defined→undefined, the number of Hooks must stay the same (Rules of Hooks — a
   // violation throws during render and blacks out the screen). dims/tasks above are null-safe through
   // `axesFor("task", project?.dimensions ?? [])`, so they come out empty and reach no JSX before the guard returns the placeholder.
-  const listPager = usePager(tasks, `${view}|${selectionKey(sel)}|${rawQ}`);
+  const listAt = usePageOffset(`${projectId}|${view}|${selectionKey(sel)}|${rawQ}`);
+  const listRead = useHeldTaskPage(
+    listing
+      ? {
+          projectId, filter: selectionFilter(dims, sel), sort: "order",
+          limit: listAt.pageSize, offset: listAt.offset, ids: hits && [...hits], pin: pinnedId,
+        }
+      : { projectId, limit: 0 },
+  );
+  const listPager = usePageWindow(listAt, listRead.totalMatched);
   // The one standing notice this board carries (`AMB-D-535`). Every candidate answers for itself whether
   // it has something to say, and the ordering — which of them wins when more than one does — is
   // `pickBoardNotice`'s alone.
@@ -524,7 +541,7 @@ export function BoardScreen({
         <>
           <div className="list">
             {/* The row is a div, not a button: it carries the status control, and a select may not nest inside a button. */}
-            {listPager.pageItems.map((t) => (
+            {listRead.tasks.map((t) => (
               <div key={t.id} className={`row ${t.id === selectedTaskId ? "row--selected" : ""}`} onClick={() => onSelectTask(t.id)} role="button" data-pane-select>
                 <span className="row__status"><StatusSelect id={t.id} status={t.status} onStatus={store.setStatus} premiseChange={t.premiseChange} draft={t.draft} /></span>
                 <span className={`row__title ${isClosed(t.status) ? "row__title--closed" : ""}`}>{t.title}</span>
@@ -538,14 +555,7 @@ export function BoardScreen({
               </div>
             ))}
           </div>
-          <Pager
-            page={listPager.page}
-            pageCount={listPager.pageCount}
-            total={listPager.total}
-            start={listPager.start}
-            pageSize={listPager.pageSize}
-            onPage={listPager.setPage}
-          />
+          <Pager {...listPager} />
         </>
       )}
 

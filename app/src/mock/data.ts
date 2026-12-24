@@ -42,7 +42,7 @@ type MockTaskInput = Partial<TaskCard> &
 const mt = (t: MockTaskInput): TaskCard => ({
   ref: taskRef(t.id), notes: "", completedAt: null, roleId: null,
   createdAt: MOCK_FILED_AT, updatedAt: MOCK_FILED_AT,
-  ready: true, blockedBy: [], placement: null, linkedDecisions: [], blockedByDecisions: [], waitingOnValues: [], start: null, notStartedUntil: null,
+  ready: true, blockedBy: [], placement: null, linkedDecisions: [], blockedByDecisions: [], waitingOnValues: [], dimensionValues: [], start: null, notStartedUntil: null,
   draft: false,
   ...t,
 });

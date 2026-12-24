@@ -23,11 +23,20 @@ const hoisted = vi.hoisted(() => ({
   tasks: [] as TaskCard[],
   /** While set, no page of rows is answered until it resolves; the counts still are. */
   gate: null as Promise<void> | null,
+  /** Every command asked for, by name. */
+  commands: new Set<string>(),
+  /** The one classification axis of the projects, drawn on the cards. */
+  axis: {
+    id: 1, name: "プロダクト", notes: "", cardinality: "single" as const, role: "none" as const, ordered: false,
+    showOnCard: true, required: false, sequential: false, appliesTo: "task" as const,
+    values: [{ id: 11, name: "本体", closed: false }, { id: 12, name: "サイト", closed: false }],
+  },
 }));
 
 vi.mock("../core/ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../core/ipc")>()),
   invoke: async (cmd: string, args: Record<string, unknown>) => {
+    hoisted.commands.add(cmd);
     if (cmd === "task_search") return hoisted.found;
     if (cmd === "project_bound_folders") {
       return [{ id: 1, path: "/repo", exists: true, mismatch: null, legacy: false, pointerMissing: false, foreign: null }];
@@ -38,9 +47,11 @@ vi.mock("../core/ipc", async (importOriginal) => ({
     if (hoisted.gate && q.limit !== 0) await hoisted.gate;
     const status = /status:(\S+)/.exec(q.filter)?.[1].split(",");
     const openOnly = q.filter.includes("done:false");
+    const values = [...q.filter.matchAll(/dim:1=(\d+)/g)].map((m) => Number(m[1]));
     const matched = hoisted.tasks
       .filter((t) => !status || status.includes(t.status))
       .filter((t) => !openOnly || (t.status !== "done" && t.status !== "rejected"))
+      .filter((t) => values.length === 0 || t.dimensionValues.some((v) => values.includes(v.valueId)))
       .filter((t) => q.ids === null || q.ids.includes(t.id) || t.id === q.pin);
     if (q.sort === "-completed") matched.sort((a, b) => (b.completedAt ?? "").localeCompare(a.completedAt ?? ""));
     matched.sort((a, b) => Number(b.id === q.pin) - Number(a.id === q.pin));
@@ -61,7 +72,10 @@ vi.mock("../core/snapshot", async (importOriginal) => {
       const snap = orig.getSnapshot();
       if (snap !== from) {
         from = snap;
-        onBoard = { ...snap, projects: snap.projects.map((p) => ({ ...p, view: "board" as const })) };
+        onBoard = {
+          ...snap,
+          projects: snap.projects.map((p) => ({ ...p, view: "board" as const, dimensions: [hoisted.axis] })),
+        };
       }
       return onBoard;
     },
@@ -134,6 +148,7 @@ beforeEach(() => {
   hoisted.asked = [];
   hoisted.found = [];
   hoisted.gate = null;
+  hoisted.commands.clear();
   const task = (id: number, status: Status, completedAt: string | null = null): TaskCard =>
     ({ ...fixtures[0], id, title: `T${id}`, projectId: 1, status, completedAt });
   hoisted.tasks = [
@@ -216,6 +231,48 @@ describe("the board being searched", () => {
     await settle();
     expect(cards("todo")).toEqual([`T${TODO[1]}`]);
     expect(cards("done")).toEqual([`T${doneId(4)}`]);
+  });
+});
+
+describe("the board's classification", () => {
+  /** What a card says it is filed under, by the title it carries. */
+  const filedUnder = (title: string) => {
+    const card = [...container.querySelectorAll(".card")]
+      .find((c) => c.querySelector(".card__title")?.textContent === title);
+    return hoisted.axis.values.map((v) => v.name).filter((name) => card?.textContent?.includes(name));
+  };
+
+  beforeEach(() => {
+    const on = new Map([[TODO[0], 11], [TODO[1], 12], [doneId(DONE - 1), 11]]);
+    hoisted.tasks = hoisted.tasks.map((t) => {
+      const valueId = on.get(t.id);
+      return valueId === undefined ? t : { ...t, dimensionValues: [{ dimensionId: 1, valueId }] };
+    });
+  });
+
+  it("is drawn from the cards that were read, with nothing else asked for", async () => {
+    await open();
+    expect(filedUnder(`T${TODO[0]}`)).toEqual(["本体"]);
+    expect(filedUnder(`T${TODO[1]}`)).toEqual(["サイト"]);
+    expect(filedUnder(`T${doneId(DONE - 1)}`)).toEqual(["本体"]);
+    expect(filedUnder(`T${doneId(0)}`)).toEqual([]);
+    expect(hoisted.commands).not.toContain("project_dimension_assignments");
+  });
+
+  it("narrows every column in core's query, the open ones included", async () => {
+    await open();
+    act(() => { header.querySelector<HTMLElement>(".filtertoggle")!.click(); });
+    hoisted.asked = [];
+    const chip = [...container.querySelectorAll<HTMLElement>(".filterpanel .filterchip")]
+      .find((b) => b.textContent === "本体")!;
+    act(() => { chip.click(); });
+    await settle();
+
+    expect(pagesAsked().map((q) => q.filter))
+      .toEqual(["done:false dim:1=11", "status:done dim:1=11", "status:rejected dim:1=11"]);
+    expect(cards("todo")).toEqual([`T${TODO[0]}`]);
+    expect(cards("done")).toEqual([`T${doneId(DONE - 1)}`]);
+    expect(count("done")).toBe("1");
   });
 });
 

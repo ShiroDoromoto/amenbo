@@ -235,14 +235,27 @@ fn assert_decision_page_rows_are_capped() {
 
 /// Guard 10 — a **page of task cards** reads out a fixed number of rows however many the project holds: the
 /// ids, their cards and the values those are classified by alike. The page matches every task of the
-/// project and every one of them is filed, so what grows with the store is the total beside it.
+/// project and every one of them is filed, so what grows with the store is the total beside it. The same
+/// page narrowed to one value of an axis, as the board's filter chips narrow it, holds to the same rows.
 fn assert_task_page_rows_are_capped(small: &Seeded, big: &Seeded) {
     for (seeded, bulk) in [(small, SMALL), (big, BIG)] {
-        let rows = common::run_task_page_rows(seeded);
-        assert_eq!(rows.ids, HOT_TASKS, "the page's length moved at N={bulk}");
-        assert_eq!(rows.cards, HOT_TASKS, "the cards read outgrew the page at N={bulk}");
-        assert_eq!(rows.values, HOT_TASKS * common::AXES, "the values read outgrew the page at N={bulk}");
-        assert_eq!(rows.total, seeded.total_tasks, "the total counts every task of the project");
+        let one_value = common::first_value_filter();
+        for filter in ["", one_value.as_str()] {
+            let rows = common::run_task_page_rows(seeded, filter);
+            assert_eq!(rows.ids, HOT_TASKS, "{filter:?}: the page's length moved at N={bulk}");
+            assert_eq!(rows.cards, HOT_TASKS, "{filter:?}: the cards read outgrew the page at N={bulk}");
+            assert_eq!(
+                rows.values,
+                HOT_TASKS * common::AXES,
+                "{filter:?}: the values read outgrew the page at N={bulk}"
+            );
+            if filter.is_empty() {
+                assert_eq!(rows.total, seeded.total_tasks, "the total counts every task of the project");
+            } else {
+                assert!(rows.total > bulk / 4, "{filter}: the total counts every task on the value at N={bulk}");
+                assert!(rows.total < seeded.total_tasks, "{filter}: the value narrows the project at N={bulk}");
+            }
+        }
     }
 }
 

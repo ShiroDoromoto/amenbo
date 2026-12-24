@@ -765,13 +765,13 @@ fn setting_a_dimension_value_replaces_within_the_axis_in_one_transaction() {
     fs::remove_dir_all(&dir).ok();
 }
 
-/// The GUI board builds its columns from a single query for one project's `(task, value)` assignments
+/// The edits to an axis read one project's `(task, value)` assignments in a single query
 /// (`project_dimension_assignments`). It has to get two things right: return assignments for the axis
 /// asked for and no other, and for the project asked for and no other. Get either wrong and the SQL
-/// still runs — the board just quietly lists someone else's rows.
+/// still runs — the edit just quietly acts on someone else's rows.
 #[test]
-fn a_board_reads_only_its_own_project_and_only_the_axis_it_asked_for() {
-    let (mut s, dir) = fresh_store("board-assignments");
+fn an_axis_reads_only_its_own_project_and_only_its_own_assignments() {
+    let (mut s, dir) = fresh_store("axis-assignments");
     let p = s.project_add(project("こちら")).unwrap();
     let other = s.project_add(project("よそ")).unwrap();
 

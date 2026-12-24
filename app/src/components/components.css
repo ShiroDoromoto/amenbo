@@ -247,6 +247,33 @@
    into, so it wears the accent on its border from the moment it appears. */
 .column__addinput { border-color: var(--c-accent); font-size: var(--fs-xs); }
 
+/* The line that joins the tasks of a column that wait on each other (`app/src/screens/boardChains.ts`).
+   It stands in the gap left of the cards, which is 12px between two columns, and takes no room from them.
+   The line stops at the edge of each dot rather than running behind it, so a dot that is a ring stays
+   empty over whatever ground the board has. */
+.chain {
+  --chain-x: -6px; /* the middle of the line, from the card's left edge */
+  --chain-dot: 8px;
+  /* the middle of the first line of the card's title */
+  --chain-y: calc(var(--border-w) + var(--s-2) + var(--fs-md) * var(--lh) / 2);
+  position: relative;
+}
+.chain--first::after, .chain--middle::after, .chain--middle::before, .chain--last::before {
+  content: ""; position: absolute; left: calc(var(--chain-x) - 1px); width: 2px;
+  background: var(--c-edge); pointer-events: none;
+}
+.chain--middle::before, .chain--last::before { top: 0; height: calc(var(--chain-y) - var(--chain-dot) / 2); }
+/* Down through the gap under the card, to the next one or to the button that lists the rest. */
+.chain--first::after, .chain--middle::after { top: calc(var(--chain-y) + var(--chain-dot) / 2); bottom: calc(-1 * var(--s-2)); }
+.chain__dot {
+  position: absolute; pointer-events: none;
+  left: calc(var(--chain-x) - var(--chain-dot) / 2); top: calc(var(--chain-y) - var(--chain-dot) / 2);
+  width: var(--chain-dot); height: var(--chain-dot); border-radius: 50%; border: 2px solid;
+}
+.chain__dot--ready { color: var(--c-accent); background: currentColor; }
+.chain__dot--stop { color: var(--c-stop); }
+.chain__dot--heed { color: var(--c-heed); }
+
 /* ---------- drag & drop (moving between the status board's columns) ---------- */
 /* A droppable column keeps a grabbable area even when the board is too short for the stretch above to
    give it one, and highlights its frame with a dashed outline while a drag is in flight. */

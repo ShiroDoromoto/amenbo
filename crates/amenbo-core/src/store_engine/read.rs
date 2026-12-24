@@ -528,7 +528,7 @@ fn page_ids(conn: &Connection, q: &TaskQuery, pred: Option<&Pred>) -> Result<Vec
     let id = sel.col(T.id);
     let mut page = from_tasks(&sel, q);
     page.push_where(pred)
-        .order_by(pinned_first(q).into_iter().chain(order_by(q.sort)?))
+        .order_by(pinned_first(q.pin, T.id).into_iter().chain(order_by(q.sort)?))
         .limit(q.limit.map(|n| n as i64).unwrap_or(-1))
         .offset(q.offset.unwrap_or(0) as i64);
 
@@ -541,9 +541,28 @@ fn page_ids(conn: &Connection, q: &TaskQuery, pred: Option<&Pred>) -> Result<Vec
     Ok(ids)
 }
 
-/// The key that puts the pinned task ahead of the sort, when `q` pins one.
-fn pinned_first(q: &TaskQuery) -> Option<Sort> {
-    q.pin.map(|pin| Sort::expr(format!("{} = {pin}", T.id.to_sql())).desc())
+/// The key that puts the pinned record ahead of the sort, when a query pins one.
+fn pinned_first(pin: Option<i64>, id: Col<Int, NotNull>) -> Option<Sort> {
+    pin.map(|pin| Sort::expr(format!("{} = {pin}", id.to_sql())).desc())
+}
+
+/// `<col>` is one of `ids`, bound as one value however many there are: an `IN (?, …)` fails past SQLite's
+/// limit on variables. No ids matches nothing.
+fn among<N: Nullability>(col: Col<Int, N>, ids: &[i64]) -> Pred {
+    Pred::raw(
+        format!("{} IN (SELECT value FROM json_each(?))", col.to_sql()),
+        vec![serde_json::Value::from(ids).to_string().into()],
+    )
+}
+
+/// The narrowing a query's `ids` and `pin` make: the found records, and the pinned one beside them.
+/// `None` without `ids` — a pin alone narrows nothing.
+fn found_or_pinned(id: Col<Int, NotNull>, ids: Option<&[i64]>, pin: Option<i64>) -> Option<Pred> {
+    let found = among(id, ids?);
+    Some(match pin {
+        Some(pin) => found.or(Pred::eq(id, pin)),
+        None => found,
+    })
 }
 
 /// How many days [`first_tasks_by_due_day`] answers for at once — the six weeks a month's grid can draw.
@@ -606,7 +625,7 @@ pub fn first_tasks_by_due_day(
     placed.col(T.id);
     placed.expr::<String>(format!("{day_sql} AS day"));
     placed.expr::<i64>(format!("COUNT(*) OVER (PARTITION BY {day_sql}) AS total"));
-    placed.place_in(DueDay, pinned_first(q).into_iter().chain(order_by(q.sort)?), "place");
+    placed.place_in(DueDay, pinned_first(q.pin, T.id).into_iter().chain(order_by(q.sort)?), "place");
     let mut inner = from_tasks(&placed, q);
     inner.push_where(pred.as_ref());
 
@@ -718,6 +737,342 @@ pub fn task_ids_and_roles(conn: &Connection, q: &TaskQuery) -> Result<Vec<(i64, 
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(StoreEngineError::from)?;
     crate::perf::record_query("engine.task_ids_and_roles", found.len(), found.len(), started.elapsed());
+    Ok(found)
+}
+
+/// How many tasks a page of [`grouped_list_page`] and [`grouped_todo_page`] holds at most.
+pub const GROUPED_PAGE: usize = 50;
+
+/// What a grouped page is asked for ([`grouped_list_page`], [`grouped_todo_page`]). It names one project,
+/// because `order_key` puts a project's own tasks in order and says nothing between two projects.
+#[derive(Clone, Copy)]
+pub struct GroupedQuery<'a> {
+    /// How far this read may see, as [`TaskQuery::reach`] is.
+    pub reach: crate::reach::Reach,
+    /// The project whose tasks are read.
+    pub project_id: i64,
+    /// Already-parsed filter, resolved ([`Filter::resolve`]).
+    pub filter: &'a Filter,
+    /// Only these tasks, as [`TaskQuery::ids`] is.
+    pub ids: Option<&'a [i64]>,
+    /// The task let in beside `ids` and put first, as [`TaskQuery::pin`] is.
+    pub pin: Option<i64>,
+    /// Today, which a start day is held to.
+    pub today: NaiveDate,
+    /// Now, which a start at an instant is held to.
+    pub now: crate::time::Timestamp,
+    /// How many tasks the pages before this one held.
+    pub offset: usize,
+}
+
+impl GroupedQuery<'_> {
+    /// Whether the tasks are filtered or searched. The tasks left may hold only one end of a dependency,
+    /// so they are neither gathered into groups nor given with their dependencies.
+    fn is_narrowed(&self) -> bool {
+        !self.filter.is_empty() || self.ids.is_some() || self.pin.is_some()
+    }
+}
+
+/// One dependency between two tasks: `task_id` waits on `blocked_by_id`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DependencyEnds {
+    pub task_id: i64,
+    pub blocked_by_id: i64,
+}
+
+/// One page of tasks laid out in groups ([`grouped_list_page`], [`grouped_todo_page`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GroupedPage {
+    /// The tasks, in the order they are shown.
+    pub ids: Vec<i64>,
+    /// The dependencies inside the groups with at least one end among `ids`; the other end may be on
+    /// another page. Empty where the query is narrowed.
+    pub dependencies: Vec<DependencyEnds>,
+}
+
+/// Which of a project's tasks a grouped page lays out.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GroupedLayout {
+    /// Every task: the open ones in groups, newest first, and the closed ones after them.
+    List,
+    /// The `todo` tasks in groups, oldest first.
+    Todo,
+}
+
+impl GroupedLayout {
+    /// `t` is a task the groups are made of. The statuses are listed rather than said as
+    /// [`still_open`], so that an index on the status can seek them.
+    fn groups(self, t: col::task::Cols, project_id: i64) -> Pred {
+        let in_project = Pred::eq(t.project_id, project_id);
+        in_project.and(match self {
+            GroupedLayout::List => {
+                Pred::is_in(t.status, TaskStatus::ALL.iter().filter(|s| !s.is_closed()).map(|s| s.as_str()))
+            }
+            GroupedLayout::Todo => Pred::eq(t.status, TaskStatus::Todo.as_str()),
+        })
+    }
+
+    /// The `ORDER BY` two tasks of the same standing are put in. `order_key` is read bare, so that an
+    /// index can serve the order.
+    fn order(self) -> String {
+        let dir = match self {
+            GroupedLayout::List => " DESC",
+            GroupedLayout::Todo => "",
+        };
+        format!("{}{dir}, {}{dir}", T.order_key.to_sql(), T.id.to_sql())
+    }
+}
+
+/// **One page of a project's tasks, with those tied by dependencies kept together**, at most
+/// [`GROUPED_PAGE`] of them.
+///
+/// The open tasks come in groups: the tasks tied to one another, directly or through others, with nothing
+/// else in between, each below every task it waits on. A group stands where the highest of its tasks that
+/// wait on none stands: those that are ready first, then the others, newest first within each. The closed
+/// tasks follow, newest first and in no group.
+///
+/// A narrowed query ([`GroupedQuery`]) makes no groups: the ready tasks, the other open ones and the closed
+/// ones, newest first within each.
+pub fn grouped_list_page(conn: &Connection, q: &GroupedQuery) -> Result<GroupedPage> {
+    grouped_page(conn, q, GroupedLayout::List, "engine.grouped_list_page")
+}
+
+/// **One page of a project's `todo` tasks, with those tied by dependencies kept together** — the board's
+/// column, at most [`GROUPED_PAGE`] tasks. As [`grouped_list_page`], but oldest first, and with the `todo`
+/// tasks alone: one that waits on a task in progress has nothing above it here, and stands among those
+/// that are not ready.
+pub fn grouped_todo_page(conn: &Connection, q: &GroupedQuery) -> Result<GroupedPage> {
+    grouped_page(conn, q, GroupedLayout::Todo, "engine.grouped_todo_page")
+}
+
+fn grouped_page(
+    conn: &Connection,
+    q: &GroupedQuery,
+    layout: GroupedLayout,
+    label: &'static str,
+) -> Result<GroupedPage> {
+    let started = std::time::Instant::now();
+    if !q.reach.allows(Some(q.project_id)) {
+        return Ok(GroupedPage::default());
+    }
+    let narrowed = q.is_narrowed();
+    let sql = if narrowed { narrowed_sql(q, layout) } else { groups_sql(q, layout) };
+    let mut stmt = conn.prepare(sql.text()).map_err(StoreEngineError::from)?;
+    let ids = stmt
+        .query_map(rusqlite::params_from_iter(sql.params()), |r| r.get(0))
+        .map_err(StoreEngineError::from)?
+        .collect::<rusqlite::Result<Vec<i64>>>()
+        .map_err(StoreEngineError::from)?;
+    let dependencies =
+        if narrowed { Vec::new() } else { dependencies_touching(conn, &ids, |t| layout.groups(t, q.project_id))? };
+    let read = ids.len() + dependencies.len();
+    crate::perf::record_query(label, read, read, started.elapsed());
+    Ok(GroupedPage { ids, dependencies })
+}
+
+/// The task is not one to start now: it is not `todo`, or something holds it back ([`held_back`]).
+fn not_ready(today: NaiveDate, now: crate::time::Timestamp) -> Pred {
+    Pred::ne(T.status, TaskStatus::Todo.as_str()).or(held_back(today, now))
+}
+
+/// The page of a narrowed query: every match by its standing, then in the layout's order.
+fn narrowed_sql(q: &GroupedQuery, layout: GroupedLayout) -> Sql {
+    let tasks = TaskQuery {
+        reach: q.reach,
+        project_id: Some(q.project_id),
+        filter: q.filter,
+        ids: q.ids,
+        pin: q.pin,
+        sort: "order",
+        today: q.today,
+        now: q.now,
+        limit: None,
+        offset: None,
+    };
+    let of_layout = match layout {
+        GroupedLayout::List => Pred::eq(T.project_id, q.project_id),
+        GroupedLayout::Todo => layout.groups(T, q.project_id),
+    };
+    let pred = filter_preds(&tasks).into_iter().fold(of_layout, Pred::and);
+
+    let mut sel = Select::new();
+    sel.col(T.id);
+    let mut sql = from_tasks(&sel, &tasks);
+    sql.push_where(Some(&pred)).push(" ORDER BY ");
+    if let Some(pin) = q.pin {
+        sql.push(format!("{} = ", T.id.to_sql())).bind(pin).push(" DESC, ");
+    }
+    sql.push_pred(&closed(T.status))
+        .push(", ")
+        .push_pred(&not_ready(q.today, q.now))
+        .push(format!(", {}", layout.order()))
+        .limit(GROUPED_PAGE as i64)
+        .offset(q.offset as i64);
+    sql
+}
+
+/// The page of a query that is not narrowed, as one statement made of these steps:
+///
+/// - `ready` and `other` are the tasks a group can stand by: those that wait on no task of the layout.
+///   Each is cut to as many as the pages up to this one hold. A group has at least the one that places it,
+///   so no group past the cut can reach the page. `other` is looked for only when `ready` falls short.
+/// - `tied` goes from each of them over the dependencies, both ways, and `grp` gives every task reached
+///   the highest place it was reached from.
+/// - `walk` goes down from the tasks that wait on none, and `deep` keeps the longest way to each, which
+///   puts a task below everything it waits on.
+/// - `ended` is the closed tasks, looked for only when the groups fall short.
+///
+/// The tables these steps make exist for the length of the statement, so their names and columns are
+/// written out; everything of the store's is named through the registry.
+fn groups_sql(q: &GroupedQuery, layout: GroupedLayout) -> Sql {
+    const S: col::task::Cols = col::task::of("s");
+    const P: col::task::Cols = col::task::of("p");
+    const D: col::task_dependency::Cols = col::task_dependency::of("d");
+    const E: col::task_dependency::Cols = col::task_dependency::of("e");
+
+    let upto = (q.offset + GROUPED_PAGE) as i64;
+    let order = layout.order();
+    let not_ready = not_ready(q.today, q.now);
+    let waits_in_layout = Exists::over(E.table)
+        .join(P.table, same(P.id, E.blocked_by_id))
+        .filter(same(E.task_id, T.id))
+        .filter(layout.groups(P, q.project_id))
+        .pred();
+    let next = layout.groups(S, q.project_id);
+
+    let ready = GroupedLayout::Todo.groups(T, q.project_id).and(!not_ready.clone());
+    let other = layout.groups(T, q.project_id).and(not_ready.clone()).and(!waits_in_layout.clone());
+    let mut sql = Sql::new("WITH RECURSIVE ");
+    push_places(&mut sql, "ready", 0, "task_by_project_status_order", &ready, &order, upto, None);
+    sql.push(", ");
+    push_places(&mut sql, "other", upto, "task_by_project_status_order", &other, &order, upto, Some("ready"));
+
+    sql.push(", tied(id, place) AS (SELECT id, place FROM ready UNION ALL SELECT id, place FROM other");
+    for (near, far) in [(D.task_id, D.blocked_by_id), (D.blocked_by_id, D.task_id)] {
+        sql.push(format!(
+            " UNION SELECT {}, c.place FROM tied c CROSS JOIN {} ON {} = c.id CROSS JOIN {} ON ",
+            S.id.to_sql(),
+            D.table.to_sql(),
+            near.to_sql(),
+            S.table.to_sql(),
+        ))
+        .push_pred(&same(S.id, far))
+        .push_where(Some(&next));
+    }
+    sql.push("), grp(id, place) AS MATERIALIZED (SELECT id, MIN(place) FROM tied GROUP BY id)");
+
+    sql.push(format!(
+        ", walk(id, depth) AS (SELECT {id}, 0 FROM grp g CROSS JOIN {} ON {id} = g.id",
+        T.table.to_sql(),
+        id = T.id.to_sql(),
+    ))
+    .push_where(Some(&!waits_in_layout));
+    // No way down is longer than there are tasks in the groups, so the walk ends even where dependencies go round.
+    sql.push(format!(
+        " UNION SELECT {}, w.depth + 1 FROM walk w CROSS JOIN {} ON {} = w.id CROSS JOIN {} ON ",
+        S.id.to_sql(),
+        D.table.to_sql(),
+        D.blocked_by_id.to_sql(),
+        S.table.to_sql(),
+    ))
+    .push_pred(&same(S.id, D.task_id))
+    .push_where(Some(&next))
+    .push(
+        " AND w.depth < (SELECT COUNT(*) FROM grp)), \
+         deep(id, depth) AS MATERIALIZED (SELECT id, MAX(depth) FROM walk GROUP BY id)",
+    );
+
+    if layout == GroupedLayout::List {
+        let ended = Pred::eq(T.project_id, q.project_id).and(closed(T.status));
+        sql.push(", ");
+        push_places(&mut sql, "ended", 2 * upto, "task_by_project_order", &ended, &order, upto, Some("grp"));
+    }
+
+    // At one depth a ready task comes before one that is not. Past the first depth none is ready.
+    sql.push(format!(
+        " SELECT {id} FROM (SELECT {id} AS id, g.place AS place, w.depth AS depth, ",
+        id = T.id.to_sql(),
+    ))
+    .push_pred(&not_ready)
+    .push(format!(
+        " AS held, {} AS order_key FROM grp g CROSS JOIN deep w ON w.id = g.id CROSS JOIN {} ON {} = g.id",
+        T.order_key.to_sql(),
+        T.table.to_sql(),
+        T.id.to_sql(),
+    ));
+    if layout == GroupedLayout::List {
+        sql.push(" UNION ALL SELECT id, place, 0, 0, NULL FROM ended");
+    }
+    sql.push(format!(") t ORDER BY t.place, t.depth, t.held, {order}"))
+        .limit(GROUPED_PAGE as i64)
+        .offset(q.offset as i64);
+    sql
+}
+
+/// One step of [`groups_sql`]: `<name>(id, place)`, the first `most` tasks `pred` matches in `order`, each
+/// with its place counted on from `after`. With `short_of`, it is empty unless that step has fewer than
+/// `most` rows. The index is named because the store keeps no statistics for SQLite to choose it by.
+#[allow(clippy::too_many_arguments)]
+fn push_places(
+    sql: &mut Sql,
+    name: &str,
+    after: i64,
+    index: &str,
+    pred: &Pred,
+    order: &str,
+    most: i64,
+    short_of: Option<&str>,
+) {
+    let (id, key) = (T.id.to_sql(), T.order_key.to_sql());
+    sql.push(format!("{name}(id, place) AS MATERIALIZED (SELECT {id}, "))
+        .bind(after)
+        .push(format!(" + ROW_NUMBER() OVER (ORDER BY {order}) FROM (SELECT {id}, {key} FROM "));
+    if let Some(step) = short_of {
+        sql.push(format!("(SELECT 1 FROM (SELECT COUNT(*) AS held FROM {step}) WHERE held < "))
+            .bind(most)
+            .push(") CROSS JOIN ");
+    }
+    sql.push(format!("{} INDEXED BY {index}", T.table.to_sql()))
+        .push_where(Some(pred))
+        .push(format!(" ORDER BY {order}"))
+        .limit(most)
+        .push(") t)");
+}
+
+/// The dependencies with at least one end among `ids` and both ends among the tasks `within` holds for, in
+/// dependency-`id` order.
+fn dependencies_touching(
+    conn: &Connection,
+    ids: &[i64],
+    within: impl Fn(col::task::Cols) -> Pred,
+) -> Result<Vec<DependencyEnds>> {
+    const D: col::task_dependency::Cols = col::task_dependency::of("d");
+    const E: col::task_dependency::Cols = col::task_dependency::of("e");
+    const S: col::task::Cols = col::task::of("s");
+    const P: col::task::Cols = col::task::of("p");
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut sel = Select::new();
+    let (task_id, blocked_by_id) = (sel.col(D.task_id), sel.col(D.blocked_by_id));
+    let touching = [E.task_id, E.blocked_by_id]
+        .map(|end| IdSet::of(E.table, E.id).filter(Pred::is_in(end, ids.iter().copied())));
+    let mut sql = Sql::from(&sel, D.table);
+    // `CROSS JOIN` holds SQLite to starting from the page's dependencies. Left to choose, it starts from
+    // every task of the project.
+    for (t, end) in [(S, D.task_id), (P, D.blocked_by_id)] {
+        sql.push(format!(" CROSS JOIN {} ON ", t.table.to_sql())).push_pred(&same(t.id, end));
+    }
+    sql.push_where(Some(&Pred::is_in_any(D.id, touching).and(within(S)).and(within(P))))
+        .order_by([Sort::by(D.id)]);
+    let mut stmt = conn.prepare(sql.text()).map_err(StoreEngineError::from)?;
+    let found = stmt
+        .query_map(rusqlite::params_from_iter(sql.params()), |r| {
+            Ok(DependencyEnds { task_id: task_id.get(r)?, blocked_by_id: blocked_by_id.get(r)? })
+        })
+        .map_err(StoreEngineError::from)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(StoreEngineError::from)?;
     Ok(found)
 }
 
@@ -871,17 +1226,7 @@ fn filter_preds(q: &TaskQuery) -> Vec<Pred> {
     let f = q.filter;
     let mut preds: Vec<Pred> = Vec::new();
 
-    if let Some(ids) = q.ids {
-        // One bind value however many ids there are: an `IN (?, …)` fails past SQLite's limit on variables.
-        let found = Pred::raw(
-            format!("{} IN (SELECT value FROM json_each(?))", T.id.to_sql()),
-            vec![serde_json::Value::from(ids).to_string().into()],
-        );
-        preds.push(match q.pin {
-            Some(pin) => found.or(Pred::eq(T.id, pin)),
-            None => found,
-        });
-    }
+    preds.extend(found_or_pinned(T.id, q.ids, q.pin));
     if let Some(done) = f.done {
         // `done:` asks whether the task is **closed**, not whether it was carried out (`AMB-D-397`): a
         // task decided against is over, so it belongs with `done:true` and must stay out of `done:false`,
@@ -1340,11 +1685,11 @@ impl AxisSelection {
     }
 }
 
-/// [`filter_preds`]'s twin on the other side: `decision list`'s own keys, said in SQL so a search can be
-/// narrowed by them (`AMB-D-563`). `decision list` itself matches them in Rust over a bounded page
-/// ([`crate::query::DecisionFilter::matches`]) — it can, having read the rows already; a search cuts its
-/// page in SQL, so it needs them as predicates. The two must answer alike, which is why each arm below
-/// names the line of `matches` it restates.
+/// [`filter_preds`]'s twin on the other side: `decision list`'s own keys, said in SQL so a search
+/// (`AMB-D-563`) and a page of decisions ([`decision_page`]) can be narrowed by them. `decision list`
+/// itself matches them in Rust over the rows it has read ([`crate::query::DecisionFilter::matches`]);
+/// these two cut their page in SQL, so they need them as predicates. The two readings must answer alike,
+/// which is why each arm below names the line of `matches` it restates.
 ///
 /// `text` is not among them: words are not a filter key on either side (`AMB-D-449`), and where a search
 /// is concerned they are the search itself.
@@ -1353,6 +1698,9 @@ fn decision_filter_preds(f: &crate::query::DecisionFilter) -> Vec<Pred> {
 
     if let Some(status) = f.status {
         preds.push(Pred::eq(DEC.status, status.as_str()));
+    }
+    if let Some(want) = f.draft {
+        preds.push(Pred::eq(DEC.draft, want));
     }
     if let Some(want) = f.superseded {
         // Currency is the edges' to say, never a column (`AMB-D-410`) — the very predicate the reads that
@@ -3719,51 +4067,126 @@ pub fn inbox_archived_page(
     Ok(InboxArchivedPage { total, ids })
 }
 
-/// One page of a project's decision list: the total live count (before paging) and the page of ids
-/// in newest-created order. The GUI `decision_page` command hydrates the `DecisionDto`s from these ids.
+/// One state a page of decisions can be narrowed to. Only two of them are a status: the unfinished writing
+/// is a flag (`AMB-D-918`) and being superseded is an edge (`AMB-D-410`), so a decision can be in more than
+/// one at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecisionState {
+    Draft,
+    Decided,
+    Rejected,
+    Superseded,
+}
+
+impl DecisionState {
+    fn pred(self) -> Pred {
+        match self {
+            DecisionState::Draft => Pred::eq(DEC.draft, true),
+            DecisionState::Decided => Pred::eq(DEC.status, DecisionStatus::Decided.as_str()),
+            DecisionState::Rejected => Pred::eq(DEC.status, DecisionStatus::Rejected.as_str()),
+            DecisionState::Superseded => superseded(DEC),
+        }
+    }
+}
+
+/// The order a page of decisions comes in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecisionOrder {
+    /// Newest created first, and the later number first among those created at one moment.
+    CreatedDesc,
+    NumberDesc,
+    NumberAsc,
+    /// By the moment it was decided, or created where it never was. Decisions level on that come in
+    /// [`DecisionOrder::CreatedDesc`]'s order, in both directions.
+    DecidedDesc,
+    DecidedAsc,
+}
+
+impl DecisionOrder {
+    fn keys(self) -> Vec<Sort> {
+        let newest = [Sort::by(DEC.created_at).desc(), Sort::by(DEC.id).desc()];
+        let decided = Sort::expr(format!(
+            "COALESCE(NULLIF({}, ''), {})",
+            DEC.decided_at.to_sql(),
+            DEC.created_at.to_sql()
+        ));
+        match self {
+            DecisionOrder::CreatedDesc => newest.into(),
+            DecisionOrder::NumberDesc => vec![Sort::by(DEC.id).desc()],
+            DecisionOrder::NumberAsc => vec![Sort::by(DEC.id)],
+            DecisionOrder::DecidedDesc => [decided.desc()].into_iter().chain(newest).collect(),
+            DecisionOrder::DecidedAsc => [decided].into_iter().chain(newest).collect(),
+        }
+    }
+}
+
+/// A page of one project's decisions — [`TaskQuery`]'s counterpart. The page is cut by the query itself,
+/// not by the caller.
+pub struct DecisionQuery<'a> {
+    /// How far this read may see. A project outside it is refused (`out_of_reach`), not answered with an
+    /// empty page.
+    pub reach: crate::reach::Reach,
+    pub project_id: i64,
+    /// Already-parsed and resolved filter. Its words ([`crate::query::DecisionFilter::text`]) are not read
+    /// here: what they found is handed in as `ids`.
+    pub filter: &'a crate::query::DecisionFilter,
+    /// Only the decisions in **any** of these states, on top of the filter; empty = no such narrowing. The
+    /// filter grammar names one status at a time and ANDs its keys, so this set has a slot of its own.
+    pub states: &'a [DecisionState],
+    /// Only these decisions, on top of the rest — what a word search found. `None` = no such narrowing; an
+    /// **empty** slice is a search that found nothing, and matches nothing.
+    pub ids: Option<&'a [i64]>,
+    /// The decision named by its number: let in beside `ids` and put first, whatever the order. The
+    /// project, the filter and the states hold it like any other, and without `ids` it changes the order
+    /// alone.
+    pub pin: Option<i64>,
+    pub order: DecisionOrder,
+    /// Page size; `None` = no limit (all rows from `offset`), `Some(0)` = the count alone.
+    pub limit: Option<usize>,
+    /// Rows to skip.
+    pub offset: usize,
+}
+
+/// One page of a project's decisions: how many match (before paging) and the page's ids in order. What a
+/// face draws of them is read for the page at once, by [`decision_card_rows`] and
+/// [`dimension_assignments_of_decisions`].
 pub struct DecisionPage {
     pub total_matched: usize,
     pub ids: Vec<i64>,
 }
 
-/// List a project's live decision ids, newest-created first, with paging + total count — served from
-/// the persistent read-model `decision` table. Scoped to one project. Order is
-/// `created_at DESC, id DESC` (ids are handed out in creation order, so the id tiebreak agrees with
-/// `created_at` — the `-created` sort). The GUI re-applies its own status/search/sort on the
-/// bounded page, so this only fixes the count and the paged window. `limit` None = all rows from `offset`.
-/// The page is asked for by project, so a closed `reach` cannot narrow it — it refuses a project outside
-/// itself instead (`out_of_reach`, not an empty page).
-pub fn decision_page(
-    conn: &Connection,
-    reach: crate::reach::Reach,
-    project_id: i64,
-    limit: Option<usize>,
-    offset: usize,
-) -> Result<DecisionPage> {
-    reach
-        .check(&crate::idref::project(project_id), Some(project_id))
+/// Run a [`DecisionQuery`]: the narrowing, the order and the page are all the SQL's, so no more ids are
+/// read out than the page holds, and the total is counted rather than read.
+pub fn decision_page(conn: &Connection, q: &DecisionQuery) -> Result<DecisionPage> {
+    q.reach
+        .check(&crate::idref::project(q.project_id), Some(q.project_id))
         .map_err(StoreEngineError::OutOfReach)?;
     let started = std::time::Instant::now();
-    const D: col::decision::Cols = col::decision::ALL;
     // One predicate for both statements: the count and the page cannot come to ask different questions.
-    let pred = Pred::eq(D.project_id, project_id);
+    let pred = Pred::all(
+        [Pred::eq(DEC.project_id, q.project_id)]
+            .into_iter()
+            .chain(found_or_pinned(DEC.id, q.ids, q.pin))
+            .chain(Pred::any(q.states.iter().map(|s| s.pred())))
+            .chain(decision_filter_preds(q.filter)),
+    );
 
     let mut counted = Select::new();
     let matched = counted.count_all();
-    let mut count = Sql::from(&counted, D.table);
-    count.push_where(Some(&pred));
+    let mut count = Sql::from(&counted, DEC.table);
+    count.push_where(pred.as_ref());
     let total: usize = conn
         .query_row(count.text(), rusqlite::params_from_iter(count.params()), |r| matched.get(r))
         .map_err(StoreEngineError::from)? as usize;
 
     // `LIMIT -1` = no limit; `OFFSET` skips.
     let mut sel = Select::new();
-    let id = sel.col(D.id);
-    let mut page = Sql::from(&sel, D.table);
-    page.push_where(Some(&pred))
-        .order_by([Sort::by(D.created_at).desc(), Sort::by(D.id).desc()])
-        .limit(limit.map(|n| n as i64).unwrap_or(-1))
-        .offset(offset as i64);
+    let id = sel.col(DEC.id);
+    let mut page = Sql::from(&sel, DEC.table);
+    page.push_where(pred.as_ref())
+        .order_by(pinned_first(q.pin, DEC.id).into_iter().chain(q.order.keys()))
+        .limit(q.limit.map(|n| n as i64).unwrap_or(-1))
+        .offset(q.offset as i64);
     let mut stmt = conn.prepare(page.text()).map_err(StoreEngineError::from)?;
     let ids = stmt
         .query_map(rusqlite::params_from_iter(page.params()), |r| id.get(r))
@@ -3773,7 +4196,7 @@ pub fn decision_page(
 
     // `limit 0` is a count-only read (returned = 0 is the design), so the complexity ratio is dropped and
     // only the time budget is measured — the same reason as in `list_task_ids`.
-    if limit == Some(0) {
+    if q.limit == Some(0) {
         crate::perf::record_count_query("engine.decision_page", total, started.elapsed());
     } else {
         crate::perf::record_query("engine.decision_page", total, ids.len(), started.elapsed());
@@ -4601,9 +5024,9 @@ fn facet_display(kind: Option<&str>) -> String {
 /// Everything a GUI task card (`TaskCardDto`) needs, read for a page of ids at once off the indexed
 /// read-model ([`task_card_rows`]) so a page of cards costs O(result) instead of a full-store pass per
 /// tick. What one row carries: the task's placement (absent when it is unplaced), open blockers (id +
-/// title), the live comment count, and the actors with fallback-to-id names. The command layer derives
-/// the top-level project id, `is_mine`/`is_my_other_session`, and `ready` (= `blocked_by` and
-/// `blocked_by_decisions` both empty).
+/// title), the live comment count, the values it is classified by, and the actors with fallback-to-id
+/// names. The command layer derives the top-level project id, `is_mine`/`is_my_other_session`, and
+/// `ready` (= `blocked_by` and `blocked_by_decisions` both empty).
 pub struct TaskCardRow {
     pub id: i64,
     pub title: String,
@@ -4638,6 +5061,10 @@ pub struct TaskCardRow {
     /// The values ordered before the task's own that are not closed yet ([`waiting_on_values`]) — the
     /// fifth premise of `ready`.
     pub waiting_on_values: Vec<crate::view::WaitingOnValue>,
+    /// The `(dimension_id, value_id)` pairs the task is classified by, every value it has on every axis
+    /// ([`dimension_assignments_of_tasks`]). Which axes a card draws, and in what order, is the surface's
+    /// to say.
+    pub dimension_values: Vec<(i64, i64)>,
     /// When the row was written, and when it was last written to (RFC3339 UTC, as stored). Carried for
     /// the reader alone — how long a task has been sitting there is a question nothing else on the card
     /// answers. Never a judgement input: what a face may decide from is an intent column (`AMB-D-372`).
@@ -4654,8 +5081,8 @@ pub fn task_card_row(conn: &Connection, task_id: i64) -> Result<Option<TaskCardR
 /// Hydrate a set of GUI task cards from the read-model (see [`TaskCardRow`]), keyed by task id; an id
 /// no row carries has no entry. Each part of a card is one indexed query over the whole set, so a page
 /// of cards costs a fixed handful of queries however many cards it holds — not a handful per card.
-/// What a card carries in order (blockers by dependency id, decisions by link id) is the order a single
-/// card read gives.
+/// What a card carries in order (blockers by dependency id, decisions by link id, classification values by
+/// assignment id) is the order a single card read gives.
 pub fn task_card_rows(conn: &Connection, task_ids: &[i64]) -> Result<HashMap<i64, TaskCardRow>> {
     let started = std::time::Instant::now();
     const T: col::task::Cols = col::task::of("t");
@@ -4697,6 +5124,7 @@ pub fn task_card_rows(conn: &Connection, task_ids: &[i64]) -> Result<HashMap<i64
                 linked_decisions: Vec::new(),
                 blocked_by_decisions: Vec::new(),
                 waiting_on_values: Vec::new(),
+                dimension_values: Vec::new(),
             };
             Ok((row.id, row))
         })
@@ -4713,6 +5141,7 @@ pub fn task_card_rows(conn: &Connection, task_ids: &[i64]) -> Result<HashMap<i64
     let mut blockers = open_blockers_of(conn, &found)?;
     let mut comments = comment_counts(conn, &found)?;
     let mut waiting = waiting_on_values(conn, found.iter().copied())?;
+    let mut classified = dimension_assignments_of_tasks(conn, &found)?;
 
     // Live links → live decisions, in link-`id` order, each with its `D-n` ref (the reverse of
     // `decision_card_row`'s linked_tasks).
@@ -4755,6 +5184,7 @@ pub fn task_card_rows(conn: &Connection, task_ids: &[i64]) -> Result<HashMap<i64
         row.blocked_by = blockers.remove(task_id).unwrap_or_default();
         row.num_comments = comments.remove(task_id).unwrap_or(0);
         row.waiting_on_values = waiting.remove(task_id).unwrap_or_default();
+        row.dimension_values = classified.remove(task_id).unwrap_or_default();
     }
     crate::perf::record_query("engine.task_card_rows", task_ids.len(), rows.len(), started.elapsed());
     Ok(rows)
@@ -4779,12 +5209,12 @@ pub struct DecisionCardPremise {
     pub superseded_by: Option<String>,
 }
 
-/// Everything a GUI decision card (`DecisionDto`) needs, read per id off the indexed read-model — the
-/// decision counterpart of [`TaskCardRow`], so a page of cards costs O(result). What one row carries: the
-/// live-only project name, the supersedes target (any liveness, `name` left `None` when it dangles) and
-/// the live superseded-by reverse link, the decider's token, and the live
-/// links to live tasks — each cross-ref carrying its `AMB-D-n`/`AMB-T-n` ref. `decided_at`/`created_at` are the
-/// stored rfc3339 strings, which the caller re-normalizes through `Timestamp` before display.
+/// Everything a GUI decision card (`DecisionDto`) needs, read by id off the indexed read-model — the
+/// decision counterpart of [`TaskCardRow`]. What one row carries: the live-only project name, the
+/// decision's edges both ways (a forward target of any liveness, `name` left `None` when it dangles; a
+/// reverse one live only), the decider's token, and the live links to live tasks — each cross-ref carrying
+/// its `AMB-D-n`/`AMB-T-n` ref. `decided_at`/`created_at` are the stored rfc3339 strings, which the caller
+/// re-normalizes through `Timestamp` before display.
 pub struct DecisionCardRow {
     pub id: i64,
     pub title: String,
@@ -4832,11 +5262,18 @@ pub struct LinkedTaskCardRef {
 }
 
 /// Hydrate one GUI decision card from the read-model (see [`DecisionCardRow`]); `None` when no row
-/// carries this id. Reads indexed SQL per id, so a page of cards costs O(result).
+/// carries this id. The one-id case of [`decision_card_rows`].
 pub fn decision_card_row(conn: &Connection, decision_id: i64) -> Result<Option<DecisionCardRow>> {
+    Ok(decision_card_rows(conn, &[decision_id])?.remove(&decision_id))
+}
+
+/// Hydrate a set of GUI decision cards from the read-model (see [`DecisionCardRow`]), keyed by decision
+/// id; an id no row carries has no entry. Each part of a card is one query over the whole set, so
+/// a page of cards costs a fixed handful of queries however many cards it holds. Any number of ids may be
+/// given.
+pub fn decision_card_rows(conn: &Connection, decision_ids: &[i64]) -> Result<HashMap<i64, DecisionCardRow>> {
     let started = std::time::Instant::now();
-    // One row pulls the decision plus its project (live-only) and decider (any liveness); the
-    // decision→decision edges are two indexed seeks of their own (`decision_edges`).
+    // One row pulls the decision plus its project (live-only) and decider (any liveness).
     const D: col::decision::Cols = col::decision::of("d");
     const P: col::project::Cols = col::project::of("p");
     let mut sel = Select::new();
@@ -4851,14 +5288,15 @@ pub fn decision_card_row(conn: &Connection, decision_id: i64) -> Result<Option<D
     // `decided_by` is TEXT (a name string, not an fk), read into both fields.
     let decided_by = sel.col(D.decided_by);
     let mut sql = Sql::from(&sel, D.table);
-    sql.left_join(P.table, same(P.id, D.project_id)).push_where(Some(&Pred::eq(D.id, decision_id)));
-    let row = conn
-        .query_row(sql.text(), rusqlite::params_from_iter(sql.params()), |r| {
+    sql.left_join(P.table, same(P.id, D.project_id)).push_where(Some(&among(D.id, decision_ids)));
+    let mut stmt = conn.prepare(sql.text()).map_err(StoreEngineError::from)?;
+    let mut rows = stmt
+        .query_map(rusqlite::params_from_iter(sql.params()), |r| {
             let project_id = pid.get(r)?;
             let project_name = pname.get(r)?;
             let decided_by_id = decided_by.get(r)?;
             let decided_by_name = decided_by.get(r)?;
-            Ok(DecisionCardRow {
+            let row = DecisionCardRow {
                 id: id.get(r)?,
                 title: title.get(r)?,
                 body: body.get(r)?,
@@ -4881,43 +5319,47 @@ pub fn decision_card_row(conn: &Connection, decision_id: i64) -> Result<Option<D
                 decided_by: decided_by_id
                     .map(|id| crate::view::Ref { id, name: decided_by_name.unwrap_or_default() }),
                 linked_tasks: Vec::new(),
-            })
-        })
-        .optional()
-        .map_err(StoreEngineError::from)?;
-    let mut row = match row {
-        Some(r) => r,
-        None => return Ok(None),
-    };
-    // Live links → live tasks, in link-`id` order, each with its `#n` ref (mirrors
-    // `tasks_for_decision` + `view::display_ref`).
-    const L: col::decision_task_link::Cols = col::decision_task_link::of("l");
-    const T: col::task::Cols = col::task::of("t");
-    let mut linked = Select::new();
-    let (tid, ttitle, tstatus) = (linked.col(T.id), linked.col(T.title), linked.col(T.status));
-    let mut sql = Sql::from(&linked, L.table);
-    sql.join(T.table, same(T.id, L.task_id))
-        .push_where(Some(&Pred::eq(L.decision_id, decision_id)))
-        .order_by([Sort::by(L.id)]);
-    let mut stmt = conn.prepare(sql.text()).map_err(StoreEngineError::from)?;
-    row.linked_tasks = stmt
-        .query_map(rusqlite::params_from_iter(sql.params()), |r| {
-            let id = tid.get(r)?;
-            let name = ttitle.get(r)?;
-            let display_ref = Some(crate::idref::task(id));
-            Ok(LinkedTaskCardRef {
-                // Live task (`T.title` off the join), so the title is always there.
-                task: DecisionCardRef { id, name: Some(name), display_ref },
-                status: tstatus.get(r)?,
-            })
+            };
+            Ok((row.id, row))
         })
         .map_err(StoreEngineError::from)?
-        .collect::<rusqlite::Result<Vec<LinkedTaskCardRef>>>()
+        .collect::<rusqlite::Result<HashMap<i64, DecisionCardRow>>>()
         .map_err(StoreEngineError::from)?;
+    if rows.is_empty() {
+        return Ok(rows);
+    }
+    // Only the ids a row came back for: the parts below need not be asked about ids that are not there.
+    let found: Vec<i64> = rows.keys().copied().collect();
+
+    // Live links → live tasks, in link-`id` order, each with its `#n` ref (mirrors
+    // `tasks_for_decision` + `view::display_ref`).
+    {
+        const L: col::decision_task_link::Cols = col::decision_task_link::of("l");
+        const T: col::task::Cols = col::task::of("t");
+        let mut sel = Select::new();
+        let holder = sel.col(L.decision_id);
+        let (tid, ttitle, tstatus) = (sel.col(T.id), sel.col(T.title), sel.col(T.status));
+        let mut sql = Sql::from(&sel, L.table);
+        sql.join(T.table, same(T.id, L.task_id))
+            .push_where(Some(&among(L.decision_id, &found)))
+            .order_by([Sort::by(L.id)]);
+        let mut stmt = conn.prepare(sql.text()).map_err(StoreEngineError::from)?;
+        let mut links = stmt.query(rusqlite::params_from_iter(sql.params())).map_err(StoreEngineError::from)?;
+        while let Some(r) = links.next().map_err(StoreEngineError::from)? {
+            let decision_id: i64 = holder.get(r)?;
+            let Some(row) = rows.get_mut(&decision_id) else { continue };
+            let id = tid.get(r)?;
+            row.linked_tasks.push(LinkedTaskCardRef {
+                // Live task (`T.title` off the join), so the title is always there.
+                task: DecisionCardRef { id, name: Some(ttitle.get(r)?), display_ref: Some(crate::idref::task(id)) },
+                status: tstatus.get(r)?,
+            });
+        }
+    }
+
     // The edges, both directions. A forward target is resolved for any liveness and leaves `name` as
     // `None` when it dangles (the face composes the placeholder); a reverse edge is live-only, so its
     // title is always there (wrapped in `Some`). The id *is* the number, so the `D-n` ref is the id.
-    let edges = decision_edges(conn, decision_id)?;
     let forward = |(id, title): (i64, Option<String>)| DecisionCardRef {
         display_ref: Some(crate::idref::decision(id)),
         name: title,
@@ -4928,23 +5370,26 @@ pub fn decision_card_row(conn: &Connection, decision_id: i64) -> Result<Option<D
         name: Some(title),
         id,
     };
-    row.supersedes = edges.supersedes.into_iter().map(forward).collect();
-    row.superseded_by = edges.superseded_by.into_iter().map(reverse).collect();
-    row.amends = edges.amends.into_iter().map(forward).collect();
-    row.amended_by = edges.amended_by.into_iter().map(reverse).collect();
-    // A premise is a forward target that carries what replaced it: the successor is rendered as a `D-n`
-    // ref so the card can say *which* decision overturned the ground it stands on.
-    row.builds_on = edges
-        .builds_on
-        .into_iter()
-        .map(|p| DecisionCardPremise {
-            decision: forward((p.id, p.title)),
-            superseded_by: p.superseded_by.map(crate::idref::decision),
-        })
-        .collect();
-    row.built_on_by = edges.built_on_by.into_iter().map(reverse).collect();
-    crate::perf::record_query("engine.decision_card_row", 1, row.linked_tasks.len(), started.elapsed());
-    Ok(Some(row))
+    for (decision_id, edges) in edges_of_decisions(conn, &found)? {
+        let Some(row) = rows.get_mut(&decision_id) else { continue };
+        row.supersedes = edges.supersedes.into_iter().map(forward).collect();
+        row.superseded_by = edges.superseded_by.into_iter().map(reverse).collect();
+        row.amends = edges.amends.into_iter().map(forward).collect();
+        row.amended_by = edges.amended_by.into_iter().map(reverse).collect();
+        // A premise is a forward target that carries what replaced it: the successor is rendered as a
+        // `D-n` ref so the card can say *which* decision overturned the ground it stands on.
+        row.builds_on = edges
+            .builds_on
+            .into_iter()
+            .map(|p| DecisionCardPremise {
+                decision: forward((p.id, p.title)),
+                superseded_by: p.superseded_by.map(crate::idref::decision),
+            })
+            .collect();
+        row.built_on_by = edges.built_on_by.into_iter().map(reverse).collect();
+    }
+    crate::perf::record_query("engine.decision_card_rows", decision_ids.len(), rows.len(), started.elapsed());
+    Ok(rows)
 }
 
 /// One dimension value of a project overview (in `order_key` order). `start_on`/`end_on` are the
@@ -5223,28 +5668,36 @@ fn archived(p: col::project::Cols) -> Pred {
     Pred::eq(p.archived, true)
 }
 
-/// The `(dimension_id, value_id)` assignments a single task carries, one row per dimension it is placed
-/// on — served from the read-model so the GUI detail pane can reflect a task's current axis values. Live
-/// task↔value links to live values only, in `task_dimension_value`-`id` order.
+/// The `(dimension_id, value_id)` assignments a single task carries — served from the read-model so the GUI
+/// detail pane can reflect a task's current axis values. The one-id case of
+/// [`dimension_assignments_of_tasks`].
 pub fn task_dimension_assignments(conn: &Connection, task_id: i64) -> Result<Vec<(i64, i64)>> {
+    Ok(dimension_assignments_of_tasks(conn, &[task_id])?.remove(&task_id).unwrap_or_default())
+}
+
+/// The `(dimension_id, value_id)` assignments each of these tasks carries, by task id — every value it has
+/// on every axis (`AMB-D-826`), read for a page of them at once. Live task↔value links to live values only,
+/// in `task_dimension_value`-`id` order; a task with none has no entry.
+pub fn dimension_assignments_of_tasks(
+    conn: &Connection,
+    task_ids: &[i64],
+) -> Result<HashMap<i64, Vec<(i64, i64)>>> {
     const TV: col::task_dimension_value::Cols = col::task_dimension_value::of("tv");
-    let mut sel = Select::new();
     const V: col::dimension_value::Cols = col::dimension_value::of("v");
-    let (dimension, value) = (sel.col(TV.dimension_id), sel.col(TV.value_id));
+    let mut sel = Select::new();
+    let (task, dimension, value) = (sel.col(TV.task_id), sel.col(TV.dimension_id), sel.col(TV.value_id));
     // The value is joined to drop an assignment whose value is gone, not for a column of its own.
     let mut sql = Sql::from(&sel, TV.table);
     sql.join(V.table, same(V.id, TV.value_id))
-        .push_where(Some(&Pred::eq(TV.task_id, task_id)))
+        .push_where(Some(&among(TV.task_id, task_ids)))
         .order_by([Sort::by(TV.id)]);
     let mut stmt = conn.prepare(sql.text()).map_err(StoreEngineError::from)?;
-    let rows = stmt
-        .query_map(rusqlite::params_from_iter(sql.params()), |r| {
-            Ok((dimension.get(r)?, value.get(r)?))
-        })
-        .map_err(StoreEngineError::from)?
-        .collect::<rusqlite::Result<Vec<(i64, i64)>>>()
-        .map_err(StoreEngineError::from)?;
-    Ok(rows)
+    let mut rows = stmt.query(rusqlite::params_from_iter(sql.params())).map_err(StoreEngineError::from)?;
+    let mut out: HashMap<i64, Vec<(i64, i64)>> = HashMap::new();
+    while let Some(r) = rows.next().map_err(StoreEngineError::from)? {
+        out.entry(task.get(r)?).or_default().push((dimension.get(r)?, value.get(r)?));
+    }
+    Ok(out)
 }
 
 /// What one task is classified as, in words: `(dimension, value)` names, one pair per axis it sits on.
@@ -5295,27 +5748,35 @@ pub fn decisions_matching_dimensions(
 }
 
 /// The `(dimension_id, value_id)` assignments a single **decision** carries — [`task_dimension_assignments`]'s
-/// twin (`AMB-D-781`), for the pane that reflects a decision's current axis values. Live
-/// decision↔value links to live values only, in `decision_dimension_value`-`id` order.
+/// twin (`AMB-D-781`), for the pane that reflects a decision's current axis values. The one-id case of
+/// [`dimension_assignments_of_decisions`].
 pub fn decision_dimension_assignments(conn: &Connection, decision_id: i64) -> Result<Vec<(i64, i64)>> {
+    Ok(dimension_assignments_of_decisions(conn, &[decision_id])?.remove(&decision_id).unwrap_or_default())
+}
+
+/// The `(dimension_id, value_id)` assignments each of these decisions carries, by decision id — every value
+/// it has on every axis (`AMB-D-826`), read for a page of them at once. Live decision↔value links to live
+/// values only, in `decision_dimension_value`-`id` order; a decision with none has no entry.
+pub fn dimension_assignments_of_decisions(
+    conn: &Connection,
+    decision_ids: &[i64],
+) -> Result<HashMap<i64, Vec<(i64, i64)>>> {
     const DV: col::decision_dimension_value::Cols = col::decision_dimension_value::of("dv");
     const V: col::dimension_value::Cols = col::dimension_value::of("v");
     let mut sel = Select::new();
-    let (dimension, value) = (sel.col(DV.dimension_id), sel.col(DV.value_id));
+    let (decision, dimension, value) = (sel.col(DV.decision_id), sel.col(DV.dimension_id), sel.col(DV.value_id));
     // The value is joined to drop an assignment whose value is gone, not for a column of its own.
     let mut sql = Sql::from(&sel, DV.table);
     sql.join(V.table, same(V.id, DV.value_id))
-        .push_where(Some(&Pred::eq(DV.decision_id, decision_id)))
+        .push_where(Some(&among(DV.decision_id, decision_ids)))
         .order_by([Sort::by(DV.id)]);
     let mut stmt = conn.prepare(sql.text()).map_err(StoreEngineError::from)?;
-    let rows = stmt
-        .query_map(rusqlite::params_from_iter(sql.params()), |r| {
-            Ok((dimension.get(r)?, value.get(r)?))
-        })
-        .map_err(StoreEngineError::from)?
-        .collect::<rusqlite::Result<Vec<(i64, i64)>>>()
-        .map_err(StoreEngineError::from)?;
-    Ok(rows)
+    let mut rows = stmt.query(rusqlite::params_from_iter(sql.params())).map_err(StoreEngineError::from)?;
+    let mut out: HashMap<i64, Vec<(i64, i64)>> = HashMap::new();
+    while let Some(r) = rows.next().map_err(StoreEngineError::from)? {
+        out.entry(decision.get(r)?).or_default().push((dimension.get(r)?, value.get(r)?));
+    }
+    Ok(out)
 }
 
 /// What one decision is classified as, in words — [`task_classification`]'s twin, ordered by the **axis**
@@ -6886,16 +7347,21 @@ pub struct Premise {
     pub superseded_by: Option<i64>,
 }
 
-/// Read one decision's edges in both directions. Two indexed seeks (`decision_edge_pair` forward,
-/// `decision_edge_by_target` reverse), so a decision with no edges costs nothing.
+/// Read one decision's edges in both directions. The one-id case of [`edges_of_decisions`].
 pub fn decision_edges(conn: &Connection, decision_id: i64) -> Result<DecisionEdges> {
+    Ok(edges_of_decisions(conn, &[decision_id])?.remove(&decision_id).unwrap_or_default())
+}
+
+/// Read these decisions' edges in both directions, by decision id; a decision with no edge has no entry.
+/// Two indexed reads over the whole set (`decision_edge_pair` forward, `decision_edge_by_target` reverse).
+fn edges_of_decisions(conn: &Connection, decision_ids: &[i64]) -> Result<HashMap<i64, DecisionEdges>> {
     const E: col::decision_edge::Cols = col::decision_edge::of("e");
     const TD: col::decision::Cols = col::decision::of("t");
 
-    let mut out = DecisionEdges::default();
+    let mut out: HashMap<i64, DecisionEdges> = HashMap::new();
     {
         let mut sel = Select::new();
-        let (kind, target) = (sel.col(E.kind), sel.col(E.target_decision_id));
+        let (holder, kind, target) = (sel.col(E.decision_id), sel.col(E.kind), sel.col(E.target_decision_id));
         // The target's title comes through a `LEFT JOIN`, so its `NOT NULL` column reads back optional
         // (`Col::nullable`); the successor is a correlated subquery (`premise_successor`), which the
         // registry cannot type at all.
@@ -6904,35 +7370,30 @@ pub fn decision_edges(conn: &Connection, decision_id: i64) -> Result<DecisionEdg
 
         let mut sql = Sql::from(&sel, E.table);
         sql.left_join(TD.table, same(TD.id, E.target_decision_id))
-            .push_where(Some(&Pred::eq(E.decision_id, decision_id)))
+            .push_where(Some(&among(E.decision_id, decision_ids)))
             .order_by([Sort::by(E.id)]);
 
         let mut stmt = conn.prepare(sql.text()).map_err(StoreEngineError::from)?;
-        let rows = stmt
-            .query_map(rusqlite::params_from_iter(sql.params()), |r| {
-                Ok((kind.get(r)?, target.get(r)?, title.get(r)?, successor.get(r)?))
-            })
-            .map_err(StoreEngineError::from)?
-            .collect::<rusqlite::Result<Vec<(String, i64, Option<String>, Option<i64>)>>>()
-            .map_err(StoreEngineError::from)?;
-        for (kind, id, title, successor) in rows {
-            match crate::model::DecisionEdgeKind::parse(&kind) {
-                Some(crate::model::DecisionEdgeKind::Supersedes) => out.supersedes.push((id, title)),
-                Some(crate::model::DecisionEdgeKind::Amends) => out.amends.push((id, title)),
-                Some(crate::model::DecisionEdgeKind::BuildsOn) => {
-                    out.builds_on.push(Premise { id, title, superseded_by: successor })
+        let mut rows = stmt.query(rusqlite::params_from_iter(sql.params())).map_err(StoreEngineError::from)?;
+        while let Some(r) = rows.next().map_err(StoreEngineError::from)? {
+            let Some(kind) = crate::model::DecisionEdgeKind::parse(&kind.get(r)?) else { continue };
+            let (id, title) = (target.get(r)?, title.get(r)?);
+            let edges = out.entry(holder.get(r)?).or_default();
+            match kind {
+                crate::model::DecisionEdgeKind::Supersedes => edges.supersedes.push((id, title)),
+                crate::model::DecisionEdgeKind::Amends => edges.amends.push((id, title)),
+                crate::model::DecisionEdgeKind::BuildsOn => {
+                    edges.builds_on.push(Premise { id, title, superseded_by: successor.get(r)? })
                 }
-                None => continue,
             }
         }
     }
-    for edge in decision_reverse_edges(conn, decision_id)? {
+    for (target, edge) in reverse_edges_of_decisions(conn, decision_ids)? {
+        let edges = out.entry(target).or_default();
         match edge.kind {
-            crate::model::DecisionEdgeKind::Supersedes => {
-                out.superseded_by.push((edge.id, edge.title))
-            }
-            crate::model::DecisionEdgeKind::Amends => out.amended_by.push((edge.id, edge.title)),
-            crate::model::DecisionEdgeKind::BuildsOn => out.built_on_by.push((edge.id, edge.title)),
+            crate::model::DecisionEdgeKind::Supersedes => edges.superseded_by.push((edge.id, edge.title)),
+            crate::model::DecisionEdgeKind::Amends => edges.amended_by.push((edge.id, edge.title)),
+            crate::model::DecisionEdgeKind::BuildsOn => edges.built_on_by.push((edge.id, edge.title)),
         }
     }
     Ok(out)
@@ -6952,26 +7413,33 @@ pub struct ReverseEdge {
 /// re-examine. All three kinds count: a decision that superseded or amended this one stands on it just as
 /// a `builds_on` does.
 pub fn decision_reverse_edges(conn: &Connection, decision_id: i64) -> Result<Vec<ReverseEdge>> {
+    Ok(reverse_edges_of_decisions(conn, &[decision_id])?.into_iter().map(|(_, edge)| edge).collect())
+}
+
+/// [`decision_reverse_edges`] of every one of `decision_ids` at once: each edge with the decision it points
+/// at, in the order the edges were drawn.
+fn reverse_edges_of_decisions(conn: &Connection, decision_ids: &[i64]) -> Result<Vec<(i64, ReverseEdge)>> {
     const E: col::decision_edge::Cols = col::decision_edge::of("e");
     const O: col::decision::Cols = col::decision::of("o");
     let mut sel = Select::new();
-    let (kind, id, title) = (sel.col(E.kind), sel.col(O.id), sel.col(O.title));
+    let (target, kind) = (sel.col(E.target_decision_id), sel.col(E.kind));
+    let (id, title) = (sel.col(O.id), sel.col(O.title));
     let mut sql = Sql::from(&sel, E.table);
     sql.join(O.table, same(O.id, E.decision_id))
-        .push_where(Some(&Pred::eq(E.target_decision_id, decision_id)))
+        .push_where(Some(&among(E.target_decision_id, decision_ids)))
         .order_by([Sort::by(E.id)]);
     let mut stmt = conn.prepare(sql.text()).map_err(StoreEngineError::from)?;
     let rows = stmt
         .query_map(rusqlite::params_from_iter(sql.params()), |r| {
-            Ok((kind.get(r)?, id.get(r)?, title.get(r)?))
+            Ok((target.get(r)?, kind.get(r)?, id.get(r)?, title.get(r)?))
         })
         .map_err(StoreEngineError::from)?
-        .collect::<rusqlite::Result<Vec<(String, i64, String)>>>()
+        .collect::<rusqlite::Result<Vec<(i64, String, i64, String)>>>()
         .map_err(StoreEngineError::from)?;
     Ok(rows
         .into_iter()
-        .filter_map(|(kind, id, title)| {
-            crate::model::DecisionEdgeKind::parse(&kind).map(|kind| ReverseEdge { id, title, kind })
+        .filter_map(|(target, kind, id, title)| {
+            crate::model::DecisionEdgeKind::parse(&kind).map(|kind| (target, ReverseEdge { id, title, kind }))
         })
         .collect())
 }
@@ -9850,6 +10318,7 @@ mod tests {
         );
 
         // Decisions: an unscoped list is filled with the bound project…
+        let every = crate::query::DecisionFilter::default();
         let rows = decision_list(conn, bound, None).unwrap();
         assert_eq!(rows.iter().map(|d| d.id).collect::<Vec<_>>(), vec![1]);
         // …and naming another project is refused rather than answered with an empty list (which would be a
@@ -9860,11 +10329,269 @@ mod tests {
             Some("out_of_reach")
         );
         assert_eq!(
-            decision_page(conn, bound, 2, None, 0).err().map(refused).as_deref(),
+            decision_page(conn, &DecisionQuery { reach: bound, project_id: 2, ..decisions(&every) })
+                .err()
+                .map(refused)
+                .as_deref(),
             Some("out_of_reach")
         );
         // The bound project's own page still reads.
-        assert_eq!(decision_page(conn, bound, 1, None, 0).unwrap().ids, vec![1]);
+        assert_eq!(decision_page(conn, &DecisionQuery { reach: bound, ..decisions(&every) }).unwrap().ids, vec![1]);
+    }
+
+    /// A page of project 1's decisions, unnarrowed and unpaged, newest first.
+    fn decisions(filter: &crate::query::DecisionFilter) -> DecisionQuery<'_> {
+        DecisionQuery {
+            reach: crate::reach::Reach::All,
+            project_id: 1,
+            filter,
+            states: &[],
+            ids: None,
+            pin: None,
+            order: DecisionOrder::CreatedDesc,
+            limit: None,
+            offset: 0,
+        }
+    }
+
+    /// Decisions 1–5 in project 1 and 6 in project 2. 1, 2 and 4 are `decided` and 3 and 5 `rejected`; 4 is
+    /// still being written; 5 supersedes 1. 2 and 3 were decided at one moment, and 4 and 5 never were.
+    /// The numbers and the moments they were created at do not run together: 1 was created last.
+    fn decision_store() -> StoreEngine {
+        let e = StoreEngine::open_in_memory_unchecked().unwrap();
+        let day = |d: i64| text(&format!("2026-07-{d:02}T00:00:00Z"));
+        for (id, project, status, draft, created, decided) in [
+            (1, "1", "decided", 0, 9, Some(10)),
+            (2, "1", "decided", 0, 2, Some(5)),
+            (3, "1", "rejected", 0, 3, Some(5)),
+            (4, "1", "decided", 1, 4, None),
+            (5, "1", "rejected", 0, 6, None),
+            (6, "2", "decided", 0, 7, Some(7)),
+        ] {
+            let mut cols = vec![
+                ("project_id", text(project)),
+                ("title", text(&format!("D{id}"))),
+                ("status", text(status)),
+                ("draft", Value::Integer(draft)),
+                ("created_at", day(created)),
+            ];
+            cols.extend(decided.map(|d| ("decided_at", day(d))));
+            e.put_record("decision", id, &cols).unwrap();
+        }
+        let edge = [
+            ("decision_id", Value::Integer(5)),
+            ("target_decision_id", Value::Integer(1)),
+            ("kind", text("supersedes")),
+        ];
+        e.put_record("decision_edge", 1, &edge).unwrap();
+        e
+    }
+
+    /// The ids of one page, held to a total that counts what the query matches unpaged.
+    fn page_of(e: &StoreEngine, q: &DecisionQuery) -> Vec<i64> {
+        let page = decision_page(e.conn(), q).unwrap();
+        let whole = decision_page(e.conn(), &DecisionQuery { limit: None, offset: 0, ..*q }).unwrap();
+        assert_eq!(page.total_matched, whole.ids.len(), "the total counts every match, not the page");
+        page.ids
+    }
+
+    /// Each order, and what it does with decisions level on the day: they come newest first whichever way
+    /// the days run. A decision never decided stands on the day it was created.
+    #[test]
+    fn a_page_of_decisions_comes_in_the_order_asked_for() {
+        let e = decision_store();
+        let every = crate::query::DecisionFilter::default();
+        let read = |order| page_of(&e, &DecisionQuery { order, ..decisions(&every) });
+
+        assert_eq!(read(DecisionOrder::CreatedDesc), vec![1, 5, 4, 3, 2]);
+        assert_eq!(read(DecisionOrder::NumberDesc), vec![5, 4, 3, 2, 1]);
+        assert_eq!(read(DecisionOrder::NumberAsc), vec![1, 2, 3, 4, 5]);
+        assert_eq!(read(DecisionOrder::DecidedDesc), vec![1, 5, 3, 2, 4]);
+        assert_eq!(read(DecisionOrder::DecidedAsc), vec![4, 3, 2, 5, 1]);
+    }
+
+    /// The page is cut after the order and the narrowing, and its total is the whole match's on every page,
+    /// the count-only one and the one past the end included.
+    #[test]
+    fn a_page_of_decisions_is_cut_from_the_whole_match() {
+        let e = decision_store();
+        let every = crate::query::DecisionFilter::default();
+        let cut = |limit, offset| {
+            let order = DecisionOrder::NumberAsc;
+            page_of(&e, &DecisionQuery { order, limit: Some(limit), offset, ..decisions(&every) })
+        };
+
+        assert_eq!(cut(2, 0), vec![1, 2]);
+        assert_eq!(cut(2, 2), vec![3, 4]);
+        assert_eq!(cut(2, 4), vec![5]);
+        assert!(cut(2, 6).is_empty());
+        assert!(cut(0, 0).is_empty());
+    }
+
+    /// The states are ORed with each other and ANDed with the filter, and a decision is in every state that
+    /// is true of it: the unfinished 4 is `decided` as well as a draft, the superseded 1 as well.
+    #[test]
+    fn a_page_of_decisions_is_narrowed_to_any_of_the_states() {
+        use DecisionState::{Decided, Draft, Rejected, Superseded};
+        let e = decision_store();
+        let every = crate::query::DecisionFilter::default();
+        let read = |filter, states: &[DecisionState]| {
+            page_of(&e, &DecisionQuery { states, order: DecisionOrder::NumberAsc, ..decisions(filter) })
+        };
+
+        assert_eq!(read(&every, &[]), vec![1, 2, 3, 4, 5]);
+        assert_eq!(read(&every, &[Draft]), vec![4]);
+        assert_eq!(read(&every, &[Decided]), vec![1, 2, 4]);
+        assert_eq!(read(&every, &[Rejected]), vec![3, 5]);
+        assert_eq!(read(&every, &[Superseded]), vec![1]);
+        assert_eq!(read(&every, &[Draft, Superseded]), vec![1, 4]);
+        assert_eq!(read(&every, &[Rejected, Superseded, Draft]), vec![1, 3, 4, 5]);
+
+        let settled = crate::query::DecisionFilter::parse("draft:no", crate::time::today()).unwrap();
+        assert_eq!(read(&settled, &[]), vec![1, 2, 3, 5]);
+        assert_eq!(read(&settled, &[Draft, Decided]), vec![1, 2]);
+    }
+
+    /// `ids` narrows, `pin` is let in beside it and comes first whatever the order, and the project and the
+    /// rest of the narrowing hold them both. No ids found is not the same as no ids given.
+    #[test]
+    fn a_page_of_decisions_is_narrowed_to_ids_with_the_pinned_one_first() {
+        let e = decision_store();
+        let every = crate::query::DecisionFilter::default();
+        let read = |ids: Option<&[i64]>, pin, order| page_of(&e, &DecisionQuery { ids, pin, order, ..decisions(&every) });
+        let (up, down) = (DecisionOrder::NumberAsc, DecisionOrder::NumberDesc);
+
+        assert_eq!(read(None, Some(3), up), vec![3, 1, 2, 4, 5], "a pin alone only reorders");
+        assert_eq!(read(Some(&[4, 2]), None, up), vec![2, 4]);
+        assert!(read(Some(&[]), None, up).is_empty(), "nothing found is nothing listed");
+        assert_eq!(read(Some(&[]), Some(3), up), vec![3]);
+        assert_eq!(read(Some(&[1, 5]), Some(3), up), vec![3, 1, 5]);
+        assert_eq!(read(Some(&[1, 5]), Some(3), down), vec![3, 5, 1]);
+        assert_eq!(read(Some(&[1, 5]), Some(5), up), vec![5, 1], "found and pinned is one decision");
+        assert_eq!(read(Some(&[1, 6]), Some(6), up), vec![1], "another project's is neither found nor pinned");
+
+        let states = &[DecisionState::Decided];
+        let held = DecisionQuery { ids: Some(&[1, 3]), pin: Some(5), states, ..decisions(&every) };
+        assert_eq!(page_of(&e, &held), vec![1]);
+        // More ids than SQLite takes as separate variables.
+        let many: Vec<i64> = (2..40_000).collect();
+        assert_eq!(read(Some(&many), None, up), vec![2, 3, 4, 5]);
+        assert_eq!(decision_card_rows(e.conn(), &many).unwrap().len(), 5);
+    }
+
+    /// `decision_card_rows` and `dimension_assignments_of_decisions` read a page at once, and what each
+    /// decision gets is what reading it alone gives: its linked tasks in link order, its edges both ways in
+    /// the order they were drawn, and every value it has on an axis. The page's own narrowing by those values
+    /// ORs within an axis and ANDs across them.
+    #[test]
+    fn a_page_of_decisions_reads_each_one_the_way_a_single_read_does() {
+        use crate::model::ActorKind;
+        use crate::ops::test_support::{mk_project, mk_task_in};
+        use crate::ops::{decision, dimension};
+
+        let engine = StoreEngine::open_in_memory().unwrap();
+        let tx = engine.write().unwrap();
+        let pid = mk_project(&tx, "amenbo 開発");
+        let mk = |title: &str| {
+            let new = decision::NewDecision {
+                title: title.into(),
+                body: format!("{title}の本文"),
+                project_id: pid,
+                made_in: None,
+                proposed_by: None,
+            };
+            decision::add(&tx, new).unwrap().id
+        };
+        let (premise, successor, full, plain) = (mk("前提"), mk("後継"), mk("全部ある"), mk("何もない"));
+        let follower = mk("後に続く");
+        decision::finish_writing(&tx, premise, None, ActorKind::Ai).unwrap();
+        decision::supersede(&tx, successor, premise).unwrap();
+        decision::builds_on(&tx, full, premise).unwrap();
+        decision::amend(&tx, full, successor).unwrap();
+        decision::builds_on(&tx, follower, full).unwrap();
+
+        let first = mk_task_in(&tx, "先のタスク", Some(pid));
+        let second = mk_task_in(&tx, "後のタスク", Some(pid));
+        decision::link(&tx, full, second).unwrap();
+        decision::link(&tx, full, first).unwrap();
+        decision::link(&tx, premise, first).unwrap();
+
+        // Two axes. `full` carries two values of the first, written as rows: what an axis takes at the door
+        // is not what is read here.
+        let axis = |name: &str| {
+            let new = dimension::NewDimension { name: name.into(), ..dimension::NewDimension::default() };
+            dimension::add(&tx, pid, new).unwrap().id
+        };
+        let (area, kind) = (axis("領域"), axis("種別"));
+        let value = |axis: i64, name: &str| dimension::value_add(&tx, axis, name, None).unwrap().id;
+        let (core, gui, bug) = (value(area, "core"), value(area, "gui"), value(kind, "bug"));
+        for (id, (decision, axis, value)) in
+            (1..).zip([(full, area, gui), (premise, area, core), (full, kind, bug), (full, area, core)])
+        {
+            let cols = [
+                ("decision_id", Value::Integer(decision)),
+                ("dimension_id", Value::Integer(axis)),
+                ("value_id", Value::Integer(value)),
+            ];
+            tx.put_record("decision_dimension_value", id, &cols).unwrap();
+        }
+
+        type Refs = Vec<(i64, Option<String>, Option<String>)>;
+        type Face = (String, String, bool, Option<i64>, [Refs; 5], Vec<(i64, Option<String>)>, Vec<(i64, String)>);
+        let face = |r: &DecisionCardRow| -> Face {
+            let refs = |ds: &[DecisionCardRef]| -> Refs {
+                ds.iter().map(|d| (d.id, d.name.clone(), d.display_ref.clone())).collect()
+            };
+            (
+                r.title.clone(),
+                r.body.clone(),
+                r.draft,
+                r.project.as_ref().map(|p| p.id),
+                [&r.supersedes, &r.superseded_by, &r.amends, &r.amended_by, &r.built_on_by].map(|ds| refs(ds)),
+                r.builds_on.iter().map(|p| (p.decision.id, p.superseded_by.clone())).collect(),
+                r.linked_tasks.iter().map(|t| (t.task.id, t.status.clone())).collect(),
+            )
+        };
+
+        let conn = tx.conn();
+        let ids = [plain, full, premise, successor, follower, 9999];
+        let cards = decision_card_rows(conn, &ids).unwrap();
+        let filed = dimension_assignments_of_decisions(conn, &ids).unwrap();
+        assert_eq!(cards.len(), 5, "the missing id has no entry");
+        for id in [plain, full, premise, successor, follower] {
+            let one = decision_card_row(conn, id).unwrap().unwrap();
+            assert_eq!(face(&cards[&id]), face(&one), "card {id} reads the same one at a time");
+            let alone = decision_dimension_assignments(conn, id).unwrap();
+            assert_eq!(filed.get(&id).cloned().unwrap_or_default(), alone, "decision {id}'s values");
+        }
+        assert!(decision_card_row(conn, 9999).unwrap().is_none());
+
+        let ids_of = |ds: &[DecisionCardRef]| ds.iter().map(|d| d.id).collect::<Vec<_>>();
+        let card = &cards[&full];
+        assert_eq!(card.linked_tasks.iter().map(|t| t.task.id).collect::<Vec<_>>(), vec![second, first], "link order");
+        assert_eq!(ids_of(&card.amends), vec![successor]);
+        assert_eq!(ids_of(&card.built_on_by), vec![follower]);
+        assert_eq!(card.builds_on[0].decision.id, premise);
+        assert_eq!(card.builds_on[0].superseded_by, Some(crate::idref::decision(successor)));
+        assert_eq!(ids_of(&cards[&premise].superseded_by), vec![successor]);
+        assert_eq!(ids_of(&cards[&premise].built_on_by), vec![full]);
+        assert_eq!(ids_of(&cards[&successor].amended_by), vec![full]);
+        assert!(cards[&plain].linked_tasks.is_empty() && cards[&plain].builds_on.is_empty());
+        assert_eq!(filed[&full], vec![(area, gui), (kind, bug), (area, core)], "every value, in the order filed");
+        assert!(!filed.contains_key(&plain), "a decision filed nowhere has no entry");
+
+        let read = |expr: String| {
+            let mut filter = crate::query::DecisionFilter::parse(&expr, crate::time::today()).unwrap();
+            filter.resolve(conn).unwrap();
+            let q = DecisionQuery { project_id: pid, order: DecisionOrder::NumberAsc, ..decisions(&filter) };
+            decision_page(conn, &q).unwrap().ids
+        };
+        assert_eq!(read(format!("dim:{area}={core}")), vec![premise, full]);
+        assert_eq!(read(format!("dim:{area}={gui} dim:{area}={core}")), vec![premise, full], "one axis ORs");
+        assert_eq!(read(format!("dim:{area}={core} dim:{kind}={bug}")), vec![full], "two axes AND");
+
+        assert!(decision_card_rows(conn, &[]).unwrap().is_empty());
+        assert!(dimension_assignments_of_decisions(conn, &[]).unwrap().is_empty());
     }
 
     /// A query narrowed to `ids` and `pin`, over every project and unpaged.
@@ -10087,6 +10814,361 @@ mod tests {
         ));
     }
 
+    /// A store of project 1's tasks by id and status, with the dependencies between them, each written as
+    /// the task and the one it waits on. The later the id, the later the task's `order_key`.
+    fn grouped_store(tasks: &[(i64, &str)], dependencies: &[(i64, i64)]) -> StoreEngine {
+        let e = StoreEngine::open_in_memory_unchecked().unwrap();
+        for (id, status) in tasks {
+            let key = format!("k{id:06}");
+            let cols = [
+                ("title", text("t")),
+                ("status", text(status)),
+                ("project_id", Value::Integer(1)),
+                ("order_key", text(&key)),
+            ];
+            e.put_record("task", *id, &cols).unwrap();
+        }
+        for (at, (task, blocker)) in dependencies.iter().enumerate() {
+            let cols = [("task_id", Value::Integer(*task)), ("blocked_by_id", Value::Integer(*blocker))];
+            e.put_record("task_dependency", at as i64 + 1, &cols).unwrap();
+        }
+        e
+    }
+
+    /// Project 1's grouped page from `offset`, for a query narrowed by `filter`.
+    fn grouped(filter: &Filter, offset: usize) -> GroupedQuery<'_> {
+        GroupedQuery {
+            reach: crate::reach::Reach::All,
+            project_id: 1,
+            filter,
+            ids: None,
+            pin: None,
+            today: crate::time::today(),
+            now: crate::time::Timestamp::now(),
+            offset,
+        }
+    }
+
+    /// The dependencies of a page as pairs, the task and the one it waits on.
+    fn pairs(page: &GroupedPage) -> Vec<(i64, i64)> {
+        page.dependencies.iter().map(|d| (d.task_id, d.blocked_by_id)).collect()
+    }
+
+    /// An instant an hour ahead, as a column holds it.
+    fn in_an_hour() -> Value {
+        text(&crate::time::Timestamp(crate::time::Timestamp::now().0 + Duration::hours(1)).to_rfc3339_z())
+    }
+
+    /// A group branches and joins again below the ready task it stands by, a group under a task in progress
+    /// follows the ready ones, and a closed task comes last and is tied to nothing. The board's column
+    /// holds the `todo` tasks alone, oldest first.
+    #[test]
+    fn tied_tasks_follow_the_task_they_wait_on() {
+        let e = grouped_store(
+            &[
+                (27837, "todo"),
+                (27865, "todo"),
+                (34458, "in_progress"),
+                (34459, "todo"),
+                (34462, "done"),
+                (34463, "todo"),
+                (34464, "todo"),
+                (34466, "todo"),
+                (34467, "todo"),
+            ],
+            &[
+                (34464, 34462),
+                (34463, 34464),
+                (34467, 34464),
+                (34466, 34463),
+                (34466, 34467),
+                (34459, 34458),
+            ],
+        );
+        e.put_record("task", 27837, &[("start_at", in_an_hour())]).unwrap();
+        let every = Filter::default();
+
+        let list = grouped_list_page(e.conn(), &grouped(&every, 0)).unwrap();
+        assert_eq!(list.ids, vec![34464, 34467, 34463, 34466, 27865, 34458, 34459, 27837, 34462]);
+        let tied = vec![(34463, 34464), (34467, 34464), (34466, 34463), (34466, 34467)];
+        assert_eq!(pairs(&list), [tied.clone(), vec![(34459, 34458)]].concat());
+
+        let todo = grouped_todo_page(e.conn(), &grouped(&every, 0)).unwrap();
+        assert_eq!(todo.ids, vec![27865, 34464, 34463, 34467, 34466, 27837, 34459]);
+        assert_eq!(pairs(&todo), tied, "both ends are in the column");
+    }
+
+    /// Where a group has several tasks that wait on none, it stands by the ready one, which comes first in it.
+    #[test]
+    fn a_group_stands_by_its_ready_task() {
+        let every = Filter::default();
+        let e = grouped_store(
+            &[(1, "todo"), (2, "in_progress"), (3, "todo"), (4, "todo"), (5, "blocked")],
+            &[(3, 1), (3, 2)],
+        );
+        let list = grouped_list_page(e.conn(), &grouped(&every, 0)).unwrap();
+        assert_eq!(list.ids, vec![4, 1, 2, 3, 5]);
+
+        let e = grouped_store(&[(1, "todo"), (2, "todo"), (3, "todo"), (4, "todo")], &[(3, 1), (3, 2)]);
+        e.put_record("task", 1, &[("draft", Value::Integer(1))]).unwrap();
+        let todo = grouped_todo_page(e.conn(), &grouped(&every, 0)).unwrap();
+        assert_eq!(todo.ids, vec![2, 1, 3, 4]);
+    }
+
+    /// Each of the reasons a task is not ready puts it below the ready ones, and none takes it off the page.
+    #[test]
+    fn every_reason_a_task_is_held_back_puts_it_below_the_ready_ones() {
+        let mut tasks: Vec<(i64, &str)> = [1, 2, 3, 4, 5, 6, 7, 9].map(|id| (id, "todo")).to_vec();
+        tasks.push((8, "in_progress"));
+        let e = grouped_store(&tasks, &[(1, 8)]);
+        let one = || Value::Integer(1);
+        e.put_record("decision", 1, &[("project_id", one()), ("title", text("d")), ("draft", one())]).unwrap();
+        e.put_record("decision_task_link", 1, &[("decision_id", one()), ("task_id", Value::Integer(2))]).unwrap();
+        let tomorrow = (crate::time::today() + Duration::days(1)).to_string();
+        e.put_record("task", 3, &[("start_on", text(&tomorrow))]).unwrap();
+        e.put_record("task", 4, &[("start_at", in_an_hour())]).unwrap();
+        e.put_record("task", 5, &[("draft", one())]).unwrap();
+        e.put_record("dimension", 1, &[("project_id", one()), ("name", text("a")), ("sequential", one())]).unwrap();
+        for (id, key) in [(1, "a"), (2, "b")] {
+            let cols = [("dimension_id", one()), ("name", text(key)), ("order_key", text(key))];
+            e.put_record("dimension_value", id, &cols).unwrap();
+        }
+        let filed = [("task_id", Value::Integer(9)), ("dimension_id", one()), ("value_id", Value::Integer(2))];
+        e.put_record("task_dimension_value", 1, &filed).unwrap();
+
+        for written in ["", "priority:none"] {
+            let filter = Filter::parse(written, crate::time::today()).unwrap();
+            let todo = grouped_todo_page(e.conn(), &grouped(&filter, 0)).unwrap();
+            assert_eq!(todo.ids, vec![6, 7, 1, 2, 3, 4, 5, 9], "filter: {written:?}");
+        }
+        let every = Filter::default();
+        let list = grouped_list_page(e.conn(), &grouped(&every, 0)).unwrap();
+        assert_eq!(list.ids, vec![7, 6, 9, 8, 1, 5, 4, 3, 2]);
+    }
+
+    /// A group longer than a page goes on over the next, and the dependency across the edge is given with both.
+    #[test]
+    fn a_group_goes_on_over_the_next_page() {
+        let tasks: Vec<(i64, &str)> = (1..=60).map(|id| (id, "todo")).collect();
+        let chain: Vec<(i64, i64)> = (2..=60).map(|id| (id, id - 1)).collect();
+        let e = grouped_store(&tasks, &chain);
+        let every = Filter::default();
+        for read in [grouped_list_page, grouped_todo_page] {
+            let page = |offset| read(e.conn(), &grouped(&every, offset)).unwrap();
+            let (first, second, past) = (page(0), page(GROUPED_PAGE), page(2 * GROUPED_PAGE));
+            assert_eq!(first.ids, (1..=50).collect::<Vec<_>>());
+            assert_eq!(pairs(&first), chain[..50], "the last is the one across the edge");
+            assert_eq!(second.ids, (51..=60).collect::<Vec<_>>());
+            assert_eq!(pairs(&second), chain[49..]);
+            assert_eq!(past, GroupedPage::default());
+        }
+    }
+
+    /// The order [`grouped_list_page`] and [`grouped_todo_page`] are to give, worked out over the whole
+    /// store at once. `drafts` are held back by nothing but being drafts.
+    fn grouped_by_hand(
+        tasks: &[(i64, &str)],
+        dependencies: &[(i64, i64)],
+        drafts: &[i64],
+        layout: GroupedLayout,
+    ) -> Vec<i64> {
+        let list = layout == GroupedLayout::List;
+        let is_open = |status: &str| !matches!(status, "done" | "rejected");
+        let status_of: HashMap<i64, &str> = tasks.iter().copied().collect();
+        let in_groups = |id: i64| if list { is_open(status_of[&id]) } else { status_of[&id] == "todo" };
+        let ready = |id: i64| {
+            status_of[&id] == "todo"
+                && !drafts.contains(&id)
+                && !dependencies.iter().any(|&(task, blocker)| task == id && is_open(status_of[&blocker]))
+        };
+        let in_order = |id: i64| if list { -id } else { id };
+
+        // Both are settled by going over the dependencies until nothing moves.
+        let ties: Vec<(i64, i64)> =
+            dependencies.iter().copied().filter(|&(task, blocker)| in_groups(task) && in_groups(blocker)).collect();
+        let members: Vec<i64> = tasks.iter().map(|t| t.0).filter(|&id| in_groups(id)).collect();
+        let mut depth: HashMap<i64, usize> = members.iter().map(|&id| (id, 0)).collect();
+        while let Some(&(task, blocker)) = ties.iter().find(|(task, blocker)| depth[task] <= depth[blocker]) {
+            depth.insert(task, depth[&blocker] + 1);
+        }
+        let stands = |id: i64| if depth[&id] == 0 { (!ready(id), in_order(id)) } else { (true, i64::MAX) };
+        let mut place: HashMap<i64, (bool, i64)> = members.iter().map(|&id| (id, stands(id))).collect();
+        while let Some(&(a, b)) = ties.iter().find(|(a, b)| place[a] != place[b]) {
+            let highest = place[&a].min(place[&b]);
+            place.insert(a, highest);
+            place.insert(b, highest);
+        }
+
+        let mut order = members;
+        order.sort_by_key(|&id| (place[&id], depth[&id], !ready(id), in_order(id)));
+        if list {
+            let mut ended: Vec<i64> = tasks.iter().map(|t| t.0).filter(|&id| !in_groups(id)).collect();
+            ended.sort_by_key(|&id| in_order(id));
+            order.extend(ended);
+        }
+        order
+    }
+
+    /// Put end to end, the pages hold every task once and in the order worked out over the whole store,
+    /// and each page gives the dependencies that touch it, however the tasks are tied.
+    #[test]
+    fn the_grouped_pages_put_end_to_end_are_the_whole_order() {
+        let every = Filter::default();
+        let mut state: u64 = 1;
+        let mut roll = |sides: u64| {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (state >> 33) % sides
+        };
+        for ties in [0, 40, 80, 130, 200] {
+            for _ in 0..4 {
+                let statuses = ["todo", "todo", "todo", "todo", "in_progress", "blocked", "done", "rejected"];
+                let tasks: Vec<(i64, &str)> =
+                    (1..=130).map(|id| (id, statuses[roll(statuses.len() as u64) as usize])).collect();
+                let drafts: Vec<i64> = (1..=130).filter(|_| roll(8) == 0).collect();
+                // A task waits only on one ranked before it, so nothing goes round. The rank mixes the ids up.
+                let rank = |id: i64| id * 57 % 131;
+                let mut dependencies: Vec<(i64, i64)> = Vec::new();
+                for _ in 0..ties {
+                    let (a, b) = (roll(130) as i64 + 1, roll(130) as i64 + 1);
+                    let tie = if rank(a) > rank(b) { (a, b) } else { (b, a) };
+                    if a != b && !dependencies.contains(&tie) {
+                        dependencies.push(tie);
+                    }
+                }
+                let e = grouped_store(&tasks, &dependencies);
+                for id in &drafts {
+                    e.put_record("task", *id, &[("draft", Value::Integer(1))]).unwrap();
+                }
+
+                for layout in [GroupedLayout::List, GroupedLayout::Todo] {
+                    let expected = grouped_by_hand(&tasks, &dependencies, &drafts, layout);
+                    let is_tied = |id: i64| match tasks[id as usize - 1].1 {
+                        "todo" => true,
+                        "in_progress" | "blocked" => layout == GroupedLayout::List,
+                        _ => false,
+                    };
+                    let mut read = Vec::new();
+                    for offset in (0..=130).step_by(GROUPED_PAGE) {
+                        let page = grouped_page(e.conn(), &grouped(&every, offset), layout, "test").unwrap();
+                        assert!(page.ids.len() <= GROUPED_PAGE);
+                        let touching: Vec<(i64, i64)> = dependencies
+                            .iter()
+                            .copied()
+                            .filter(|(a, b)| is_tied(*a) && is_tied(*b))
+                            .filter(|(a, b)| page.ids.contains(a) || page.ids.contains(b))
+                            .collect();
+                        assert_eq!(pairs(&page), touching);
+                        read.extend(page.ids);
+                    }
+                    assert_eq!(read, expected, "{dependencies:?}");
+                }
+            }
+        }
+    }
+
+    /// A query with a filter, with ids or with a pinned task gathers nothing and gives no dependency: ready,
+    /// then the other open tasks, then the closed ones.
+    #[test]
+    fn a_narrowed_page_makes_no_groups() {
+        let e = grouped_store(
+            &[(1, "todo"), (2, "todo"), (3, "in_progress"), (4, "done"), (5, "todo")],
+            &[(2, 1)],
+        );
+        let today = crate::time::today();
+        let list = |q: GroupedQuery| {
+            let page = grouped_list_page(e.conn(), &q).unwrap();
+            (page.ids.clone(), pairs(&page))
+        };
+        let todo = |q: GroupedQuery| {
+            let page = grouped_todo_page(e.conn(), &q).unwrap();
+            (page.ids.clone(), pairs(&page))
+        };
+
+        let every = Filter::parse("", today).unwrap();
+        assert_eq!(list(grouped(&every, 0)), (vec![5, 1, 2, 3, 4], vec![(2, 1)]), "not narrowed");
+        assert_eq!(todo(grouped(&every, 0)), (vec![1, 2, 5], vec![(2, 1)]), "not narrowed");
+
+        let filter = Filter::parse("priority:none", today).unwrap();
+        assert_eq!(list(grouped(&filter, 0)), (vec![5, 1, 3, 2, 4], vec![]));
+        assert_eq!(todo(grouped(&filter, 0)), (vec![1, 5, 2], vec![]));
+        assert_eq!(list(grouped(&filter, 3)), (vec![2, 4], vec![]), "paged the same way");
+
+        let found = GroupedQuery { ids: Some(&[1, 2, 4]), ..grouped(&every, 0) };
+        assert_eq!(list(found), (vec![1, 2, 4], vec![]));
+        assert_eq!(todo(found), (vec![1, 2], vec![]));
+        assert_eq!(list(GroupedQuery { ids: Some(&[]), ..found }), (vec![], vec![]), "nothing found");
+        assert_eq!(list(GroupedQuery { pin: Some(3), ..found }), (vec![3, 1, 2, 4], vec![]), "let in, and first");
+        assert_eq!(todo(GroupedQuery { pin: Some(2), ..grouped(&every, 0) }), (vec![2, 1, 5], vec![]));
+    }
+
+    /// Another project's tasks are on no page, and a reach closed to the project asked for sees nothing.
+    #[test]
+    fn a_grouped_page_is_one_projects_and_within_reach() {
+        let e = grouped_store(&[(1, "todo"), (2, "done"), (3, "todo"), (4, "done")], &[]);
+        for id in [3, 4] {
+            e.put_record("task", id, &[("project_id", Value::Integer(2))]).unwrap();
+        }
+        let every = Filter::default();
+        let filter = Filter::parse("priority:none", crate::time::today()).unwrap();
+        for filter in [&every, &filter] {
+            let of = |reach| grouped_list_page(e.conn(), &GroupedQuery { reach, ..grouped(filter, 0) }).unwrap().ids;
+            assert_eq!(of(crate::reach::Reach::All), vec![1, 2]);
+            assert_eq!(of(crate::reach::Reach::binding(1)), vec![1, 2]);
+            assert!(of(crate::reach::Reach::binding(2)).is_empty());
+        }
+    }
+
+    /// Dependencies that go round, which no write lets in, do not keep the read from ending.
+    #[test]
+    fn a_grouped_page_ends_where_dependencies_go_round() {
+        let tasks = [(1, "todo"), (2, "todo"), (3, "todo"), (4, "todo")];
+        let e = grouped_store(&tasks, &[(2, 1), (2, 3), (3, 2)]);
+        let every = Filter::default();
+        let page = grouped_list_page(e.conn(), &grouped(&every, 0)).unwrap();
+        assert_eq!(page.ids[..2], [4, 1]);
+    }
+
+    /// The first page costs SQLite about the same work whether the project has two hundred open and closed
+    /// tasks or ten thousand of each: neither step that finds the tasks reads the project through.
+    #[test]
+    fn a_grouped_page_costs_no_more_in_a_larger_project() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        // `open` tasks tied in fours, and `ended` closed ones.
+        let steps = |open: i64, ended: i64| {
+            let mut e = StoreEngine::open_in_memory_unchecked().unwrap();
+            e.conn()
+                .execute_batch(&format!(
+                    "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {all})
+                     INSERT INTO task (id, title, project_id, status, order_key)
+                     SELECT i, 't', 1, CASE WHEN i <= {open} THEN 'todo' ELSE 'done' END, printf('k%09d', i) FROM n;
+                     INSERT INTO task_dependency (task_id, blocked_by_id)
+                     SELECT id, id - 1 FROM task WHERE status = 'todo' AND id % 4 <> 1;",
+                    all = open + ended,
+                ))
+                .unwrap();
+            let taken = std::sync::Arc::new(AtomicU64::new(0));
+            let count = taken.clone();
+            let each = move || {
+                count.fetch_add(1, Ordering::Relaxed);
+                false
+            };
+            e.conn_mut().progress_handler(1, Some(each)).unwrap();
+            let every = Filter::default();
+            [grouped_list_page, grouped_todo_page].map(|read| {
+                let before = taken.load(Ordering::Relaxed);
+                read(e.conn(), &grouped(&every, 0)).unwrap();
+                taken.load(Ordering::Relaxed) - before
+            })
+        };
+        for (small, large) in [((200, 200), (10_000, 10_000)), ((8, 200), (8, 10_000))] {
+            let (few, many) = (steps(small.0, small.1), steps(large.0, large.1));
+            for (few, many) in few.into_iter().zip(many) {
+                assert!(few > 0, "the steps are counted");
+                assert!(many <= few + few / 5, "{small:?} took {few} steps and {large:?} took {many}");
+            }
+        }
+    }
+
     /// `due:any` sorted by `due` pages through the tasks that have a deadline, earliest first.
     #[test]
     fn tasks_with_a_deadline_are_paged_in_due_order() {
@@ -10265,11 +11347,11 @@ mod tests {
 
     /// `task_card_rows` reads a page of cards in one query per part, and each card it gives back is the
     /// card `task_card_row` gives for that id alone — placement, blockers in dependency order, decisions in
-    /// link order split by settlement, the comment count and the values waited on. An id no row carries
-    /// has no entry, and an empty set reads nothing.
+    /// link order split by settlement, the comment count, the values waited on and every value the task has
+    /// on an axis. An id no row carries has no entry, and an empty set reads nothing.
     #[test]
     fn task_card_rows_reads_each_card_the_way_a_single_read_does() {
-        use crate::model::{ActorKind, DimensionRole, TaskStatus};
+        use crate::model::{ActorKind, DimensionCardinality, DimensionRole, TaskStatus};
         use crate::ops::{comment, decision, dependency, dimension, task};
         use crate::ops::test_support::{mk_project, mk_task_in};
 
@@ -10328,6 +11410,22 @@ mod tests {
         dimension::set(&tx, held, second.id).unwrap();
         dimension::update(&tx, axis.id, None, None, None, None, None, None, None, None, None, Some(true)).unwrap();
 
+        // And it answers a multi-select axis with two values, the later-made one first.
+        let area = dimension::add(
+            &tx,
+            pid,
+            dimension::NewDimension {
+                name: "領域".into(),
+                cardinality: DimensionCardinality::Multi,
+                ..dimension::NewDimension::default()
+            },
+        )
+        .unwrap();
+        let core = dimension::value_add(&tx, area.id, "core", None).unwrap();
+        let gui = dimension::value_add(&tx, area.id, "gui", None).unwrap();
+        dimension::set(&tx, held, gui.id).unwrap();
+        dimension::set(&tx, held, core.id).unwrap();
+
         type Face = (
             Option<(i64, Option<String>, String)>,
             Vec<(i64, String)>,
@@ -10335,6 +11433,7 @@ mod tests {
             Vec<i64>,
             usize,
             Vec<crate::view::WaitingOnValue>,
+            Vec<(i64, i64)>,
             String,
         );
         let face = |r: &TaskCardRow| -> Face {
@@ -10346,6 +11445,7 @@ mod tests {
                 r.blocked_by_decisions.iter().map(|d| d.id).collect(),
                 r.num_comments,
                 r.waiting_on_values.clone(),
+                r.dimension_values.clone(),
                 r.title.clone(),
             )
         };
@@ -10357,6 +11457,8 @@ mod tests {
         for id in [held, plain, inbox] {
             let one = task_card_row(tx.conn(), id).unwrap().unwrap();
             assert_eq!(face(&many[&id]), face(&one), "card {id} reads the same one at a time");
+            let alone = task_dimension_assignments(tx.conn(), id).unwrap();
+            assert_eq!(many[&id].dimension_values, alone, "task {id}'s values");
         }
 
         let card = &many[&held];
@@ -10365,6 +11467,13 @@ mod tests {
         assert_eq!(card.blocked_by_decisions.iter().map(|d| d.id).collect::<Vec<_>>(), vec![open]);
         assert_eq!(card.num_comments, 2);
         assert_eq!(card.waiting_on_values.iter().map(|w| w.value.as_str()).collect::<Vec<_>>(), vec!["v1"]);
+        assert_eq!(
+            card.dimension_values,
+            vec![(axis.id, second.id), (area.id, gui.id), (area.id, core.id)],
+            "every value of a multi-select axis, in the order they were given"
+        );
+        assert_eq!(many[&plain].dimension_values, vec![(axis.id, first.id)]);
+        assert!(many[&inbox].dimension_values.is_empty(), "a task with no values carries none");
         assert!(many[&inbox].placement.is_none(), "an unplaced task has no placement");
         assert_eq!(many[&inbox].num_comments, 1);
         assert_eq!(many[&plain].num_comments, 0);
@@ -10976,6 +12085,8 @@ mod tests {
         };
         assert_eq!(ask_with("status:decided"), vec!["Title AMB-D-1"]);
         assert!(ask_with("status:rejected").is_empty(), "the fixture's decision was not turned down");
+        assert!(ask_with("draft:yes").is_empty(), "the fixture's decision is written to the end");
+        assert_eq!(ask_with("draft:no"), vec!["Title AMB-D-1"]);
         assert!(ask_with("superseded:yes").is_empty(), "nothing overturned it");
         assert_eq!(ask_with("superseded:no"), vec!["Title AMB-D-1"]);
         assert_eq!(ask_with("number:1"), vec!["Title AMB-D-1"], "the id is the number");

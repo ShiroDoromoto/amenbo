@@ -47,10 +47,11 @@ type RatioRead = fn(&Seeded) -> (usize, usize);
 #[cfg(feature = "scale-heavy")]
 type TimedRead = fn(&Seeded);
 
-/// All guards run off **one** pair of seeded stores (building the big store is the test's whole cost,
-/// so we pay it once, not once per guard). They split into two kinds: the **complexity ratio stays
-/// bounded and N-independent** (deterministic, machine-independent — for the instrumented paged reads
-/// the recorded `scanned` is the total matched count, which on a *selective* hot query must equal the
+/// All guards but guards 8 and 9, which seed stores of their own, run off **one** pair of seeded stores
+/// (building the big store is most of the test's cost, so we pay it once, not once per guard). They split
+/// into two kinds: the **complexity ratio stays bounded and N-independent** (deterministic,
+/// machine-independent — for the instrumented paged reads the recorded `scanned` is the total matched
+/// count, which on a *selective* hot query must equal the
 /// fixed hot carve-out rather than grow with N; these are seed-size-independent, so they run on every
 /// PR at the medium seed — as is the word search's fixed answer, which the timed guard stands on), and
 /// **per-call time is sublinear in store size** (coarse, catching the
@@ -68,6 +69,8 @@ fn hot_reads_stay_o_result_as_the_store_grows() {
     assert_search_terms_reach_only_the_hot_carve_out(&small, &big);
     assert_search_hits_carry_their_standing(&big);
     assert_calendar_rows_are_capped(&small, &big);
+    assert_decision_page_rows_are_capped();
+    assert_task_page_rows_are_capped(&small, &big);
 
     // Wall-clock guards: only meaningful at the full 10k, so reserved for the heavy tier.
     #[cfg(feature = "scale-heavy")]
@@ -187,7 +190,61 @@ fn assert_calendar_rows_are_capped(small: &Seeded, big: &Seeded) {
     }
 }
 
-/// Guard 8 — the **inbox and its archive** hand back one page however many tasks they hold: every bulk task
+/// Guard 8 — a **grouped page** reads one page of tasks and the dependencies touching it, however many
+/// tasks and dependencies the project holds. Its stores are its own ([`common::seed_grouped`]), because
+/// the open tasks of the shared one do not grow.
+#[test]
+fn a_grouped_page_reads_the_same_rows_as_the_store_grows() {
+    use amenbo_core::store_engine::{grouped_list_page, grouped_todo_page, GROUPED_PAGE};
+    let (small, big) = (common::seed_grouped(SMALL / 8), common::seed_grouped(BIG / 8));
+    for (label, read) in [("list", grouped_list_page as common::GroupedRead), ("todo", grouped_todo_page)] {
+        let (few, many) = (common::run_grouped(&small, read), common::run_grouped(&big, read));
+        assert_eq!(few.ids.len(), GROUPED_PAGE, "{label}: the page is full at N={SMALL}");
+        assert_eq!(many.ids.len(), GROUPED_PAGE, "{label}: and holds no more at N={BIG}");
+        assert!(!few.dependencies.is_empty(), "{label}: the tasks are tied — seeding drift");
+        assert_eq!(
+            many.dependencies.len(),
+            few.dependencies.len(),
+            "{label}: the dependencies read grew with the store"
+        );
+    }
+}
+
+/// Guard 9 — a **page of decisions** reads out a fixed number of rows however many the project holds: the
+/// ids, their cards and their classification alike, in every order. Both sizes are far past one page; what
+/// grows with the store is the total beside it.
+fn assert_decision_page_rows_are_capped() {
+    use amenbo_core::store_engine::DecisionOrder::{CreatedDesc, DecidedAsc, DecidedDesc, NumberAsc, NumberDesc};
+    for bulk in [SMALL, BIG] {
+        let seeded = common::seed_decisions(bulk);
+        for order in [CreatedDesc, NumberDesc, NumberAsc, DecidedDesc, DecidedAsc] {
+            let rows = common::run_decision_page_rows(&seeded, order);
+            assert_eq!(rows.ids, HOT_TASKS, "{order:?}: the page's length moved at N={bulk}");
+            assert_eq!(rows.cards, HOT_TASKS, "{order:?}: the cards read outgrew the page at N={bulk}");
+            assert_eq!(
+                rows.values,
+                HOT_TASKS * common::AXES,
+                "{order:?}: the values read outgrew the page at N={bulk}"
+            );
+            assert_eq!(rows.total, bulk, "{order:?}: the total counts every decision of the project");
+        }
+    }
+}
+
+/// Guard 10 — a **page of task cards** reads out a fixed number of rows however many the project holds: the
+/// ids, their cards and the values those are classified by alike. The page matches every task of the
+/// project and every one of them is filed, so what grows with the store is the total beside it.
+fn assert_task_page_rows_are_capped(small: &Seeded, big: &Seeded) {
+    for (seeded, bulk) in [(small, SMALL), (big, BIG)] {
+        let rows = common::run_task_page_rows(seeded);
+        assert_eq!(rows.ids, HOT_TASKS, "the page's length moved at N={bulk}");
+        assert_eq!(rows.cards, HOT_TASKS, "the cards read outgrew the page at N={bulk}");
+        assert_eq!(rows.values, HOT_TASKS * common::AXES, "the values read outgrew the page at N={bulk}");
+        assert_eq!(rows.total, seeded.total_tasks, "the total counts every task of the project");
+    }
+}
+
+/// Guard 11 — the **inbox and its archive** hand back one page however many tasks they hold: every bulk task
 /// is in the inbox, then every one of them in the archive, and only the count beside the page grows.
 fn assert_inbox_rows_are_capped(small: &Seeded, big: &Seeded) {
     use amenbo_core::store_engine::read::INBOX_PAGE_MAX;

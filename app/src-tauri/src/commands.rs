@@ -1691,19 +1691,20 @@ pub fn decision_page(
     let store = open_store_read()?;
     let read_model = store.read_model();
     let conn = read_model.conn();
-    let page = amenbo_core::store_engine::decision_page(
-        conn,
-        store.reach(),
+    let query = amenbo_core::store_engine::DecisionQuery {
+        reach: store.reach(),
         project_id,
+        filter: &amenbo_core::query::DecisionFilter::default(),
+        states: &[],
+        ids: None,
+        pin: None,
+        order: amenbo_core::store_engine::DecisionOrder::CreatedDesc,
         limit,
-        offset.unwrap_or(0),
-    )?;
-    let mut decisions: Vec<DecisionDto> = Vec::with_capacity(page.ids.len());
-    for id in &page.ids {
-        if let Some(row) = amenbo_core::store_engine::read::decision_card_row(conn, *id)? {
-            decisions.push(decision_card_from_row(row));
-        }
-    }
+        offset: offset.unwrap_or(0),
+    };
+    let page = amenbo_core::store_engine::decision_page(conn, &query)?;
+    let mut rows = amenbo_core::store_engine::read::decision_card_rows(conn, &page.ids)?;
+    let decisions = page.ids.iter().filter_map(|id| rows.remove(id)).map(decision_card_from_row).collect();
     Ok(DecisionPageDto { decisions, total_matched: page.total_matched })
 }
 

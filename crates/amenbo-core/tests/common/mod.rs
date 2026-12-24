@@ -24,8 +24,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use amenbo_core::model::{
-    ActorKind, Database, Decision, DecisionStatus, Dimension, DimensionValue, Priority, Project,
-    Schedule, Task, TaskComment, TaskDimensionValue, TaskStatus, View,
+    ActorKind, Database, Decision, DecisionDimensionValue, DecisionStatus, Dimension, DimensionValue,
+    Priority, Project, Schedule, Task, TaskComment, TaskDependency, TaskDimensionValue, TaskStatus, View,
 };
 use amenbo_core::store_engine::{self, StoreEngine};
 use amenbo_core::query::Filter;
@@ -290,6 +290,143 @@ pub fn seed(bulk: usize) -> Seeded {
     Seeded { engine, project_id, total_tasks, tmp }
 }
 
+/// How many tasks each group of [`seed_grouped`] holds, one waiting on the next.
+const GROUP_TASKS: usize = 4;
+
+/// Seed a project of `groups` groups of open tasks tied by dependencies and as many closed tasks as open
+/// ones — apart from [`seed`], whose open tasks are a fixed few with no dependency among them, so that
+/// here the tasks and the dependencies a grouped page chooses from both grow.
+pub fn seed_grouped(groups: usize) -> Seeded {
+    let (tmp, _) = temp_paths();
+    let mut database = Database::default();
+    let db = &mut database;
+    let now = Timestamp::now();
+    let project_id: i64 = 1;
+    db.projects.push(Project {
+        id: project_id,
+        name: "Grouped".to_string(),
+        default_view: View::Board,
+        order_key: "m".to_string(),
+        created_at: now,
+        updated_at: now,
+        ..Default::default()
+    });
+    let open = groups * GROUP_TASKS;
+    for idx in 0..open * 2 {
+        let id = (idx + 1) as i64;
+        let ended = idx >= open;
+        db.tasks.push(Task {
+            id,
+            title: format!("grouped #{idx}"),
+            status: if ended { TaskStatus::Done } else { TaskStatus::Todo },
+            completed_at: ended.then_some(now),
+            project_id: Some(project_id),
+            order_key: Some(format!("{idx:010}")),
+            created_at: now,
+            updated_at: now,
+            ..Default::default()
+        });
+        if !ended && idx % GROUP_TASKS > 0 {
+            db.task_dependencies.push(TaskDependency {
+                id: (db.task_dependencies.len() + 1) as i64,
+                task_id: id,
+                blocked_by_id: id - 1,
+                created_by_kind: Some(ActorKind::Ai),
+                established_at: Some(now),
+                created_at: now,
+                updated_at: now,
+            });
+        }
+    }
+    let engine = StoreEngine::open_in_memory().unwrap();
+    store_engine::record::seed_database(&engine, db).unwrap();
+    Seeded { engine, project_id, total_tasks: open * 2, tmp }
+}
+
+/// A grouped read, as [`run_grouped`] is handed it.
+pub type GroupedRead =
+    fn(&rusqlite::Connection, &store_engine::GroupedQuery) -> store_engine::Result<store_engine::GroupedPage>;
+
+/// Run a grouped read ([`store_engine::grouped_list_page`] / [`store_engine::grouped_todo_page`]) once for
+/// its first page, with nothing narrowed.
+pub fn run_grouped(s: &Seeded, read: GroupedRead) -> store_engine::GroupedPage {
+    let filter = Filter::parse("", time::today()).unwrap();
+    let q = store_engine::GroupedQuery {
+        reach: amenbo_core::reach::Reach::All,
+        project_id: s.project_id,
+        filter: &filter,
+        ids: None,
+        pin: None,
+        today: time::today(),
+        now: time::Timestamp::now(),
+        offset: 0,
+    };
+    read(s.engine.conn(), &q).unwrap()
+}
+
+/// The project [`seed_decisions`] writes into.
+const DECISIONS_PROJECT: i64 = 1;
+
+/// Seed a store holding one project with `count` decisions, each filed on every axis, and nothing else. A
+/// store of its own, so the bulk of decisions is not under the timed reads of [`seed`]'s.
+pub fn seed_decisions(count: usize) -> StoreEngine {
+    let mut db = Database::default();
+    let now = Timestamp::now();
+    db.projects.push(Project {
+        id: DECISIONS_PROJECT,
+        name: "Decisions".to_string(),
+        default_view: View::Board,
+        order_key: "m".to_string(),
+        created_at: now,
+        updated_at: now,
+        ..Default::default()
+    });
+    for axis in 0..AXES {
+        db.dimensions.push(Dimension {
+            id: axis_id(axis),
+            project_id: DECISIONS_PROJECT,
+            name: format!("{AXIS_NAME} #{axis}"),
+            order_key: format!("{axis:03}"),
+            created_at: now,
+            updated_at: now,
+            ..Default::default()
+        });
+        db.dimension_values.push(DimensionValue {
+            id: value_id(axis, 0),
+            dimension_id: axis_id(axis),
+            name: format!("{VALUE_NAME} #{axis}"),
+            order_key: "m".to_string(),
+            created_at: now,
+            updated_at: now,
+            ..Default::default()
+        });
+    }
+    for id in 1..=count as i64 {
+        db.decisions.push(Decision {
+            id,
+            project_id: DECISIONS_PROJECT,
+            title: format!("decision #{id}"),
+            status: DecisionStatus::Decided,
+            created_at: now,
+            updated_at: now,
+            ..Default::default()
+        });
+        for axis in 0..AXES {
+            db.decision_dimension_values.push(DecisionDimensionValue {
+                id: (db.decision_dimension_values.len() + 1) as i64,
+                decision_id: id,
+                dimension_id: axis_id(axis),
+                value_id: value_id(axis, 0),
+                created_at: now,
+                updated_at: now,
+            });
+        }
+    }
+    let engine = StoreEngine::open_in_memory().unwrap();
+    store_engine::record::seed_database(&engine, &db).unwrap();
+    engine
+}
+
 /// The GUI mailbox query as a [`amenbo_core::store_engine::TaskQuery`]-ready filter.
 /// Selective: matches only the hot carve-out, never the bulk.
 pub fn mailbox_filter() -> Filter {
@@ -325,6 +462,12 @@ pub fn run_mailbox_list(s: &Seeded) -> (usize, usize) {
 /// with an absolute budget (an O(N²) regression cannot be told from O(N log N) by a scanned/returned
 /// ratio — both scan ~N — so wall-clock with generous headroom is the only net).
 pub fn run_board_list(s: &Seeded) -> (usize, usize) {
+    let page = board_page(s);
+    (page.total_matched, page.ids.len())
+}
+
+/// The first page of the project's board, [`HOT_TASKS`] long.
+fn board_page(s: &Seeded) -> store_engine::TaskPage {
     let filter = Filter::parse("", time::today()).unwrap();
     let q = store_engine::TaskQuery {
         reach: amenbo_core::reach::Reach::All,
@@ -335,11 +478,31 @@ pub fn run_board_list(s: &Seeded) -> (usize, usize) {
         sort: "order",
         today: time::today(),
         now: time::Timestamp::now(),
-        limit: Some(50),
+        limit: Some(HOT_TASKS),
         offset: None,
     };
-    let page = store_engine::list_task_ids(s.engine.conn(), &q).unwrap();
-    (page.total_matched, page.ids.len())
+    store_engine::list_task_ids(s.engine.conn(), &q).unwrap()
+}
+
+/// What a face reads for one page of tasks: the total, and how many ids, cards and classification values
+/// came out beside it.
+pub struct TaskPageRows {
+    pub total: usize,
+    pub ids: usize,
+    pub cards: usize,
+    pub values: usize,
+}
+
+/// Run the board's first page with the cards of its ids, each carrying its classification.
+pub fn run_task_page_rows(s: &Seeded) -> TaskPageRows {
+    let page = board_page(s);
+    let cards = store_engine::read::task_card_rows(s.engine.conn(), &page.ids).unwrap();
+    TaskPageRows {
+        total: page.total_matched,
+        ids: page.ids.len(),
+        cards: cards.len(),
+        values: cards.values().map(|c| c.dimension_values.len()).sum(),
+    }
 }
 
 /// Run the calendar read ([`store_engine::first_tasks_by_due_day`]) once over the whole grid the bulk is
@@ -470,16 +633,56 @@ pub fn run_hit_standings(s: &Seeded) -> usize {
     rows.labels.len()
 }
 
+/// The first page of a project's decisions, [`HOT_TASKS`] long.
+fn decision_page(
+    engine: &StoreEngine,
+    project_id: i64,
+    order: store_engine::DecisionOrder,
+) -> store_engine::DecisionPage {
+    let q = store_engine::DecisionQuery {
+        reach: amenbo_core::reach::Reach::All,
+        project_id,
+        filter: &amenbo_core::query::DecisionFilter::default(),
+        states: &[],
+        ids: None,
+        pin: None,
+        order,
+        limit: Some(HOT_TASKS),
+        offset: 0,
+    };
+    store_engine::decision_page(engine.conn(), &q).unwrap()
+}
+
 /// Run the project `decision_page` read once, returning its (scanned, returned) pair.
 pub fn run_decision_page(s: &Seeded) -> (usize, usize) {
-    let page = store_engine::decision_page(
-        s.engine.conn(),
-        amenbo_core::reach::Reach::All,
-        s.project_id,
-        Some(HOT_TASKS),
-        0,
-    ).unwrap();
+    let page = decision_page(&s.engine, s.project_id, store_engine::DecisionOrder::CreatedDesc);
     (page.total_matched, page.ids.len())
+}
+
+/// What a face reads for one page of decisions: the total, and how many ids, cards and classification
+/// values came out beside it.
+pub struct DecisionPageRows {
+    pub total: usize,
+    pub ids: usize,
+    pub cards: usize,
+    pub values: usize,
+}
+
+/// Run [`seed_decisions`]'s first page in `order`, with the cards and the classification of its ids.
+pub fn run_decision_page_rows(
+    engine: &StoreEngine,
+    order: store_engine::DecisionOrder,
+) -> DecisionPageRows {
+    let page = decision_page(engine, DECISIONS_PROJECT, order);
+    let conn = engine.conn();
+    let cards = store_engine::read::decision_card_rows(conn, &page.ids).unwrap();
+    let values = store_engine::read::dimension_assignments_of_decisions(conn, &page.ids).unwrap();
+    DecisionPageRows {
+        total: page.total_matched,
+        ids: page.ids.len(),
+        cards: cards.len(),
+        values: values.values().map(Vec::len).sum(),
+    }
 }
 
 /// Run the store-wide activity read (a bounded page) once. The system half lives in the file ledger,

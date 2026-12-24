@@ -142,6 +142,7 @@ pub fn add(tx: &WriteTx<'_>, input: NewTask) -> Result<Task> {
         draft: true,
         created_by_kind: input.created_by_kind,
         assignee_kind: None,
+        assigned_at: None,
         start: input.start,
         due: input.due,
         priority: input.priority,
@@ -397,6 +398,9 @@ pub fn update(tx: &WriteTx<'_>, id: i64, patch: TaskPatch) -> Result<Task> {
 /// `Some(Human)` means it is for the human, `Some(Ai)` means it is for "that person's AI" (me-ai), and
 /// `None` means unassigned.
 ///
+/// `assigned_at` is written with it: now when the assignee changes, nothing when it is taken away, and left
+/// where it was when the same facet is assigned again.
+///
 /// `actor` is who performed the assignment, stamped onto the `task.assigned` event; the assignee that
 /// lands is `kind`, a separate thing.
 pub fn set_assignee(
@@ -406,7 +410,9 @@ pub fn set_assignee(
     actor: ActorKind,
 ) -> Result<Task> {
     let before = live_before(tx, id)?;
-    let after = Task { assignee_kind: kind, updated_at: Timestamp::now(), ..before.clone() };
+    let now = Timestamp::now();
+    let assigned_at = if kind == before.assignee_kind { before.assigned_at } else { kind.map(|_| now) };
+    let after = Task { assignee_kind: kind, assigned_at, updated_at: now, ..before.clone() };
     emit_update(tx, record::task(&before), record::task(&after))?;
     event::emit_task_assigned(tx, &after, before.assignee_kind, actor)?;
     // Unlike the plugins' event, the timeline narrates the unassignment too; the same facet again is no line.
@@ -971,6 +977,39 @@ mod tests {
             let done = set_status(tx, tid, TaskStatus::Done, crate::model::ActorKind::Ai).unwrap().status_changed_at;
             let done_again = set_status(tx, tid, TaskStatus::Done, crate::model::ActorKind::Ai).unwrap().status_changed_at;
             assert_eq!(done, done_again, "re-setting the same status leaves status_changed_at unmoved");
+        });
+    }
+
+    /// `assigned_at` moves as the assignee does and at no other time: the same facet again leaves it, and
+    /// taking the assignee off empties it.
+    #[test]
+    fn assigned_at_follows_the_assignee() {
+        use crate::model::ActorKind::{Ai, Human};
+        const PLANTED: &str = "2020-01-01T00:00:00Z";
+        with_task(|tx, tid| {
+            let read_at =
+                || read::task(tx.conn(), tid).unwrap().unwrap().assigned_at.map(|t| t.to_rfc3339_z());
+            // An instant is second-resolution, so a write is told from no write by an old one planted first.
+            let plant = || {
+                let old = rusqlite::types::Value::Text(PLANTED.to_string());
+                tx.set_field("task", tid, "assigned_at", old).unwrap();
+            };
+            assert_eq!(read_at(), None, "a fresh task has nobody on it");
+
+            set_assignee(tx, tid, Some(Human), Ai).unwrap();
+            assert!(read_at().is_some(), "assigning stamps it");
+
+            plant();
+            set_assignee(tx, tid, Some(Human), Ai).unwrap();
+            assert_eq!(read_at().as_deref(), Some(PLANTED), "the same facet again leaves it");
+            set_status(tx, tid, TaskStatus::Blocked, Ai).unwrap();
+            assert_eq!(read_at().as_deref(), Some(PLANTED), "and so does any other write");
+
+            set_assignee(tx, tid, Some(Ai), Human).unwrap();
+            assert!(read_at().is_some_and(|at| at.as_str() > PLANTED), "another facet moves it");
+
+            set_assignee(tx, tid, None, Human).unwrap();
+            assert_eq!(read_at(), None, "nobody on it, nothing to date");
         });
     }
 

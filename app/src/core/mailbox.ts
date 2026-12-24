@@ -1,44 +1,39 @@
 // The inbox's notification affordance. It does two things:
-//  1. Supplies the nav's unread badge count reactively from the inbox set (`reads.loadInboxItems`).
-//  2. Recomputes the inbox on every snapshot notification (a write command returning, a `store-changed`
-//     event, a read-state change) and raises one aggregated OS notification (the `notify_os` command) for
-//     the items **eligible on their source's gate and not yet notified** — source D's `unread` or source C's
-//     `unseen` — recording them so they never fire again.
+//  1. Supplies the nav's badge count reactively from the number of tasks in the inbox (`reads.loadInboxStanding`).
+//  2. Asks again on every snapshot notification that can move the inbox (a write command returning, a
+//     `store-changed` event) and raises one aggregated OS notification (the `notify_os` command) for the items
+//     core says are **to be announced**, recording them so they never fire again.
 //
-// What "not yet notified" rests on: a device-local persisted set (`mailboxNotified.ts` → the store's
-// `mailbox_notified` table), loaded once at startup as the baseline. It is the persistent form of what used
-// to be an in-memory "seen this run" set: because it survives restarts, the same judgment — unread ∧
-// un-notified — serves both the live path and the startup catch-up. So an item that arrived while the app was
-// closed is announced once on the next launch and never again. There is no first-load special case: a fresh
-// store's notified set is empty, so the first launch simply announces what is unread and records it; a
-// subsequent launch with nothing new stays silent because everything unread is already recorded.
+// Which items those are is core's to say: a commented task with an unread comment, or a handed-over one not
+// looked at since it came, that is not in the device-local persisted set (`mailboxNotified.ts` → the store's
+// `mailbox_notified` table). Because that set survives restarts, the same judgment serves both the live path
+// and the startup catch-up: an item that arrived while the app was closed is announced once on the next launch
+// and never again. There is no first-load special case: a fresh store's set is empty, so the first launch
+// simply announces what is eligible and records it.
 //
 // Properties to preserve:
-//  - Fetching the inbox is async, so `running`/`queued` serialise it and fold repeated triggers into one.
-//  - An item notifies only on its source's gate (D `unread`, C `unseen`); a read D item or a seen C item stays
-//    silent, and an item already in the notified set never re-fires.
-//  - The badge counts the whole inbox (C ∪ D), independent of read/seen state; only the notification is gated.
+//  - Asking core is async, so `running`/`queued` serialise it and fold repeated triggers into one.
+//  - Recording is async too, so what this run has announced is held in memory as well: an answer read before the
+//    record landed does not announce the same item twice.
+//  - The badge counts the whole inbox, independent of read/seen state; only the notification is gated.
 //  - The arrival sound belongs to the OS notification; the app has no beep of its own.
 import { useSyncExternalStore } from "react";
 import { getInboxDataGeneration, subscribe } from "./snapshot";
-import { loadInboxItems, type InboxItemBrief } from "./reads";
-import { loadNotified, addNotified } from "./mailboxNotified";
+import { loadInboxStanding } from "./reads";
+import { addNotified } from "./mailboxNotified";
 import { t, tn } from "./i18n";
 import { notifyOs } from "./osNotify";
 
 /**
- * The arrival rule, isolated so it can be reasoned about on its own: of the inbox items, the ids that should be
- * announced now are the ones **eligible on their source's gate** — source D's `unread` or source C's `unseen` —
- * and **not already in the notified set**. Each source gates itself (a read D item, or a seen C item, never
- * announces); an item already announced (this run or a previous launch, since the set is persisted) never fires
- * again. The caller announces the returned ids once, aggregated, and adds them to the set.
+ * Of the ids core says are to be announced, the ones this run has not announced already. The caller announces
+ * them once, aggregated, and adds them to both sets.
  */
-export function arrivalsToAnnounce(items: InboxItemBrief[], notified: Set<number>): number[] {
-  return items.filter((it) => (it.unread || it.unseen) && !notified.has(it.id)).map((it) => it.id);
+export function arrivalsToAnnounce(arrivals: number[], announced: ReadonlySet<number>): number[] {
+  return arrivals.filter((id) => !announced.has(id));
 }
 
 let count = 0;
-let notified: Set<number> | null = null; // the persisted "already announced" set; null = not loaded yet
+const announced = new Set<number>(); // what this run has announced, whether or not the record has landed yet
 let started = false;
 let running = false;
 let queued = false;
@@ -57,19 +52,15 @@ async function recompute(): Promise<void> {
   }
   running = true;
   try {
-    const items = await loadInboxItems();
-    if (notified === null) notified = new Set(await loadNotified());
-    // Announce the source-eligible items we have not announced before, aggregated into one toast, and record them so
-    // the next recompute (this run or a later launch) does not announce them again. The in-memory set is
-    // updated before the async persist, so a rapid re-trigger cannot double-announce the same id.
-    const fresh = arrivalsToAnnounce(items, notified);
+    const { total, arrivals } = await loadInboxStanding();
+    const fresh = arrivalsToAnnounce(arrivals, announced);
     if (fresh.length > 0) {
-      for (const id of fresh) notified.add(id);
+      for (const id of fresh) announced.add(id);
       void notifyArrival(fresh.length);
       void addNotified(fresh);
     }
-    if (count !== items.length) {
-      count = items.length;
+    if (count !== total) {
+      count = total;
       emit();
     }
   } finally {
@@ -86,7 +77,7 @@ async function recompute(): Promise<void> {
  * notifications, only those that **advance a generation the inbox depends on** cause a recompute: real data
  * being refetched (a write ack, `store-changed`, focus catch-up) and archiving (`notifyInboxChanged`). A
  * read-receipt `notifyDataChanged` — clicking an item as read, say — cannot change who is in the inbox, so it
- * must not set off a recompute that costs several invokes.
+ * must not set off a recompute.
  */
 function start(): void {
   if (started) return;
@@ -101,7 +92,7 @@ function start(): void {
   });
 }
 
-/** The nav's inbox badge count (the current size of C ∪ D). At 0 the caller shows no badge. */
+/** The nav's inbox badge count (how many tasks it holds). At 0 the caller shows no badge. */
 export function useInboxCount(): number {
   start();
   return useSyncExternalStore(

@@ -79,6 +79,9 @@ fn hot_reads_stay_o_result_as_the_store_grows() {
         assert_time_sublinear(&small, &big);
         assert_board_read_within_budget(&big);
     }
+
+    // Last, because it moves the bulk tasks into the inbox and on into its archive.
+    assert_inbox_rows_are_capped(&small, &big);
 }
 
 /// Guard 4 — a **count-only** read (`limit 0`, the `task_count_assigned` badge shape) must not be
@@ -253,6 +256,24 @@ fn assert_value_count_reads_one_row(small: &mut Seeded, big: &mut Seeded) {
         }
         let total: usize = counts.iter().map(|(count, _)| count).sum();
         assert_eq!(total, seeded.total_tasks, "the values' counts cover every task at N={bulk}");
+    }
+}
+
+/// Guard 12 — the **inbox and its archive** hand back one page however many tasks they hold: every bulk task
+/// is in the inbox, then every one of them in the archive, and only the count beside the page grows.
+fn assert_inbox_rows_are_capped(small: &Seeded, big: &Seeded) {
+    use amenbo_core::store_engine::read::INBOX_PAGE_MAX;
+    for (seeded, bulk) in [(small, SMALL), (big, BIG)] {
+        common::move_the_bulk_into_the_inbox(seeded);
+        let page = common::run_inbox(seeded);
+        assert_eq!(page.items.len(), INBOX_PAGE_MAX, "the inbox's rows moved at N={bulk}");
+        assert_eq!(page.total, bulk, "the inbox counts every task in it");
+
+        common::archive_the_inbox(seeded);
+        let archived = common::run_inbox_archive(seeded);
+        assert_eq!(archived.ids.len(), INBOX_PAGE_MAX, "the archive's rows moved at N={bulk}");
+        assert_eq!(archived.total, bulk, "the archive counts every task in it");
+        assert_eq!(common::run_inbox(seeded).total, 0, "and none of them is left in the inbox");
     }
 }
 

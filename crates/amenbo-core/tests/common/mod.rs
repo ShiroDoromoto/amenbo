@@ -529,6 +529,37 @@ pub fn run_calendar(s: &Seeded) -> Vec<store_engine::DayTasks> {
     store_engine::first_tasks_by_due_day(s.engine.conn(), &q, from, to).unwrap()
 }
 
+/// Put every bulk task in the inbox: open, and on the human. Each was created by the AI and carries one of
+/// its comments already.
+pub fn move_the_bulk_into_the_inbox(s: &Seeded) {
+    s.engine
+        .conn()
+        .execute_batch(
+            "UPDATE task SET status = 'todo', completed_at = NULL, assignee_kind = 'human', assigned_at = created_at \
+             WHERE status = 'done';",
+        )
+        .unwrap();
+}
+
+/// Archive every task the human is on.
+pub fn archive_the_inbox(s: &Seeded) {
+    s.engine
+        .conn()
+        .execute_batch("INSERT INTO inbox_archive (task_id) SELECT id FROM task WHERE assignee_kind = 'human';")
+        .unwrap();
+}
+
+/// Read the first page of the inbox, asking for no limit of its own.
+pub fn run_inbox(s: &Seeded) -> store_engine::read::InboxPage {
+    store_engine::read::inbox_page(s.engine.conn(), amenbo_core::reach::Reach::All, usize::MAX, 0).unwrap()
+}
+
+/// Read the first page of the inbox's archive, asking for no limit of its own.
+pub fn run_inbox_archive(s: &Seeded) -> store_engine::read::InboxArchivedPage {
+    store_engine::read::inbox_archived_page(s.engine.conn(), amenbo_core::reach::Reach::All, usize::MAX, 0)
+        .unwrap()
+}
+
 /// Run the **count-only** `list_task_ids` read once — an unfiltered, project-scoped query with
 /// `limit 0`, the shape `task_count_assigned` uses to fetch just a badge total (no page rows). It
 /// matches the whole project, so `total_matched` ≈ N while the page is empty; returns its

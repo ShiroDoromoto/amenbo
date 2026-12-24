@@ -5,90 +5,37 @@
 // waiting, through its own chips (`BlockedChips`). While a filter or a search is on, the board does not chain its
 // columns at all.
 //
-// It lives apart from BoardScreen so the order and the line can be read and tested without a board around them.
+// Core puts the cards in order, and this only says where the line runs between them. It lives apart from
+// BoardScreen so that can be read and tested without a board around it.
+import type { TaskDependencyEndsDto } from "../bindings/bindings";
 import type { TaskCard } from "../mock/types";
 
 /** Which way the line leaves a card's dot: down from the first of a chain, both ways between, up from the last. */
 export type ChainLink = "first" | "middle" | "last";
 
-export type ChainedColumn = {
-  cards: TaskCard[];
-  /** The link of each card that is part of a chain, by task id. A card on its own is not in the map. */
-  links: Map<number, ChainLink>;
-};
-
 /**
- * The column with its chains gathered. `ranked` comes in the order the column would have without them, and that
- * order decides everything a dependency does not: a chain stands where its first task ranked, and where several
- * tasks could come next — or first — the higher-ranked one does. A card on its own is a chain of one.
+ * How each card of a column is joined to its neighbours, by task id, for the tasks `ids` in the order they are
+ * shown. A card on its own is not in the map.
  *
- * Core refuses a dependency that would close a cycle. Were one to arrive anyway, its highest-ranked task is taken
- * as the way in, so every card is still drawn exactly once.
+ * Core puts the tasks that wait on each other together, blockers first, with nothing else in between. So two
+ * neighbours belong to one chain exactly where some dependency reaches across the gap between them. The column
+ * holds its first cards, so an end that is not among `ids` stands below the last of them: a chain cut there runs
+ * on down from the last card.
  */
-export function chainColumn(ranked: TaskCard[]): ChainedColumn {
-  const rankOf = new Map(ranked.map((task, rank) => [Number(task.id), rank]));
-  // Both directions of every dependency inside the column, by rank.
-  const blockers = ranked.map((task, rank) => {
-    const inColumn = new Set<number>();
-    for (const b of task.blockedBy ?? []) {
-      const r = rankOf.get(Number(b.id));
-      if (r !== undefined && r !== rank) inColumn.add(r);
-    }
-    return inColumn;
-  });
-  const followers: number[][] = ranked.map(() => []);
-  blockers.forEach((ranks, rank) => ranks.forEach((b) => followers[b].push(rank)));
-
-  const chains = connected(blockers, followers).map((members) => blockersFirst(members, blockers, followers));
-  chains.sort((a, b) => a[0] - b[0]);
-
+export function chainLinks(ids: number[], dependencies: readonly TaskDependencyEndsDto[]): Map<number, ChainLink> {
+  const rowOf = new Map(ids.map((id, row) => [id, row]));
+  /** Whether the line runs from each row down to the next, or past the last one. */
+  const down: boolean[] = ids.map(() => false);
+  for (const { taskId, blockedById } of dependencies) {
+    const ends = [taskId, blockedById].map((id) => rowOf.get(id) ?? ids.length);
+    down.fill(true, Math.min(...ends), Math.max(...ends));
+  }
   const links = new Map<number, ChainLink>();
-  for (const chain of chains) {
-    if (chain.length === 1) continue;
-    chain.forEach((rank, i) => {
-      links.set(Number(ranked[rank].id), i === 0 ? "first" : i === chain.length - 1 ? "last" : "middle");
-    });
-  }
-  return { cards: chains.flat().map((rank) => ranked[rank]), links };
-}
-
-// The groups of ranks joined by dependencies, each in ascending rank.
-function connected(blockers: Set<number>[], followers: number[][]): number[][] {
-  const seen = new Set<number>();
-  const groups: number[][] = [];
-  for (let start = 0; start < blockers.length; start++) {
-    if (seen.has(start)) continue;
-    seen.add(start);
-    const group = [start];
-    // The group grows while it is walked: each member brings in its own neighbours.
-    for (const rank of group) {
-      for (const next of [...blockers[rank], ...followers[rank]]) {
-        if (seen.has(next)) continue;
-        seen.add(next);
-        group.push(next);
-      }
-    }
-    groups.push(group.sort((a, b) => a - b));
-  }
-  return groups;
-}
-
-// One group with every task after the ones it waits on, and the highest-ranked first among those free to go.
-function blockersFirst(members: number[], blockers: Set<number>[], followers: number[][]): number[] {
-  const waitingOn = new Map(members.map((rank) => [rank, blockers[rank].size]));
-  const free = new Set(members.filter((rank) => blockers[rank].size === 0));
-  const placed = new Set<number>();
-  while (placed.size < members.length) {
-    const next = free.size > 0 ? Math.min(...free) : members.find((rank) => !placed.has(rank))!;
-    free.delete(next);
-    placed.add(next);
-    for (const f of followers[next]) {
-      const left = waitingOn.get(f)! - 1;
-      waitingOn.set(f, left);
-      if (left === 0 && !placed.has(f)) free.add(f);
-    }
-  }
-  return [...placed];
+  ids.forEach((id, row) => {
+    const up = row > 0 && down[row - 1];
+    if (up || down[row]) links.set(id, !up ? "first" : down[row] ? "middle" : "last");
+  });
+  return links;
 }
 
 /**

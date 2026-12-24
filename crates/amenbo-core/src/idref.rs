@@ -65,7 +65,13 @@ impl RefKind {
 
 /// Render an id as its exposed ref: `AMB-T-<n>`, `AMB-D-<n>`, …
 pub fn render(kind: RefKind, id: i64) -> String {
-    format!("{NAMESPACE}-{}-{id}", kind.code())
+    format!("{}{id}", prefix(kind))
+}
+
+/// What a ref of this kind carries before its number: `AMB-T-`, `AMB-D-`, … For a query that has to match
+/// against the ref as it is shown, with the number coming from a column.
+pub fn prefix(kind: RefKind) -> String {
+    format!("{NAMESPACE}-{}-", kind.code())
 }
 
 /// The scheme a ref is addressed by when it is a place to go rather than a name to read. It is Amenbo's

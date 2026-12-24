@@ -59,7 +59,9 @@ sha2 = "0.11"
 # This is the sole DB library: the change feed rides `update_hook`, which is bound to the connection,
 # and reads are issued from inside the write transaction — both are lost the moment a second library
 # opens its own connection. The typed layer amenbo needs is built on top of this one.
-rusqlite = { version = "0.44", features = ["bundled-sqlcipher-vendored-openssl", "hooks"] }
+# `functions` is for the one SQL function every connection carries: a Unicode case fold, which SQLite's own
+# `LOWER()` is not (`store_engine::engine::register_fold_case`).
+rusqlite = { version = "0.44", features = ["bundled-sqlcipher-vendored-openssl", "functions", "hooks"] }
 # NFKC for the word index's normalised copy (`store_engine::search`): the width fold that brings `ＡＩ`
 # and `AI` — and half-width kana and its voicing mark — together is a Unicode table, not a rule that can
 # be written out. Case folding and the kana fold are `std` and arithmetic respectively; only this one

@@ -26,8 +26,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use amenbo_core::model::{
-    ActorKind, Database, Decision, DecisionDimensionValue, DecisionStatus, Dimension, DimensionValue,
-    Priority, Project, Schedule, Task, TaskComment, TaskDependency, TaskDimensionValue, TaskStatus, View,
+    ActorKind, Database, Decision, DecisionDimensionValue, DecisionEdge, DecisionEdgeKind, DecisionStatus,
+    Dimension, DimensionValue, Priority, Project, Schedule, Task, TaskComment, TaskDependency,
+    TaskDimensionValue, TaskStatus, View,
 };
 use amenbo_core::store_engine::{self, StoreEngine};
 use amenbo_core::query::Filter;
@@ -370,8 +371,9 @@ pub fn run_grouped(s: &Seeded, read: GroupedRead) -> store_engine::GroupedPage {
 /// The project [`seed_decisions`] writes into.
 const DECISIONS_PROJECT: i64 = 1;
 
-/// Seed a store holding one project with `count` decisions, each filed on every axis, and nothing else. A
-/// store of its own, so the bulk of decisions is not under the timed reads of [`seed`]'s.
+/// Seed a store holding one project with `count` decisions, each filed on every axis and built on the one
+/// before it, and nothing else. A store of its own, so the bulk of decisions is not under the timed reads of
+/// [`seed`]'s.
 pub fn seed_decisions(count: usize) -> StoreEngine {
     let mut db = Database::default();
     let now = Timestamp::now();
@@ -414,6 +416,17 @@ pub fn seed_decisions(count: usize) -> StoreEngine {
             updated_at: now,
             ..Default::default()
         });
+        if id > 1 {
+            db.decision_edges.push(DecisionEdge {
+                id: id - 1,
+                decision_id: id,
+                target_decision_id: id - 1,
+                kind: DecisionEdgeKind::BuildsOn,
+                drawn_at: Some(now),
+                created_at: now,
+                updated_at: now,
+            });
+        }
         for axis in 0..AXES {
             db.decision_dimension_values.push(DecisionDimensionValue {
                 id: (db.decision_dimension_values.len() + 1) as i64,
@@ -718,6 +731,14 @@ pub fn run_decision_page_rows(
         cards: cards.len(),
         values: values.values().map(Vec::len).sum(),
     }
+}
+
+/// The decisions of [`seed_decisions`] an edge can be drawn to from its first one, for `text`: how many came
+/// out, and how many edges with them.
+pub fn run_edge_candidates(engine: &StoreEngine, text: &str) -> (usize, usize) {
+    let reach = amenbo_core::reach::Reach::All;
+    let found = store_engine::decision_edge_candidates(engine.conn(), reach, 1, text).unwrap();
+    (found.len(), found.iter().map(|d| d.builds_on.len() + d.built_on_by.len()).sum())
 }
 
 /// Run the store-wide activity read (a bounded page) once. The system half lives in the file ledger,

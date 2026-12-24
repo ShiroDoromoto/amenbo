@@ -212,6 +212,7 @@ impl StoreEngine {
         let conn = Connection::open(path)?;
         // `init`'s wait-don't-fail discipline: block for a contended lock rather than erroring.
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        register_fold_case(&conn)?;
         conn.execute_batch("PRAGMA query_only = ON;")?;
         // No feed collection: this connection cannot write, so it has nothing to report.
         Ok(StoreEngine {
@@ -249,6 +250,7 @@ impl StoreEngine {
         // instant it is contended. Every batch of field writes is one transaction (all-or-nothing), and
         // this timeout keeps a contended write from failing needlessly. Set before any migration write.
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        register_fold_case(&conn)?;
         // Is there anything here at all? An empty `sqlite_master` is a store being born, and the only
         // state in which the batch below writes rather than recognises. It decides how the batch is run
         // and whether the file is laid out for incremental vacuum, and nothing else — a store that
@@ -803,6 +805,21 @@ fn rows_carried_out(conn: &Connection) -> Result<i64> {
 /// has not accounted for are the ones the process before it left behind.
 fn trim_due_at_once() -> std::sync::atomic::AtomicU64 {
     std::sync::atomic::AtomicU64::new(CHANGE_FEED_TRIM_EVERY)
+}
+
+/// The SQL function [`register_fold_case`] gives a connection.
+pub(super) const FOLD_CASE: &str = "amenbo_fold_case";
+
+/// Give the connection [`FOLD_CASE`]: a text in lower case over the whole of Unicode, where SQLite's
+/// `LOWER()` and `LIKE` fold ASCII alone. It is `str::to_lowercase`, so a query folds what was typed the
+/// same way before it binds it. A function lives on the connection, not in the file, so every open that
+/// hands out a [`StoreEngine`] registers it.
+fn register_fold_case(conn: &Connection) -> rusqlite::Result<()> {
+    use rusqlite::functions::FunctionFlags;
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    conn.create_scalar_function(FOLD_CASE, 1, flags, |ctx| {
+        Ok(ctx.get::<Option<String>>(0)?.map(|text| text.to_lowercase()))
+    })
 }
 
 /// Wire SQLite's `update_hook` to the change buffer: every row the connection touches is reported here,

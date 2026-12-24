@@ -462,6 +462,12 @@ pub fn run_mailbox_list(s: &Seeded) -> (usize, usize) {
 /// with an absolute budget (an O(N²) regression cannot be told from O(N log N) by a scanned/returned
 /// ratio — both scan ~N — so wall-clock with generous headroom is the only net).
 pub fn run_board_list(s: &Seeded) -> (usize, usize) {
+    let page = board_page(s);
+    (page.total_matched, page.ids.len())
+}
+
+/// The first page of the project's board, [`HOT_TASKS`] long.
+fn board_page(s: &Seeded) -> store_engine::TaskPage {
     let filter = Filter::parse("", time::today()).unwrap();
     let q = store_engine::TaskQuery {
         reach: amenbo_core::reach::Reach::All,
@@ -472,11 +478,31 @@ pub fn run_board_list(s: &Seeded) -> (usize, usize) {
         sort: "order",
         today: time::today(),
         now: time::Timestamp::now(),
-        limit: Some(50),
+        limit: Some(HOT_TASKS),
         offset: None,
     };
-    let page = store_engine::list_task_ids(s.engine.conn(), &q).unwrap();
-    (page.total_matched, page.ids.len())
+    store_engine::list_task_ids(s.engine.conn(), &q).unwrap()
+}
+
+/// What a face reads for one page of tasks: the total, and how many ids, cards and classification values
+/// came out beside it.
+pub struct TaskPageRows {
+    pub total: usize,
+    pub ids: usize,
+    pub cards: usize,
+    pub values: usize,
+}
+
+/// Run the board's first page with the cards of its ids, each carrying its classification.
+pub fn run_task_page_rows(s: &Seeded) -> TaskPageRows {
+    let page = board_page(s);
+    let cards = store_engine::read::task_card_rows(s.engine.conn(), &page.ids).unwrap();
+    TaskPageRows {
+        total: page.total_matched,
+        ids: page.ids.len(),
+        cards: cards.len(),
+        values: cards.values().map(|c| c.dimension_values.len()).sum(),
+    }
 }
 
 /// Run the calendar read ([`store_engine::first_tasks_by_due_day`]) once over the whole grid the bulk is

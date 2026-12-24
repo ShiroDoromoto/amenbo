@@ -46,18 +46,6 @@ const VIEWS: View[] = ["list", "board", "calendar", "timeline"];
 // stays empty). A fresh `{}` per render would re-render every card for nothing.
 const NO_ASSIGNMENTS: DimAssignments = {};
 
-// Order of the closed column when it is drawn from the whole page (`closedFromWhole`, while a search narrows the
-// board): most recently completed first (RFC3339 sorts lexicographically = chronologically). Tasks with no
-// completion time sink to the bottom — which is where the rejected land, having none by definition. The capped
-// read gets the same order from core (`closedFromHeads`).
-function byCompletedDesc(a: TaskCard, b: TaskCard): number {
-  const av = a.completedAt ?? "";
-  const bv = b.completedAt ?? "";
-  if (av === bv) return 0;
-  if (!av) return 1;
-  if (!bv) return -1;
-  return av < bv ? 1 : -1;
-}
 // Rank of the todo column: what can be reserved now comes first. Ties keep `order_key` — sort is stable, so
 // the waiting cards follow further down the same column, `BlockedChips` and all, rather than moving to a column
 // of their own. Tasks that wait on each other are then gathered from this rank (`chainColumn`). Only todo is
@@ -82,20 +70,19 @@ const NO_PAGE: TaskPage = { tasks: [], totalMatched: 0 };
 // The closed column is not chained: it stays newest completion first.
 const NO_LINKS: ReadonlyMap<number, ChainLink> = new Map();
 
-// The column from the two heads core read: the done newest first, then the rejected below them.
-function closedFromHeads(done: TaskPage, rejected: TaskPage): ClosedColumn {
+// The task named by its number goes ahead of the rest, which keep the order they came in (the sort is stable).
+function pinnedFirst(tasks: TaskCard[], pin: number | null): TaskCard[] {
+  return [...tasks].sort((a, b) => Number(Number(b.id) === pin) - Number(Number(a.id) === pin));
+}
+
+// The column from the two heads core read: the done newest first, then the rejected below them. A pinned task
+// is drawn first even when it is a rejected one, which a full head of done would otherwise push past the cap.
+function closedFromHeads(done: TaskPage, rejected: TaskPage, pin: number | null): ClosedColumn {
   return {
-    cards: [...done.tasks, ...rejected.tasks].slice(0, DONE_COLUMN_CAP),
+    cards: pinnedFirst([...done.tasks, ...rejected.tasks], pin).slice(0, DONE_COLUMN_CAP),
     done: done.totalMatched,
     rejected: rejected.totalMatched,
   };
-}
-
-// The column from a page that holds the closed whole (while a search is narrowing the board).
-function closedFromWhole(tasks: TaskCard[]): ClosedColumn {
-  const closed = tasks.filter((t) => isClosed(t.status)).sort(byCompletedDesc);
-  const rejected = closed.filter((t) => t.status === "rejected").length;
-  return { cards: closed.slice(0, DONE_COLUMN_CAP), done: closed.length - rejected, rejected };
 }
 
 // The other columns must not grow the DOM without bound either: the same cap-plus-affordance the closed column
@@ -112,8 +99,9 @@ function closedFromWhole(tasks: TaskCard[]): ClosedColumn {
  * **The search is core's, not the client's.** A task ref (`AMB-T-<n>`, the bare `#<n>` / `T-<n>`, or — this
  * box reading the task side — a number alone) pins that task without asking core at all. The pin is added
  * rather than substituted (`AMB-D-833`): the query still goes to `task_search`
- * ({@link useTaskSearchIds}) and comes back as the ids to narrow the tasks by, so a number written in
- * someone's notes reaches them below the task it names. It has to: the word index spans
+ * ({@link useTaskSearchIds}) and comes back as the ids to narrow the tasks by — in core's query for the list and
+ * the board, client-side for the calendar and the timeline — so a number written in someone's notes reaches
+ * them below the task it names. It has to: the word index spans
  * five faces — title, notes, raw comment bodies, the labels the task was placed on, and the names of what is
  * attached to it — and a card carries only the first two (a comment is a count here, not a body). The term
  * goes over structurally rather than through this page's filter, so a phrase survives the trip: the filter
@@ -221,20 +209,27 @@ export function BoardScreen({
   // match, it does not stand in for it. `null` back from the hook is "nothing was asked", which is not the
   // same as "nothing matched".
   const { hits, error: searchError } = useTaskSearchIds(projectId, rawQ);
-  // What has closed grows without bound, so the board does not read it whole: the closed column is read
-  // as its counts and its first DONE_COLUMN_CAP cards (`closed`, below), and the page here holds only
-  // what is open. For the calendar, the timeline and a board being searched the page is the project whole —
-  // the first two draw the closed too, and the search's ids are matched here against the whole page.
-  // The list reads a page of its own (`listRead`, below) and nothing here: a Hook cannot be skipped, so it
-  // asks for the count alone, which is the same read as `projectSize`.
+  // The pinned task is kept whatever the words did, and drawn ahead of them — in the flat list it is the
+  // first row, and in the closed column the first card.
+  const pinnedId = ref?.space === "task" ? ref.num : null;
+  const searched = { ids: hits && [...hits], pin: pinnedId };
+  // What has closed grows without bound, so the board does not read it whole, searched or not: the closed
+  // column is read as its counts and its first DONE_COLUMN_CAP cards (`closed`, below), and `openRead` holds
+  // only what is open. What a search found goes into those reads, and their last answer stands until the next one
+  // arrives, so the columns do not blink out between two keystrokes.
+  // The calendar and the timeline draw the closed too, so they read the project whole (`whole`) and match the
+  // search's ids here. The list reads a page of its own (`listRead`, below). A Hook cannot be skipped, so a
+  // read the view does not use asks for the count alone, which is the same read as `projectSize`.
   const listing = view === "list";
-  const closedCapped = view === "board" && rawQ === "";
-  const { tasks: all } = useTaskPage(
-    listing ? { projectId, limit: 0 } : { projectId, sort: "order", filter: closedCapped ? "done:false" : "" },
+  const boarding = view === "board";
+  const count = { projectId, limit: 0 };
+  const openRead = useHeldTaskPage(
+    boarding ? { projectId, sort: "order", filter: "done:false", ...searched } : count,
   );
-  // Whether the project holds anything at all, asked of the store rather than of `all`, which on the
-  // board is the open part only.
-  const { totalMatched: projectSize } = useTaskPage({ projectId, limit: 0 });
+  const whole = useTaskPage(listing || boarding ? count : { projectId, sort: "order" });
+  // Whether the project holds anything at all, asked of the store rather than of `openRead`, which
+  // is the open part only.
+  const { totalMatched: projectSize } = useTaskPage(count);
   // The board is the task side, so an axis narrowed to decisions is not one of its axes at all
   // (`AMB-D-789`) — filtered once, here, and everything downstream follows: the filter chips, the
   // cards' own chips and the assignments read for them.
@@ -281,33 +276,29 @@ export function BoardScreen({
   // How many axes are actually narrowing, counted over the axes that exist: a selection left behind by a
   // deleted dimension narrows nothing and must not be counted as if it did.
   const narrowedAxes = dims.filter((d) => (sel[d.id]?.length ?? 0) > 0).length;
-  // The pinned task is kept whatever the words did, and drawn ahead of them — in the flat list it is the
-  // first row (core puts it there), and in the columns the first card of its own. The sort is stable, so
-  // everything the words matched keeps the order the page came in.
-  const pinnedId = ref?.space === "task" ? ref.num : null;
-  const tasks = all
-    .filter((t) => passesFilters(t, dims, sel))
-    .filter((t) =>
-      Number(t.id) === pinnedId || hits === null || hits.has(Number(t.id)),
-    )
-    .sort((a, b) => Number(Number(b.id) === pinnedId) - Number(Number(a.id) === pinnedId));
+  const found = boarding
+    ? openRead.tasks
+    : pinnedFirst(
+        whole.tasks.filter((t) => Number(t.id) === pinnedId || hits === null || hits.has(Number(t.id))),
+        pinnedId,
+      );
+  const tasks = found.filter((t) => passesFilters(t, dims, sel));
   // The closed column's head, read by core with the filter chips written into the query, so the counts
   // it draws are the narrowed ones without the rest being read. Done and rejected are read apart: the
   // rejected have no completion time, and `-completed` would put them first rather than below the done.
   // The status axis is answered here instead of in the query — a column that status narrows away is
   // simply empty.
   const closedFilter = selectionFilter(dims, sel, ["status"]);
-  const closedLimit = closedCapped ? DONE_COLUMN_CAP : 0;
-  const doneHead = useTaskPage({
-    projectId, filter: `status:done ${closedFilter}`.trim(), sort: "-completed", limit: closedLimit,
-  });
-  const rejectedHead = useTaskPage({
-    projectId, filter: `status:rejected ${closedFilter}`.trim(), sort: "order", limit: closedLimit,
-  });
+  const doneHead = useHeldTaskPage(boarding
+    ? { projectId, filter: `status:done ${closedFilter}`.trim(), sort: "-completed", limit: DONE_COLUMN_CAP, ...searched }
+    : count);
+  const rejectedHead = useHeldTaskPage(boarding
+    ? { projectId, filter: `status:rejected ${closedFilter}`.trim(), sort: "order", limit: DONE_COLUMN_CAP, ...searched }
+    : count);
   const wanted = (st: Status) => !sel.status?.length || sel.status.includes(st);
-  const closed: ClosedColumn = closedCapped
-    ? closedFromHeads(wanted("done") ? doneHead : NO_PAGE, wanted("rejected") ? rejectedHead : NO_PAGE)
-    : closedFromWhole(tasks);
+  const closed = closedFromHeads(
+    wanted("done") ? doneHead : NO_PAGE, wanted("rejected") ? rejectedHead : NO_PAGE, pinnedId,
+  );
   // view=list (the flat list) is read a page at a time: the filter chips, the ids the search found and the
   // pinned task all go to core, and the total comes back beside the rows. The pager resets to the first page
   // when the project, the view, the filters or the search change. While another view is up the read is the
@@ -321,9 +312,9 @@ export function BoardScreen({
     listing
       ? {
           projectId, filter: selectionFilter(dims, sel), sort: "order",
-          limit: listAt.pageSize, offset: listAt.offset, ids: hits && [...hits], pin: pinnedId,
+          limit: listAt.pageSize, offset: listAt.offset, ...searched,
         }
-      : { projectId, limit: 0 },
+      : count,
   );
   const listPager = usePageWindow(listAt, listRead.totalMatched);
   // The one standing notice this board carries (`AMB-D-535`). Every candidate answers for itself whether

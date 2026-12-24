@@ -1,78 +1,52 @@
 import { useState } from "react";
 import { getSnapshot, type Decision, type DecisionStatus } from "../core/snapshot";
-import { addDecision, fetchProjectDecisionDimensionAssignments } from "../core/mutations";
+import { addDecision } from "../core/mutations";
 import { dataAdapter } from "../mock/adapter";
-import { useDecisionPage, useDecisionSearchIds } from "../core/reads";
-import { useQuery } from "../core/query";
+import { useDecisionSearchIds, useHeldDecisionPage } from "../core/reads";
 import { axesFor } from "../core/appliesTo";
 import { isTimeAxis } from "../core/timeAxis";
 import { decisionStatusChip } from "../core/decisionStatus";
-import { Pager, usePager } from "../components/Pager";
+import { Pager, usePageOffset, usePageWindow } from "../components/Pager";
 import { errText, formatDay, t, tf } from "../core/i18n";
 import { decisionRef } from "../core/idref";
 import {
-  decisionFilterDimensions, parseRefQuery, passesFilters, selectionKey,
-  type DimAssignments, type FilterSelection,
+  chosenDecisionStates, decisionFilterDimensions, parseRefQuery, selectionFilter, selectionKey,
+  type FilterSelection,
 } from "../core/filters";
 import { asTyped } from "../core/keys";
+import type { DecisionOrderDto } from "../bindings/bindings";
 import { ErrorNote } from "../components/ErrorNote";
 import { Icon } from "../components/Icon";
 
 // The list of decision records. A decision is a first-class entity that keeps "why we went with X"
 // (edited in place to refine, superseded to overturn), and it lives on a plane of its own, apart from
 // tasks (which have a mailbox). The list is scoped to one project and embeds in the board as its decisions tab.
-type DecisionSort = "numberDesc" | "numberAsc" | "decidedDesc" | "decidedAsc";
+type DecisionSort = Exclude<DecisionOrderDto, "createdDesc">;
 const SORTS: DecisionSort[] = ["numberDesc", "numberAsc", "decidedDesc", "decidedAsc"];
 
-// Stable empty map for the instant before the assignment read comes back (and in the browser mock, where it
-// stays empty). A fresh `{}` per render would rebuild the filter dimensions for nothing.
-const NO_ASSIGNMENTS: DimAssignments = {};
-
-// The sort comparison. The number is the id itself; the decision date is decidedAt, or createdAt where there is none.
-function compareDecisions(a: Decision, b: Decision, sort: DecisionSort): number {
-  switch (sort) {
-    case "numberDesc":
-    case "numberAsc": {
-      const an = Number(a.id), bn = Number(b.id);
-      return sort === "numberDesc" ? bn - an : an - bn;
-    }
-    case "decidedDesc":
-    case "decidedAsc": {
-      const at = a.decidedAt ?? a.createdAt;
-      const bt = b.decidedAt ?? b.createdAt;
-      const cmp = at < bt ? -1 : at > bt ? 1 : 0;
-      return sort === "decidedDesc" ? -cmp : cmp;
-    }
-  }
-}
-
 /**
- * The decision records of a single project. Only this project's decisions are fetched, and the filters
- * and the sort are layered on the client because the count is bounded. "Superseded" is not a status
- * and no badge says it — a decision holds its status and the edges its author drew, and nothing else
- * (`AMB-D-410`). It is a filter choice, and what it selects on is the edge itself: rows another decision
- * points at with `supersedes`.
+ * The decision records of a single project, a page at a time. The filters, the sort and the page all go to
+ * core, which answers with the decisions on the page and how many match, so the rest are never read.
+ * "Superseded" is not a status and no badge says it — a decision holds its status and the edges its author
+ * drew, and nothing else (`AMB-D-410`). It is a filter choice, and what it selects on is the edge itself:
+ * rows another decision points at with `supersedes`.
  *
  * **Narrowing is the board's, not a second invention.** Status and the project's classification axes are
  * one filter panel of the same shape the board has, built from the same `core/filters` pieces: a row per
  * axis, values that pile up rather than replace, and a count on the toggle so a filter left in force out
- * of sight cannot pass for decisions that are simply gone. The assignments the classification axes judge
- * on are read in bulk, one query per axis, so a chip narrows what the screen already holds instead of
- * asking core again on every click. Only the axes that classify decisions are offered (`AMB-D-789`).
+ * of sight cannot pass for decisions that are simply gone. Only the axes that classify decisions are
+ * offered (`AMB-D-789`).
  *
  * **The search is core's, not the client's.** It reaches title, body and any live comment body — the third
- * of those being why it cannot be a substring match over the page: comments are not on the page payload,
- * and fetching every thread to look through them is what the bounded page exists to avoid. So the typed
- * text goes to `decision_search`, the same match the CLI's `search` runs, and comes back as the ids to
- * narrow to. Recognise a decision ref (`AMB-D-n`, or the bare `D-n`) and it narrows to that number instead,
- * without asking core at all (a task number lives in another space, so on this plane it matches nothing).
+ * of those not being on the page payload at all. The typed text goes to `decision_search`, the same match
+ * the CLI's `search` runs, and comes back as the ids to narrow the page by. A decision ref (`AMB-D-n`, `D-n`
+ * or a bare number) also pins that decision ahead of what the words found (`AMB-D-833`).
  */
 export function DecisionsScreen({ projectId, selectedDecisionId, onSelectDecision }: {
   projectId: number;
   selectedDecisionId?: number | null;
   onSelectDecision?: (id: number) => void;
 }) {
-  const decisions = useDecisionPage(projectId);
   const [sel, setSel] = useState<FilterSelection>({});
   // Whether the filters are open. Closed is where the tab starts, for the reason the board's are
   // (`AMB-D-654`): the values of every axis do not fit on a line, and a reader narrowing nothing
@@ -85,29 +59,7 @@ export function DecisionsScreen({ projectId, selectedDecisionId, onSelectDecisio
   // The decisions tab is the decision side, so an axis narrowed to tasks is not one of its axes at all
   // (`AMB-D-789`).
   const projectDims = axesFor("decision", dataAdapter.getProject(projectId)?.dimensions ?? []);
-  const dimIdsKey = projectDims.map((d) => d.id).join(",");
-  // The assignments of every axis this side offers (decisionId→dimId→the values on it), one query each,
-  // through the query cache rather than a bare effect: a value assigned elsewhere — the detail pane's
-  // selects, the CLI — acks with the "decisions" scope, and that is what brings the answer back.
-  const dimAssign = useQuery<DimAssignments>(
-    ["decisionDimAssign", projectId, dimIdsKey],
-    async () => {
-      const results = await Promise.all(
-        projectDims.map((d) =>
-          fetchProjectDecisionDimensionAssignments(projectId, d.id).then((rows) => ({ dimId: d.id, rows })),
-        ),
-      );
-      const m: DimAssignments = {};
-      for (const { dimId, rows } of results) {
-        // An axis admitting several values at once (`AMB-D-826`) answers with several rows for the one
-        // decision, and they are collected rather than overwriting each other.
-        for (const r of rows) ((m[r.decisionId] ??= {})[dimId] ??= []).push(r.valueId);
-      }
-      return m;
-    },
-  ).data ?? NO_ASSIGNMENTS;
-
-  const dims = decisionFilterDimensions(projectDims, dimAssign);
+  const dims = decisionFilterDimensions(projectDims);
   // How many axes are actually narrowing, counted over the axes that exist: a selection left behind by a
   // deleted dimension narrows nothing and must not be counted as if it did.
   const narrowedAxes = dims.filter((d) => (sel[d.id]?.length ?? 0) > 0).length;
@@ -119,18 +71,22 @@ export function DecisionsScreen({ projectId, selectedDecisionId, onSelectDecisio
   // match, it does not stand in for it. `null` back from the hook is "nothing was asked", which is not the
   // same as "nothing matched".
   const { hits, error: searchError } = useDecisionSearchIds(projectId, q);
-  // The pinned decision is kept whatever the words did, and drawn ahead of them — it is the first row, and
-  // the chosen sort orders everything below it.
-  const pinnedId = ref?.space === "decision" ? ref.num : null;
-  const shown = decisions
-    .filter((d) => passesFilters(d, dims, sel))
-    .filter((d) =>
-      Number(d.id) === pinnedId || hits === null || hits.has(Number(d.id)),
-    )
-    .sort((a, b) => compareDecisions(a, b, sort))
-    .sort((a, b) => Number(Number(b.id) === pinnedId) - Number(Number(a.id) === pinnedId));
-  // Paging sits outside filtering and sorting: change the filter, the search or the sort and we return to the first page.
-  const pager = usePager(shown, `${projectId}|${selectionKey(sel)}|${sort}|${q}`);
+  // The pinned decision is let in whatever the words did, and comes ahead of them; the chosen sort orders
+  // everything below it.
+  const pin = ref?.space === "decision" ? ref.num : null;
+  // Change the project, the filter, the search or the sort and the list returns to its first page.
+  const at = usePageOffset(`${projectId}|${selectionKey(sel)}|${sort}|${q}`);
+  const read = useHeldDecisionPage({
+    projectId,
+    filter: selectionFilter(dims, sel, ["status"]),
+    states: chosenDecisionStates(sel),
+    order: sort,
+    limit: at.pageSize,
+    offset: at.offset,
+    ids: hits && [...hits],
+    pin,
+  });
+  const pager = usePageWindow(at, read.totalMatched);
   // One value on one axis, turned on or off. Selecting is what composes the question (`AMB-D-655`), so
   // nothing here is exclusive: the values pile up within the axis, and an axis left empty narrows nothing.
   const toggleValue = (id: string, value: string) => setSel((prev) => {
@@ -212,10 +168,10 @@ export function DecisionsScreen({ projectId, selectedDecisionId, onSelectDecisio
 
       <div style={{ padding: 12, overflowY: "auto" }}>
         {composing && <DecisionCompose projectId={projectId} onDone={() => setComposing(false)} />}
-        {shown.length === 0 && !composing && (
+        {read.totalMatched === 0 && !composing && (
           <div style={{ color: "var(--c-text-muted)", padding: 16 }}>{t("dec.empty")}</div>
         )}
-        {pager.pageItems.map((d) => (
+        {read.decisions.map((d) => (
           <DecisionCard
             key={d.id}
             d={d}
@@ -223,14 +179,7 @@ export function DecisionsScreen({ projectId, selectedDecisionId, onSelectDecisio
             onSelect={onSelectDecision}
           />
         ))}
-        <Pager
-          page={pager.page}
-          pageCount={pager.pageCount}
-          total={pager.total}
-          start={pager.start}
-          pageSize={pager.pageSize}
-          onPage={pager.setPage}
-        />
+        <Pager {...pager} />
       </div>
     </>
   );

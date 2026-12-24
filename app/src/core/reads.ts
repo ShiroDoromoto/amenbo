@@ -22,7 +22,7 @@ import { addDays, compareDue, scheduleDay } from "./calendar";
 import { DUE_OVERDUE, DUE_TODAY, DUE_TOMORROW, DUE_WINDOWS, type DueCounts } from "./due";
 import { isClosed } from "./status";
 import type { Schedule, TaskCard } from "../mock/types";
-import type { ArchivedProjectDto, AttachmentDto, DecisionCommentDto, MadeInDto, SearchHitDto, SearchResultDto, TaskCommitDto, TaskDependenciesDto, TaskDueDayDto, TaskDueSpanDto, TaskPageDto, DecisionPageDto, RefTargetDto } from "../bindings/bindings";
+import type { ArchivedProjectDto, AttachmentDto, DecisionCommentDto, MadeInDto, SearchHitDto, SearchResultDto, TaskCommitDto, TaskDependenciesDto, TaskDueDayDto, TaskDueSpanDto, TaskPageDto, DecisionOrderDto, DecisionPageDto, DecisionStateDto, RefTargetDto } from "../bindings/bindings";
 
 // "Today" for the browser mock only. On the Tauri path core's today() resolves due:today, so this is unused.
 const TODAY = "2026-06-21";
@@ -224,25 +224,72 @@ export function useArchivedProjects(): ArchivedProject[] {
   return data ?? [];
 }
 
-/** Fetch a project's decision records (without leaning on snapshot.decisions). */
-export async function fetchDecisionPage(projectId: number): Promise<Decision[]> {
-  if (inTauri()) {
-    const r = await invoke<DecisionPageDto>("decision_page", {
-      projectId,
-      limit: null,
-      offset: 0,
-    });
-    return r.decisions;
-  }
-  // Browser fallback: the fixtures carry no decisions (snapshot.decisions is empty).
-  return getSnapshot().decisions.filter((d) => d.project?.id === projectId);
+/** One page of a project's decisions, as core is asked for it. */
+export interface DecisionPageQuery {
+  projectId: number;
+  filter?: string;
+  /** Only the decisions in any of these states, on top of the filter. Empty narrows nothing. */
+  states?: readonly DecisionStateDto[];
+  order?: DecisionOrderDto;
+  limit?: number | null;
+  offset?: number;
+  /** Only these decisions, on top of the rest: what a word search found. `null` narrows nothing; `[]` matches nothing. */
+  ids?: readonly number[] | null;
+  /** The decision named by its number: let in beside `ids` and put first. The filter and the states hold it like any other. */
+  pin?: number | null;
 }
 
-/** Subscribing read of a project's decision records, used by the decisions tab. Status filtering and sorting
- * are layered on top client-side because the page is the project's decisions whole; the
- * text search is not — see {@link useDecisionSearchIds}. */
+export interface DecisionPage {
+  decisions: Decision[];
+  totalMatched: number;
+}
+
+const NO_DECISIONS: DecisionPage = { decisions: [], totalMatched: 0 };
+
+/** Fetch one page of a project's decisions (Tauri: `decision_page`; browser: the snapshot's, narrowed the same way). */
+export async function fetchDecisionPage(q: DecisionPageQuery): Promise<DecisionPage> {
+  if (inTauri()) {
+    const r = await invoke<DecisionPageDto>("decision_page", {
+      projectId: q.projectId,
+      filter: q.filter ?? "",
+      states: q.states ?? [],
+      ids: q.ids ?? null,
+      pin: q.pin ?? null,
+      order: q.order ?? "createdDesc",
+      limit: q.limit ?? null,
+      offset: q.offset ?? 0,
+    });
+    return { decisions: r.decisions, totalMatched: r.totalMatched };
+  }
+  return mockDecisionPage(q);
+}
+
+/**
+ * Subscribing hook around {@link fetchDecisionPage}, for the decision list. The last answer stands until the next
+ * one, within one project and one page size, as {@link useHeldTaskPage}'s does.
+ */
+export function useHeldDecisionPage(q: DecisionPageQuery): DecisionPage {
+  const { data, error } = useQuery<DecisionPage>(
+    [
+      "decisionPage", q.projectId, q.filter ?? "", q.states?.join(",") ?? "", q.order ?? "createdDesc",
+      q.limit ?? null, q.offset ?? 0, q.ids?.join(",") ?? null, q.pin ?? null,
+    ],
+    () => fetchDecisionPage(q),
+  );
+  const scope = `${q.projectId}|${q.limit ?? ""}`;
+  const held = useRef<{ scope: string; page: DecisionPage } | null>(null);
+  if (data) held.current = { scope, page: data };
+  else if (error !== undefined || held.current?.scope !== scope) held.current = null;
+  return held.current?.page ?? NO_DECISIONS;
+}
+
+/** Subscribing read of a project's decision records whole, newest first: what the detail pane's picker of another
+ * decision offers. The list reads a page at a time ({@link useHeldDecisionPage}). */
 export function useDecisionPage(projectId: number): Decision[] {
-  const { data } = useQuery<Decision[]>(["decisions", projectId], () => fetchDecisionPage(projectId));
+  const { data } = useQuery<Decision[]>(
+    ["decisions", projectId],
+    () => fetchDecisionPage({ projectId }).then((page) => page.decisions),
+  );
   return data ?? [];
 }
 
@@ -252,7 +299,7 @@ export function useDecisionPage(projectId: number): Decision[] {
  * The page payload carries a decision's title and body but not its comment thread, so a client-side
  * substring match can only ever reach two of the three places the words reach, and the CLI answers a search
  * the GUI cannot. Loading every thread to close that gap is the opposite of what a bounded page is for, so
- * the query goes to core instead and comes back as ids the screen narrows what it already holds by.
+ * the query goes to core instead and comes back as ids the list hands to its own read ({@link DecisionPageQuery.ids}).
  *
  * `hits === null` means "no search" (an empty box), which is not the same as "matched nothing" — the caller
  * must not confuse an unasked question with an empty answer.
@@ -930,6 +977,37 @@ function mockSort(tasks: TaskCard[], sort: string): TaskCard[] {
   };
   const out = [...tasks].sort(cmp);
   return desc ? out.reverse() : out;
+}
+
+function mockDecisionPage(q: DecisionPageQuery): DecisionPage {
+  const inState: Record<DecisionStateDto, (d: Decision) => boolean> = {
+    draft: (d) => d.draft,
+    decided: (d) => d.status === "decided",
+    rejected: (d) => d.status === "rejected",
+    superseded: (d) => d.supersededBy.length > 0,
+  };
+  const text = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+  const newest = (a: Decision, b: Decision) => text(b.createdAt, a.createdAt) || b.id - a.id;
+  const decided = (a: Decision, b: Decision) => text(a.decidedAt ?? a.createdAt, b.decidedAt ?? b.createdAt);
+  const compare: Record<DecisionOrderDto, (a: Decision, b: Decision) => number> = {
+    createdDesc: newest,
+    numberDesc: (a, b) => b.id - a.id,
+    numberAsc: (a, b) => a.id - b.id,
+    decidedDesc: (a, b) => decided(b, a) || newest(a, b),
+    decidedAsc: (a, b) => decided(a, b) || newest(a, b),
+  };
+  const matched = getSnapshot().decisions
+    .filter((d) => d.project?.id === q.projectId)
+    // The list writes nothing but classification into the filter, and nothing is classified out here.
+    .filter(() => !q.filter)
+    .filter((d) => !q.states?.length || q.states.some((s) => inState[s](d)))
+    .filter((d) => !q.ids || q.ids.includes(d.id) || d.id === q.pin)
+    .sort((a, b) => Number(b.id === q.pin) - Number(a.id === q.pin) || compare[q.order ?? "createdDesc"](a, b));
+  const offset = q.offset ?? 0;
+  return {
+    decisions: matched.slice(offset, offset + (q.limit ?? matched.length)),
+    totalMatched: matched.length,
+  };
 }
 
 function mockTaskPage(q: TaskPageQuery): TaskPage {

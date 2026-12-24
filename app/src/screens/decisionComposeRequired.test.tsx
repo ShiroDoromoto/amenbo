@@ -40,7 +40,6 @@ vi.mock("../core/mutations", () => ({
     hoisted.asked.push(`${title}:${ids.join(",")}`);
     return Promise.resolve();
   },
-  fetchProjectDecisionDimensionAssignments: () => Promise.resolve([]),
 }));
 
 import { DecisionCompose } from "./DecisionsScreen";

@@ -47,7 +47,8 @@
 //   ["taskSearch", projectId, text]                       the ids a word search found
 //   ["smartView", viewId, page, pageSize, me]             one page of a smart view
 //   ["task", id]                                          a single task
-//   ["decisions", projectId]                              decision records
+//   ["decisions", projectId]                              a project's decision records, whole
+//   ["decisionPage", projectId, filter, states, order, limit, offset, ids, pin]  one page of the decision list
 import { useEffect, useReducer, useRef } from "react";
 
 export type QueryKey = ReadonlyArray<string | number | boolean | null | undefined>;
@@ -160,12 +161,12 @@ export const SCOPE_WATCHERS: Readonly<Record<string, readonly string[]>> = {
   decisions: ["decisions"],
   decision: ["decisions"],
   decisionComments: ["decisions"],
-  // The two classification maps — which task, and which decision, sits on which value of which
-  // axis. Each is watched on its own side and on "tasks" besides, because the axes and their
-  // values fold there whichever side carries them: a value renamed or deleted from the CLI has to
-  // reach both, or the chips go on answering off a map that no longer names it.
+  // A page of the decision list, narrowed by the project's axes as well as by the decisions' own state.
+  // The axes and their values fold to "tasks" whichever side carries them, so it watches both: a value
+  // deleted from the CLI has to reach it, or the page stays narrowed by a value that is gone.
+  decisionPage: ["decisions", "tasks"],
+  // The board's classification map — which task sits on which value of which axis.
   dimAssign: ["tasks"],
-  decisionDimAssign: ["decisions", "tasks"],
   attachments: ["attachments"],
   // A page of hits is drawn from every face at once — a task's words, a decision's, a comment on
   // either, an axis label, an attachment's name — so it goes stale on any of the scopes those sit in.

@@ -426,11 +426,12 @@ describe("invalidateScopes — a scope reaches the queries drawn from it", () =>
     return createElement("span", { "data-k": k }, data ?? "…");
   }
 
-  // The maps the filter chips judge on, which reach this path and no other when the writing happened
-  // outside the window: a `dimension set` typed at the terminal folds to a scope here, where a value
-  // chosen on screen comes back through its own ack instead. A key missing from the switch is silent —
-  // the feed folds the scope, nothing refetches, and the chips go on narrowing by the map they had.
-  it("refetches both classification maps when the axes move, and each on its own side", async () => {
+  // What the two tabs are narrowed by classification through — the board's map and the decision list's
+  // page — which reach this path and no other when the writing happened outside the window: a
+  // `dimension set` typed at the terminal folds to a scope here, where a value chosen on screen comes back
+  // through its own ack instead. A key missing from the switch is silent — the feed folds the scope,
+  // nothing refetches, and the screen goes on showing the narrowing it had.
+  it("refetches the board's map and the decision page when the axes move, and each on its own side", async () => {
     // One tree, because `render` replaces what the root is showing: mounted apart, the first probe
     // would be unmounted by the second and stop being live before anything was invalidated.
     render(
@@ -438,7 +439,7 @@ describe("invalidateScopes — a scope reaches the queries drawn from it", () =>
         "div",
         null,
         createElement(KeyProbe, { qkey: ["dimAssign", 1, "1,2"], k: "board" }),
-        createElement(KeyProbe, { qkey: ["decisionDimAssign", 1, "1,2"], k: "decs" }),
+        createElement(KeyProbe, { qkey: ["decisionPage", 1, "dim:1=11"], k: "decs" }),
       ),
     );
     await settle();
@@ -450,7 +451,7 @@ describe("invalidateScopes — a scope reaches the queries drawn from it", () =>
     expect([count("board"), count("decs")]).toEqual([1, 2]);
 
     // The axes themselves — added, renamed, deleted — fold to "tasks" whichever side carries them, so
-    // this one has to reach both maps or one of the two keeps naming a value that is gone.
+    // this one has to reach both or one of the two keeps answering by a value that is gone.
     invalidateScopes(new Set(["tasks"]));
     await settle();
     expect([count("board"), count("decs")]).toEqual([2, 3]);

@@ -1740,45 +1740,91 @@ pub fn tasks_by_ids(ids: Vec<i64>) -> Result<Vec<TaskCardDto>, CmdError> {
     Ok(ids.iter().filter_map(|id| found.remove(id)).collect())
 }
 
-/// Return a project's decision records (the decisions tab fetches just its own window). Status
-/// filtering, search and sorting are layered on in the client, since the count is bounded. Omitting
-/// `limit` means everything (from `offset` on).
+/// The **paged read** behind the decision list: core narrows, orders and cuts it, and only the decisions
+/// on the page are hydrated into `DecisionDto`. The `filter` grammar is `decision list --filter`'s. It
+/// names one status at a time, so the set of states the list narrows by comes apart from it, in `states`;
+/// left out or empty, that narrows nothing.
+///
+/// `ids` narrows to what a word search found ([`decision_search`]): left out it narrows nothing, and an
+/// empty list matches nothing. `pin` is the decision named by its number, let in beside `ids` and put
+/// first; the filter and the states hold it like any other decision. Omitting `order` means newest created
+/// first, and omitting `limit` means everything (from `offset` on).
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn decision_page(
     project_id: i64,
+    filter: Option<String>,
+    states: Option<Vec<DecisionStateDto>>,
+    ids: Option<Vec<i64>>,
+    pin: Option<i64>,
+    order: Option<DecisionOrderDto>,
     limit: Option<usize>,
     offset: Option<usize>,
 ) -> Result<DecisionPageDto, CmdError> {
+    use amenbo_core::store_engine::{self, DecisionQuery, DecisionState};
+
     let _perf = amenbo_core::perf::Timer::start("decision_page");
     let store = open_store_read()?;
     let read_model = store.read_model();
     let conn = read_model.conn();
-    let query = amenbo_core::store_engine::DecisionQuery {
-        reach: store.reach(),
-        project_id,
-        filter: &amenbo_core::query::DecisionFilter::default(),
-        states: &[],
-        ids: None,
-        pin: None,
-        order: amenbo_core::store_engine::DecisionOrder::CreatedDesc,
-        limit,
-        offset: offset.unwrap_or(0),
-    };
-    let page = amenbo_core::store_engine::decision_page(conn, &query)?;
-    let mut rows = amenbo_core::store_engine::read::decision_card_rows(conn, &page.ids)?;
+    let mut parsed =
+        query::DecisionFilter::parse(&filter.unwrap_or_default(), amenbo_core::time::today())?;
+    parsed.resolve(conn)?;
+    let states: Vec<DecisionState> = states.unwrap_or_default().into_iter().map(Into::into).collect();
+
+    let page = store_engine::decision_page(
+        conn,
+        &DecisionQuery {
+            reach: store.reach(),
+            project_id,
+            filter: &parsed,
+            states: &states,
+            ids: ids.as_deref(),
+            pin,
+            order: order.unwrap_or(DecisionOrderDto::CreatedDesc).into(),
+            limit,
+            offset: offset.unwrap_or(0),
+        },
+    )?;
+    let mut rows = store_engine::read::decision_card_rows(conn, &page.ids)?;
     let decisions = page.ids.iter().filter_map(|id| rows.remove(id)).map(decision_card_from_row).collect();
     Ok(DecisionPageDto { decisions, total_matched: page.total_matched })
+}
+
+impl From<DecisionStateDto> for amenbo_core::store_engine::DecisionState {
+    fn from(state: DecisionStateDto) -> Self {
+        use amenbo_core::store_engine::DecisionState;
+        match state {
+            DecisionStateDto::Draft => DecisionState::Draft,
+            DecisionStateDto::Decided => DecisionState::Decided,
+            DecisionStateDto::Rejected => DecisionState::Rejected,
+            DecisionStateDto::Superseded => DecisionState::Superseded,
+        }
+    }
+}
+
+impl From<DecisionOrderDto> for amenbo_core::store_engine::DecisionOrder {
+    fn from(order: DecisionOrderDto) -> Self {
+        use amenbo_core::store_engine::DecisionOrder;
+        match order {
+            DecisionOrderDto::CreatedDesc => DecisionOrder::CreatedDesc,
+            DecisionOrderDto::NumberDesc => DecisionOrder::NumberDesc,
+            DecisionOrderDto::NumberAsc => DecisionOrder::NumberAsc,
+            DecisionOrderDto::DecidedDesc => DecisionOrder::DecidedDesc,
+            DecisionOrderDto::DecidedAsc => DecisionOrder::DecidedAsc,
+        }
+    }
 }
 
 /// The ids of a project's decisions matching a free-text search — title, body, **and any live comment
 /// body**, which is the arm the client cannot reach on its own (comments are not on the page payload, and
 /// loading every decision's thread to look through them is exactly what the bounded page exists to avoid).
 ///
-/// It returns ids and not cards on purpose: the screen already holds the project's decisions, so the search
-/// is a narrowing of what it has rather than a second listing to reconcile. And it reads the same word
-/// index the CLI's `search` does, so the two faces cannot come to disagree about what a word matches — the
-/// term is passed structurally because the filter grammar carries no words, and splits on whitespace
-/// besides, whereas a search box hands over phrases.
+/// It returns ids and not cards because the search is not a second listing: the screen hands the ids to
+/// [`decision_page`], which reads only the page it shows. And it reads the same word index the CLI's
+/// `search` does, so the two faces cannot come to disagree about what a word matches — the term is passed
+/// structurally because the filter grammar carries no words, and splits on whitespace besides, whereas a
+/// search box hands over phrases.
 #[tauri::command]
 pub fn decision_search(project_id: i64, text: String) -> Result<Vec<i64>, CmdError> {
     let _perf = amenbo_core::perf::Timer::start("decision_search");
@@ -3995,20 +4041,6 @@ pub fn project_dimension_assignments(project_id: i64, dimension_id: i64) -> Resu
         .collect())
 }
 
-/// Every decision assignment (`decisionId`→`valueId`) for one project on one dimension, in a single
-/// read — [`project_dimension_assignments`] on the decision side. The decisions tab holds the whole
-/// project's decisions already, so its filters narrow what it has rather than asking core per chip.
-#[tauri::command]
-pub fn project_decision_dimension_assignments(project_id: i64, dimension_id: i64) -> Result<Vec<DimensionDecisionValueDto>, CmdError> {
-    let store = open_store_read()?;
-    let read_model = store.read_model();
-    let rows = amenbo_core::store_engine::read::project_decision_dimension_assignments(read_model.conn(), project_id, dimension_id)?;
-    Ok(rows
-        .into_iter()
-        .map(|(decision_id, value_id)| DimensionDecisionValueDto { decision_id, value_id })
-        .collect())
-}
-
 /// Assign the task to a facet (`kind=Some("ai")` means the person's AI — it lands in the mailbox),
 /// or clear it (`kind=None`). Assignment is on the facet alone. Idempotent — same facet is a no-op —
 /// because `set_task_assignee` commits in a transaction of its own, so calling it with an unchanged
@@ -6146,8 +6178,8 @@ pub(crate) mod tests {
     /// every decision. Every layer's own tests were green.
     ///
     /// So this asserts the thing the mocks cannot: that calling it returns the ids, and that the match
-    /// reaches a **comment body** — the arm the whole command exists for, since the page payload the client
-    /// filters over does not carry one.
+    /// reaches a **comment body** — the arm the whole command exists for, since the page payload does not
+    /// carry one.
     #[test]
     fn decision_search_runs_against_a_real_store_and_reaches_comment_bodies() {
         let _env = env_guard();
@@ -6184,6 +6216,86 @@ pub(crate) mod tests {
 
         // A term nowhere is an empty answer, not an error — the screen shows nothing rather than everything.
         assert!(decision_search(project_id, "どこにも無い語".to_string()).unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// `decision_page` against a real store: every argument the list sends reaches the read, by the name
+    /// the screen spells it with, and leaving them all out answers with the project whole.
+    #[test]
+    fn decision_page_narrows_orders_and_cuts_by_what_the_screen_sends() {
+        let _env = env_guard();
+        let tmp = amenbo_scratch::scratch("decision-page");
+        std::env::set_var("AMENBO_HOME", &tmp);
+
+        let mut store = Store::open().unwrap();
+        let project_id = store
+            .project_add(amenbo_core::ops::project::NewProject {
+                name: "テストPJ".into(),
+                view: View::List,
+                notes: String::new(),
+                color: None,
+            })
+            .unwrap()
+            .id;
+        let axis = store
+            .dimension_add(
+                project_id,
+                amenbo_core::ops::dimension::NewDimension { name: "テーマ".into(), ..Default::default() },
+            )
+            .unwrap();
+        let value = store.dimension_value_add(axis.id, "メイン", None, None).unwrap();
+        let made: Vec<i64> = (0..4)
+            .map(|n| {
+                store
+                    .add_decision(amenbo_core::ops::decision::NewDecision {
+                        proposed_by: None,
+                        title: format!("決定{n}"),
+                        body: String::new(),
+                        project_id,
+                        made_in: None,
+                    })
+                    .unwrap()
+                    .id
+            })
+            .collect();
+        store.set_decision_dimension_value(made[1], value.id).unwrap();
+        store.set_decision_dimension_value(made[2], value.id).unwrap();
+        store.reject_decision(made[2], ActorKind::Human).unwrap();
+        drop(store);
+
+        let answer = |page: DecisionPageDto| {
+            (page.decisions.iter().map(|d| d.id).collect::<Vec<_>>(), page.total_matched)
+        };
+        let order = |name: &str| serde_json::from_value::<DecisionOrderDto>(serde_json::json!(name)).unwrap();
+        let states = |names: &[&str]| {
+            serde_json::from_value::<Vec<DecisionStateDto>>(serde_json::json!(names)).unwrap()
+        };
+
+        let whole = decision_page(project_id, None, None, None, None, None, None, None).unwrap();
+        assert_eq!(answer(whole), (vec![made[3], made[2], made[1], made[0]], 4));
+
+        let second = decision_page(
+            project_id, None, None, None, None, Some(order("numberAsc")), Some(2), Some(2),
+        );
+        assert_eq!(answer(second.unwrap()), (vec![made[2], made[3]], 4), "the total is not the page's");
+
+        let on_axis = Some(format!("dim:{}={}", axis.id, value.id));
+        let filed = decision_page(
+            project_id, on_axis.clone(), None, None, None, Some(order("numberDesc")), Some(50), None,
+        );
+        assert_eq!(answer(filed.unwrap()), (vec![made[2], made[1]], 2));
+        let rejected = decision_page(
+            project_id, on_axis, Some(states(&["rejected", "superseded"])), None, None, None, Some(50), None,
+        );
+        assert_eq!(answer(rejected.unwrap()), (vec![made[2]], 1));
+
+        let found = decision_page(
+            project_id, None, None, Some(vec![made[3]]), Some(made[0]), None, Some(50), None,
+        );
+        assert_eq!(answer(found.unwrap()), (vec![made[0], made[3]], 2), "the pinned one comes first");
+        let nothing = decision_page(project_id, None, None, Some(vec![]), None, None, Some(50), None);
+        assert_eq!(answer(nothing.unwrap()), (vec![], 0));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

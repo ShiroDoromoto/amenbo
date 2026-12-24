@@ -1,6 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { decisionFilterDimensions, filterDimensions, parseRefQuery, passesFilters, selectionFilter, selectionKey } from "./filters";
-import type { DecisionDto } from "../bindings/bindings";
+import { chosenDecisionStates, decisionFilterDimensions, filterDimensions, parseRefQuery, passesFilters, selectionFilter, selectionKey } from "./filters";
 import type { TaskCard } from "../mock/types";
 
 describe("filters: user-defined classifications (unified dimension)", () => {
@@ -177,39 +176,31 @@ describe("filters: the decisions tab narrows the same way the board does", () =>
     sequential: false, appliesTo: "both" as const,
     values: [{ id: 11, name: "メイン", closed: false }, { id: 12, name: "会話の窓", closed: false }],
   };
-  const assign = { 1: { 1: [11] }, 2: { 1: [12] } };
-  const dims = decisionFilterDimensions([dim], assign);
-  const decision = (id: number, status: string, supersededBy: unknown[] = []) =>
-    ({ id, status, draft: false, supersededBy }) as unknown as DecisionDto;
+  const dims = decisionFilterDimensions([dim]);
+  // What the tab sends to core: the project's axes as a filter expression, the status axis as states.
+  const sent = (sel: Record<string, string[]>) => [selectionFilter(dims, sel, ["status"]), chosenDecisionStates(sel)];
 
   it("offers the status axis, then the project's own axes", () => {
     expect(dims.map((d) => d.id)).toEqual(["status", "dim:1"]);
     expect(dims[0].options.map((o) => o.value)).toEqual(["draft", "decided", "rejected", "superseded"]);
   });
 
-  it("narrows by classification, and an axis with nothing chosen narrows nothing", () => {
-    const mine = decision(1, "decided");
-    const theirs = decision(2, "decided");
-    const unfiled = decision(3, "decided");
-    expect(passesFilters(mine, dims, { "dim:1": ["11"] })).toBe(true);
-    expect(passesFilters(theirs, dims, { "dim:1": ["11"] })).toBe(false);
-    expect(passesFilters(unfiled, dims, { "dim:1": ["11"] })).toBe(false);
-    expect(passesFilters(unfiled, dims, {})).toBe(true);
-    expect(passesFilters(unfiled, dims, { "dim:1": [] })).toBe(true);
+  it("writes classification into the filter, one token per value, and an axis with nothing chosen not at all", () => {
+    expect(sent({ "dim:1": ["11"] })).toEqual(["dim:1=11", []]);
+    expect(sent({ "dim:1": ["11", "12"] })).toEqual(["dim:1=11 dim:1=12", []]);
+    expect(sent({})).toEqual(["", []]);
+    expect(sent({ status: [], "dim:1": [] })).toEqual(["", []]);
   });
 
-  it("reads superseded off the edge and not off the status, and ANDs the two axes", () => {
-    const overturned = decision(1, "decided", [{ id: 9, name: null }]);
-    const standing = decision(2, "decided");
-    expect(passesFilters(overturned, dims, { status: ["superseded"] })).toBe(true);
-    expect(passesFilters(standing, dims, { status: ["superseded"] })).toBe(false);
-    // The two axes are ANDed: the overturned one is filed under the first value, so it survives that
-    // pairing and drops out of the other.
-    expect(passesFilters(overturned, dims, { status: ["superseded"], "dim:1": ["11"] })).toBe(true);
-    expect(passesFilters(overturned, dims, { status: ["superseded"], "dim:1": ["12"] })).toBe(false);
+  it("sends every chosen state beside the filter, never inside it", () => {
+    expect(sent({ status: ["superseded", "draft"], "dim:1": ["12"] })).toEqual(["dim:1=12", ["draft", "superseded"]]);
+  });
+
+  it("drops a value that names no option, so a stale selection narrows nothing", () => {
+    expect(sent({ status: ["retired"], "dim:1": ["99"] })).toEqual(["", []]);
   });
 
   it("does not surface an axis with no values (nothing to narrow)", () => {
-    expect(decisionFilterDimensions([{ ...dim, id: 2, values: [] }], {}).map((d) => d.id)).toEqual(["status"]);
+    expect(decisionFilterDimensions([{ ...dim, id: 2, values: [] }]).map((d) => d.id)).toEqual(["status"]);
   });
 });

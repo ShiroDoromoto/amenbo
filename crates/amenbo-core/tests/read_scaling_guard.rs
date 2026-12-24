@@ -192,15 +192,17 @@ fn assert_calendar_rows_are_capped(small: &Seeded, big: &Seeded) {
     }
 }
 
-/// Guard 8 — a **grouped page** reads one page of tasks and the dependencies touching it, however many
+/// Guard 8 — a **grouped page** reads one page of tasks and the dependencies it is drawn from, however many
 /// tasks and dependencies the project holds. Its stores are its own ([`common::seed_grouped`]), because
-/// the open tasks of the shared one do not grow.
+/// the open tasks of the shared one do not grow. What grows with the store is a column's total.
 #[test]
 fn a_grouped_page_reads_the_same_rows_as_the_store_grows() {
-    use amenbo_core::store_engine::{grouped_list_page, grouped_todo_page, GROUPED_PAGE};
-    let (small, big) = (common::seed_grouped(SMALL / 8), common::seed_grouped(BIG / 8));
-    for (label, read) in [("list", grouped_list_page as common::GroupedRead), ("todo", grouped_todo_page)] {
-        let (few, many) = (common::run_grouped(&small, read), common::run_grouped(&big, read));
+    use amenbo_core::model::TaskStatus;
+    use amenbo_core::store_engine::{
+        board_column_page, grouped_list_page, BoardColumn, GroupedPage, GROUPED_PAGE,
+    };
+    use common::Tied;
+    let assert_capped = |label: &str, few: &GroupedPage, many: &GroupedPage| {
         assert_eq!(few.ids.len(), GROUPED_PAGE, "{label}: the page is full at N={SMALL}");
         assert_eq!(many.ids.len(), GROUPED_PAGE, "{label}: and holds no more at N={BIG}");
         assert!(!few.dependencies.is_empty(), "{label}: the tasks are tied — seeding drift");
@@ -209,6 +211,24 @@ fn a_grouped_page_reads_the_same_rows_as_the_store_grows() {
             few.dependencies.len(),
             "{label}: the dependencies read grew with the store"
         );
+    };
+
+    let list = |open| {
+        let seeded = common::seed_grouped(open, TaskStatus::Todo, Tied::InFours);
+        common::run_grouped(&seeded, grouped_list_page)
+    };
+    assert_capped("list", &list(SMALL / 2), &list(BIG / 2));
+
+    for column in [BoardColumn::Todo, BoardColumn::InProgress, BoardColumn::Blocked] {
+        for tied in [Tied::InFours, Tied::OnTheFirst] {
+            let read = |open| {
+                let seeded = common::seed_grouped(open, column.status(), tied);
+                let read = common::run_grouped(&seeded, |conn, q| board_column_page(conn, q, column));
+                assert_eq!(read.total, open, "{column:?} {tied:?}: the total counts the whole column");
+                read.page
+            };
+            assert_capped(&format!("{column:?} {tied:?}"), &read(SMALL / 2), &read(BIG / 2));
+        }
     }
 }
 

@@ -1956,6 +1956,18 @@ pub const STEPS: &[Step] = &[
         name: "add task.assigned_at, seeded from the last assignment the activity ledger holds",
         apply: Apply::Custom(keep_when_each_task_was_assigned),
     },
+    Step {
+        to: 180,
+        name: "index a project's tasks in order, by status and assignee",
+        // The board's `todo` column puts a person's tasks first, and off v178's index alone finding the few
+        // that are a person's reads every `todo` task of the project. The columns are there from the table's
+        // first shape, so the index is declared in `schema::EXTRA_SQL` as well, as at v178. No row is
+        // touched. The statement is repeated in frozen text rather than referenced, as every step's is.
+        apply: Apply::Sql(
+            "CREATE INDEX IF NOT EXISTS task_by_project_status_assignee_order \
+             ON task(project_id, status, assignee_kind, order_key);",
+        ),
+    },
 ];
 
 /// v179: `task.assigned_at`, when the present assignee was put on the task.
@@ -17922,13 +17934,17 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// v178: a store from before it gains the two indexes, and a store born now has them.
+    /// v178 and v180: a store from before them gains the indexes, and a store born now has them.
     #[test]
     fn a_projects_tasks_are_indexed_in_order_from_v178() {
         let assert_indexed = |engine: &StoreEngine, whose: &str| {
             for (index, columns) in [
                 ("task_by_project_status_order", vec!["project_id", "status", "order_key"]),
                 ("task_by_project_order", vec!["project_id", "order_key"]),
+                (
+                    "task_by_project_status_assignee_order",
+                    vec!["project_id", "status", "assignee_kind", "order_key"],
+                ),
             ] {
                 let mut stmt =
                     engine.conn().prepare("SELECT name FROM pragma_index_info(?1) ORDER BY seqno").unwrap();
@@ -17937,7 +17953,7 @@ mod tests {
                 assert_eq!(found, columns, "{whose}: {index}");
             }
         };
-        for version in [OLDEST_FROZEN_VERSION, 177] {
+        for version in [OLDEST_FROZEN_VERSION, 177, 179] {
             let dir = scratch(&format!("task-order-indexes-v{version}"));
             let engine = store_at(&dir, version);
 

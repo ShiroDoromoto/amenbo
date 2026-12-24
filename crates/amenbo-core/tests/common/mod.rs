@@ -294,13 +294,19 @@ pub fn seed(bulk: usize) -> Seeded {
     Seeded { engine, project_id, total_tasks, tmp }
 }
 
-/// How many tasks each group of [`seed_grouped`] holds, one waiting on the next.
-const GROUP_TASKS: usize = 4;
+/// How the open tasks of [`seed_grouped`] are tied.
+#[derive(Clone, Copy, Debug)]
+pub enum Tied {
+    /// In groups of four, each task waiting on the one before it.
+    InFours,
+    /// Every task waiting on the first.
+    OnTheFirst,
+}
 
-/// Seed a project of `groups` groups of open tasks tied by dependencies and as many closed tasks as open
-/// ones — apart from [`seed`], whose open tasks are a fixed few with no dependency among them, so that
-/// here the tasks and the dependencies a grouped page chooses from both grow.
-pub fn seed_grouped(groups: usize) -> Seeded {
+/// Seed a project of `open` tasks of one open status tied by dependencies and as many closed ones — apart
+/// from [`seed`], whose open tasks are a fixed few with no dependency among them, so that here the tasks and
+/// the dependencies a grouped page chooses from both grow.
+pub fn seed_grouped(open: usize, status: TaskStatus, tied: Tied) -> Seeded {
     let (tmp, _) = temp_paths();
     let mut database = Database::default();
     let db = &mut database;
@@ -315,14 +321,13 @@ pub fn seed_grouped(groups: usize) -> Seeded {
         updated_at: now,
         ..Default::default()
     });
-    let open = groups * GROUP_TASKS;
     for idx in 0..open * 2 {
         let id = (idx + 1) as i64;
         let ended = idx >= open;
         db.tasks.push(Task {
             id,
             title: format!("grouped #{idx}"),
-            status: if ended { TaskStatus::Done } else { TaskStatus::Todo },
+            status: if ended { TaskStatus::Done } else { status },
             completed_at: ended.then_some(now),
             project_id: Some(project_id),
             order_key: Some(format!("{idx:010}")),
@@ -330,11 +335,15 @@ pub fn seed_grouped(groups: usize) -> Seeded {
             updated_at: now,
             ..Default::default()
         });
-        if !ended && idx % GROUP_TASKS > 0 {
+        let blocker = match tied {
+            Tied::InFours => (idx % 4 > 0).then(|| id - 1),
+            Tied::OnTheFirst => (idx > 0).then_some(1),
+        };
+        if let Some(blocked_by_id) = blocker.filter(|_| !ended) {
             db.task_dependencies.push(TaskDependency {
                 id: (db.task_dependencies.len() + 1) as i64,
                 task_id: id,
-                blocked_by_id: id - 1,
+                blocked_by_id,
                 created_by_kind: Some(ActorKind::Ai),
                 established_at: Some(now),
                 created_at: now,
@@ -347,13 +356,12 @@ pub fn seed_grouped(groups: usize) -> Seeded {
     Seeded { engine, project_id, total_tasks: open * 2, tmp }
 }
 
-/// A grouped read, as [`run_grouped`] is handed it.
-pub type GroupedRead =
-    fn(&rusqlite::Connection, &store_engine::GroupedQuery) -> store_engine::Result<store_engine::GroupedPage>;
-
-/// Run a grouped read ([`store_engine::grouped_list_page`] / [`store_engine::grouped_todo_page`]) once for
+/// Run a grouped read ([`store_engine::grouped_list_page`] / [`store_engine::board_column_page`]) once for
 /// its first page, with nothing narrowed.
-pub fn run_grouped(s: &Seeded, read: GroupedRead) -> store_engine::GroupedPage {
+pub fn run_grouped<P>(
+    s: &Seeded,
+    read: impl Fn(&rusqlite::Connection, &store_engine::GroupedQuery) -> store_engine::Result<P>,
+) -> P {
     let filter = Filter::parse("", time::today()).unwrap();
     let q = store_engine::GroupedQuery {
         reach: amenbo_core::reach::Reach::All,

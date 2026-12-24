@@ -2045,6 +2045,7 @@ export const zhHans: Translation = {
     "done.confirm": "完成", "done.cancel": "取消",
     "card.addTaskTip": "添加任务", "card.assigneeTip": "负责人（委派给谁）",
     "block.deps": "无法开始（依赖）：正在等待 {names}",
+    "block.depNamed": "等待{status}的 {ref}",
     "block.decisions": "无法开始（前提尚未定论）：{refs}",
     "block.notStarted": "无法开始（在等它的开始日）：自 {date} 起",
     "block.draft": "无法开始（还在创建中）：请先完成创建",

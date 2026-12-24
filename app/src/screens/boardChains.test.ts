@@ -11,8 +11,8 @@ function card(id: number, blockedBy: number[] = [], over: Partial<TaskCard> = {}
   return {
     id, title: `t${id}`, ref: `#${id}`, notes: "", projectId: null, status: "todo",
     assignee: null, roleId: null, priority: null, due: null, completedAt: null,
-    comments: 0, ready: blockedBy.length === 0, blockedBy: blockedBy.map((b) => ({ id: b, name: `t${b}` })),
-    placement: null, createdBy: null, linkedDecisions: [], blockedByDecisions: [], waitingOnValues: [],
+    comments: 0, ready: blockedBy.length === 0, blockedBy: blockedBy.map((b) => ({ id: b, name: `t${b}`, status: "todo" as const })),
+    placement: null, createdBy: null, linkedDecisions: [], blockedByDecisions: [], waitingOnValues: [], dimensionValues: [],
     start: null, notStartedUntil: null, draft: false,
     createdAt: "2026-06-01T09:00:00Z", updatedAt: "2026-06-01T09:00:00Z",
     ...over,
@@ -79,7 +79,7 @@ describe("chainStep", () => {
   });
 
   it.each<[string, Partial<TaskCard>]>([
-    ["an unfinished blocker", { blockedBy: [{ id: 2, name: "b" }] }],
+    ["an unfinished blocker", { blockedBy: [{ id: 2, name: "b", status: "todo" }] }],
     ["an unsettled decision", { blockedByDecisions: [{ id: 1, name: "d", ref: "AMB-D-1" }] }],
     ["a value not closed", { waitingOnValues: [{ dimensionId: 1, axis: "a", value: "v" }] }],
     ["a start still ahead", { notStartedUntil: { kind: "day", day: "2026-12-24" } }],

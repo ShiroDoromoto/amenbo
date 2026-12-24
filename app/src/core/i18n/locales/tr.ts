@@ -2043,6 +2043,7 @@ export const tr: Translation = {
     "done.confirm": "Tamamla", "done.cancel": "Vazgeç",
     "card.addTaskTip": "İş ekle", "card.assigneeTip": "Sorumlu (kime devredildiği)",
     "block.deps": "Başlayamaz (bağımlılık): {names} bekleniyor",
+    "block.depNamed": "{ref} ({status}) bekleniyor",
     "block.decisions": "Başlayamaz (dayanak karara bağlanmadı): {refs}",
     "block.notStarted": "Başlayamaz (başlangıç gününü bekliyor): {date} tarihinden itibaren",
     "block.draft": "Başlayamaz (hâlâ oluşturuluyor): önce oluşturmayı bitirin",

@@ -2061,6 +2061,7 @@ export const fr: Translation = {
     "done.confirm": "Marquer comme faite", "done.cancel": "Annuler",
     "card.addTaskTip": "Ajouter une tâche", "card.assigneeTip": "Responsable (à qui c'est délégué)",
     "block.deps": "Ne peut pas démarrer (dépendance) : en attente de {names}",
+    "block.depNamed": "Attend {ref} ({status})",
     "block.decisions": "Ne peut pas démarrer (prémisse non tranchée) : {refs}",
     "block.notStarted": "Ne peut pas démarrer (en attente de son jour de départ) : à partir du {date}",
     "block.draft": "Ne peut pas démarrer (encore en cours de création) : terminez d'abord sa création",

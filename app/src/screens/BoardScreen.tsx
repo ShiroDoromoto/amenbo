@@ -26,11 +26,8 @@ import { TimelineView } from "./TimelineView";
 import { errText, statusLabel, t, tf, viewLabel } from "../core/i18n";
 import type { ComposeTarget } from "../shell/AppShell";
 import {
-  filterDimensions, parseRefQuery, passesFilters, selectionFilter, selectionKey,
-  type DimAssignments, type FilterSelection,
+  filterDimensions, parseRefQuery, selectionFilter, selectionKey, type FilterSelection,
 } from "../core/filters";
-import { fetchProjectDimensionAssignments } from "../core/mutations";
-import { useQuery } from "../core/query";
 import { DimensionManager } from "./DimensionManager";
 import { BOARD_FLIP, useBoardFlip } from "./boardFlip";
 import { BOARD_COLUMN_CAP } from "./boardLayout";
@@ -43,10 +40,6 @@ import { Icon } from "../components/Icon";
 
 type View = "list" | "board" | "calendar" | "timeline";
 const VIEWS: View[] = ["list", "board", "calendar", "timeline"];
-
-// Stable empty map for the instant before the assignment read comes back (and in the browser mock, where it
-// stays empty). A fresh `{}` per render would re-render every card for nothing.
-const NO_ASSIGNMENTS: DimAssignments = {};
 
 // Rank of the todo column: what can be reserved now comes first. Ties keep `order_key` — sort is stable, so
 // the waiting cards follow further down the same column, `BlockedChips` and all, rather than moving to a column
@@ -96,8 +89,8 @@ function closedFromHeads(done: TaskPage, rejected: TaskPage, pin: number | null)
  * header is transient and does not rewrite `project.view`. Tasks are fetched one project at a time via task_page
  * (the whole store is never held). The list and the timeline (`TimelineView`) read the one page they show, the
  * calendar the first tasks of each day it shows (`CalendarView`), and the board's closed column its counts and
- * its newest `DONE_COLUMN_CAP` cards, all with the filter chips written into core's query. On the board's open
- * columns the chips are layered on client-side (bounded by what is open in the project).
+ * its newest `DONE_COLUMN_CAP` cards; its open columns read what is open in the project. The filter chips are
+ * written into core's query for every one of them, and each card comes with the classification it draws.
  *
  * **The search is core's, not the client's.** A task ref (`AMB-T-<n>`, the bare `#<n>` / `T-<n>`, or — this
  * box reading the task side — a number alone) pins that task without asking core at all. The pin is added
@@ -225,16 +218,22 @@ export function BoardScreen({
   const listing = view === "list";
   const boarding = view === "board";
   const count = { projectId, limit: 0 };
+  // The board is the task side, so an axis narrowed to decisions is not one of its axes at all
+  // (`AMB-D-789`) — filtered once, here, and everything downstream follows: the filter chips and the
+  // cards' own chips. Memoised for the latter (`chips`, below).
+  const projectDims = useMemo(() => axesFor("task", project?.dimensions ?? []), [project?.dimensions]);
+  const dims = filterDimensions(projectDims);
+  // How many axes are actually narrowing, counted over the axes that exist: a selection left behind by a
+  // deleted dimension narrows nothing and must not be counted as if it did.
+  const narrowedAxes = dims.filter((d) => (sel[d.id]?.length ?? 0) > 0).length;
+  // The narrowing as core takes it, for whichever view is up.
+  const filter = selectionFilter(dims, sel);
   const openRead = useHeldTaskPage(
-    boarding ? { projectId, sort: "order", filter: "done:false", ...searched } : count,
+    boarding ? { projectId, sort: "order", filter: `done:false ${filter}`.trim(), ...searched } : count,
   );
   // Whether the project holds anything at all, asked of the store rather than of `openRead`, which
   // is the open part only.
   const { totalMatched: projectSize } = useTaskPage(count);
-  // The board is the task side, so an axis narrowed to decisions is not one of its axes at all
-  // (`AMB-D-789`) — filtered once, here, and everything downstream follows: the filter chips, the
-  // cards' own chips and the assignments read for them.
-  const projectDims = axesFor("task", project?.dimensions ?? []);
   // On a project switch, drop back to that project's default view (`project.view`). AppShell does not key
   // BoardScreen by projectId and so never remounts it, which means the useState initialiser does not re-run on a
   // switch — sync it here. The dep is projectId alone, so switching views inside one project does not fire it.
@@ -242,42 +241,6 @@ export function BoardScreen({
     const v = dataAdapter.getProject(projectId)?.view;
     if (v) setView(v);
   }, [projectId]);
-  const dimIdsKey = projectDims.map((d) => d.id).join(",");
-  // The assignments of every user-defined dimension (taskId→dimId→valueId), read for the whole board in one
-  // go, because both the filter chips and the cards' own chips reach every axis. It goes through the query
-  // cache rather than a bare effect because a value assigned elsewhere — the detail pane's selects, the CLI
-  // — acks with the "tasks" scope, and that is what brings the answer back; an effect keyed on the set of
-  // axes would never hear about it, leaving the cards drawing the classification the board had at mount.
-  const filterDimAssign = useQuery<DimAssignments>(
-    ["dimAssign", projectId, dimIdsKey],
-    async () => {
-      const results = await Promise.all(
-        projectDims.map((d) =>
-          fetchProjectDimensionAssignments(projectId, d.id).then((rows) => ({ dimId: d.id, rows })),
-        ),
-      );
-      const m: DimAssignments = {};
-      for (const { dimId, rows } of results) {
-        // One row per value, so an axis admitting several arrives as several rows for the one task
-        // (`AMB-D-826`) — collected into the list the axis's entry holds, rather than the last one winning.
-        for (const r of rows) ((m[r.taskId] ??= {})[dimId] ??= []).push(r.valueId);
-      }
-      return m;
-    },
-  ).data ?? NO_ASSIGNMENTS;
-  // What each card draws of its classification (the rule itself is `cardChips`). Memoised, and keyed on
-  // identities that only a write moves, so the cards' own memo holds: a fresh array per card per render
-  // would re-render every sibling card on a change of selection.
-  const chips = useMemo(
-    () => cardChips(projectDims, filterDimAssign),
-    [projectDims, filterDimAssign],
-  );
-
-  const dims = filterDimensions(projectDims, filterDimAssign);
-  // How many axes are actually narrowing, counted over the axes that exist: a selection left behind by a
-  // deleted dimension narrows nothing and must not be counted as if it did.
-  const narrowedAxes = dims.filter((d) => (sel[d.id]?.length ?? 0) > 0).length;
-  const tasks = openRead.tasks.filter((t) => passesFilters(t, dims, sel));
   // The closed column's head, read by core with the filter chips written into the query, so the counts
   // it draws are the narrowed ones without the rest being read. Done and rejected are read apart: the
   // rejected have no completion time, and `-completed` would put them first rather than below the done.
@@ -294,8 +257,13 @@ export function BoardScreen({
   const closed = closedFromHeads(
     wanted("done") ? doneHead : NO_TASKS, wanted("rejected") ? rejectedHead : NO_TASKS, pinnedId,
   );
-  // The narrowing as core takes it, for the views that read for themselves.
-  const filter = selectionFilter(dims, sel);
+  // What each card draws of its classification (the rule itself is `cardChips`), from the values the cards
+  // came with. Memoised, and keyed on identities that only a write or another read moves, so the cards' own
+  // memo holds: a fresh array per card per render would re-render every sibling card on a change of selection.
+  const chips = useMemo(
+    () => cardChips(projectDims, [...openRead.tasks, ...doneHead.tasks, ...rejectedHead.tasks]),
+    [projectDims, openRead.tasks, doneHead.tasks, rejectedHead.tasks],
+  );
   // Whether a filter or a search is on. A task between two others may then be hidden, and a line drawn over what
   // is left would read as though nothing else joined them, so neither the columns nor the list draws any.
   const narrowed = filter !== "" || rawQ !== "";
@@ -305,8 +273,8 @@ export function BoardScreen({
   // up the read is the count `projectSize` already asks for.
   // These are Hooks, so they have to sit above the early-return guard below: if the open project is deleted
   // and `project` flips defined→undefined, the number of Hooks must stay the same (Rules of Hooks — a
-  // violation throws during render and blacks out the screen). dims/tasks above are null-safe through
-  // `axesFor("task", project?.dimensions ?? [])`, so they come out empty and reach no JSX before the guard returns the placeholder.
+  // violation throws during render and blacks out the screen). dims above is null-safe through
+  // `axesFor("task", project?.dimensions ?? [])`, so it carries no axis of a project and reaches no JSX before the guard returns the placeholder.
   const listAt = usePageOffset(`${projectId}|${view}|${selectionKey(sel)}|${rawQ}`);
   const listRead = useHeldTaskPage(
     listing
@@ -331,7 +299,7 @@ export function BoardScreen({
   // `firstLoop`: a project with nothing in it yet gets the first loop instead of empty columns
   // (`AMB-D-414`) — the one push that puts something on it. The question is about the project, not about
   // the view: `projectSize` counts the project narrowed by nothing at all, so a zero is the project itself
-  // being empty, where an empty `tasks` may only be the search or the filter chips biting.
+  // being empty, where an empty `openRead` may only be the search or the filter chips biting.
   // Outside Tauri there is no folder to open a terminal in, so the browser iteration keeps its bare columns.
   const notice = pickBoardNotice({
     linkFolder: inTauri() && folders.answered && folders.live.length === 0,
@@ -493,7 +461,7 @@ export function BoardScreen({
             // top-down as "what to take next", so there what is ready rises above what is still waiting on a
             // premise. Unless the board is narrowed, every column but the closed one then draws the tasks that wait
             // on each other together.
-            const colTasks = isDone ? closed.cards : tasks.filter((t) => t.status === st);
+            const colTasks = isDone ? closed.cards : openRead.tasks.filter((t) => t.status === st);
             const ranked = st === "todo" ? colTasks.slice().sort(byReadyFirst) : colTasks;
             const { cards, links } = isDone || narrowed ? { cards: ranked, links: NO_LINKS } : chainColumn(ranked);
             const closedTotal = closed.done + closed.rejected;
@@ -801,7 +769,7 @@ const TaskCardView = memo(function TaskCardView({
       <div className="card__row">
         <PriorityDot priority={task.priority} />
         <DueChip due={task.due} />
-        <BlockedChips task={task} />
+        <BlockedChips task={task} nameBlocker />
         <PremiseChangedChip task={task} />
       </div>
 

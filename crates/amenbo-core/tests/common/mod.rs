@@ -478,13 +478,14 @@ pub fn run_mailbox_list(s: &Seeded) -> (usize, usize) {
 /// with an absolute budget (an O(N²) regression cannot be told from O(N log N) by a scanned/returned
 /// ratio — both scan ~N — so wall-clock with generous headroom is the only net).
 pub fn run_board_list(s: &Seeded) -> (usize, usize) {
-    let page = board_page(s);
+    let page = board_page(s, "");
     (page.total_matched, page.ids.len())
 }
 
-/// The first page of the project's board, [`HOT_TASKS`] long.
-fn board_page(s: &Seeded) -> store_engine::TaskPage {
-    let filter = Filter::parse("", time::today()).unwrap();
+/// The first page of the project's board, [`HOT_TASKS`] long, narrowed by `filter`.
+fn board_page(s: &Seeded, filter: &str) -> store_engine::TaskPage {
+    let mut filter = Filter::parse(filter, time::today()).unwrap();
+    filter.resolve(s.engine.conn()).unwrap();
     let q = store_engine::TaskQuery {
         reach: amenbo_core::reach::Reach::All,
         project_id: Some(s.project_id),
@@ -509,9 +510,14 @@ pub struct TaskPageRows {
     pub values: usize,
 }
 
-/// Run the board's first page with the cards of its ids, each carrying its classification.
-pub fn run_task_page_rows(s: &Seeded) -> TaskPageRows {
-    let page = board_page(s);
+/// The filter the board writes for one value chosen on the first axis.
+pub fn first_value_filter() -> String {
+    format!("dim:{}={}", axis_id(0), value_id(0, 0))
+}
+
+/// Run the board's first page under `filter` with the cards of its ids, each carrying its classification.
+pub fn run_task_page_rows(s: &Seeded, filter: &str) -> TaskPageRows {
+    let page = board_page(s, filter);
     let cards = store_engine::read::task_card_rows(s.engine.conn(), &page.ids).unwrap();
     TaskPageRows {
         total: page.total_matched,

@@ -1,17 +1,18 @@
 // One dimensional model for filtering.
 //
 // A filter is defined once, as a dimension with a human-facing label, and the GUI's controls grow
-// out of that definition. Dimensions, value sets, predicates and labels all live here, leaving the
+// out of that definition. Dimensions, value sets and labels all live here, leaving the
 // screens to lay out one labelled row of values per dimension and nothing more.
 //
 // Each dimension carries a `cliKey` that pairs it with the CLI's --filter grammar
 // (crates/amenbo-core/src/query.rs), which is how a new dimension stays aligned across GUI and CLI.
-// The predicates themselves cannot cross languages, so this file is the GUI's source of truth. Text
-// search and AMB-T-NNN / AMB-D-NNN references are not dimensions; the search box resolves them
-// (`parseRefQuery`). Dimensions the user defined are grown from the snapshot (see custom, below).
+// Nothing here judges a record: the selection is written in that grammar (`selectionFilter`) and core
+// does the narrowing. Text search and AMB-T-NNN / AMB-D-NNN references are not dimensions; the search
+// box resolves them (`parseRefQuery`). Dimensions the user defined are grown from the snapshot (see
+// custom, below).
 import type { DecisionStateDto, DimensionDto } from "../bindings/bindings";
 import { parseRef } from "./idref";
-import type { Priority, TaskCard } from "../mock/types";
+import type { Priority } from "../mock/types";
 import { priorityLabel, statusLabel, t } from "./i18n";
 import { STATUS_ALL } from "./status";
 
@@ -21,16 +22,13 @@ export type FilterOption = {
   label: () => string;
 };
 
-/** A choice on the board, which judges the tasks it holds as well as writing the choice into a read. */
-export type TaskFilterOption = FilterOption & { test: (task: TaskCard) => boolean };
-
 /** A single filter dimension (status, assignee, priority, and so on). */
-export type FilterDimension<O extends FilterOption = FilterOption> = {
+export type FilterDimension = {
   id: string;
   label: () => string;
   /** The matching CLI --filter key; this is what keeps the two in step with query.rs. */
   cliKey: string;
-  options: O[];
+  options: FilterOption[];
 };
 
 /**
@@ -44,70 +42,36 @@ export type FilterSelection = Record<string, string[]>;
 const PRIORITIES: Priority[] = ["high", "medium", "low"];
 
 /**
- * Task to (dimension id to the value ids assigned on it). Dimension and value ids are integer keys, and
- * so is the outer one, carried as a string because that is what a `Record` key is.
- *
- * The innermost value is a list because an axis may admit several at once (`AMB-D-826`); a
- * single-select axis is the one-element case of the same shape, so nothing downstream branches on
- * which kind of axis it is reading. An axis a task sits on no value of is absent, never `[]`.
- */
-export type DimAssignments = Record<string, Record<number, number[]>>;
-
-/**
  * The axes the board filters on. The assignee options me / me-ai are decided by facet kind (in a
- * single local world the human facet is me, the ai facet is my AI). Pass userDims/dimAssign and the
- * project's user-defined dimensions join the filters too: the value set is each dimension's values,
- * and the predicate is "is this task assigned this value on this dimension", read from the assignment
- * map (supplied in bulk from the read-model, by BoardScreen).
+ * single local world the human facet is me, the ai facet is my AI). Pass userDims and the project's
+ * user-defined dimensions join the filters too: the value set is each dimension's values.
  */
-export function filterDimensions(
-  userDims: DimensionDto[] = [],
-  dimAssign: DimAssignments = {},
-): FilterDimension<TaskFilterOption>[] {
-  const builtin: FilterDimension<TaskFilterOption>[] = [
+export function filterDimensions(userDims: DimensionDto[] = []): FilterDimension[] {
+  const builtin: FilterDimension[] = [
     {
       id: "status",
       label: () => t("filter.dim.status"),
       cliKey: "status:",
-      options: STATUS_ALL.map((s) => ({
-        value: s,
-        label: () => statusLabel(s),
-        test: (task: TaskCard) => task.status === s,
-      })),
+      options: STATUS_ALL.map((s) => ({ value: s, label: () => statusLabel(s) })),
     },
     {
       id: "assignee",
       label: () => t("filter.dim.assignee"),
       cliKey: "assignee:",
       options: [
-        { value: "none", label: () => t("filter.opt.assignee.none"), test: (task) => !task.assignee },
-        {
-          value: "me",
-          label: () => t("filter.opt.assignee.me"),
-          test: (task) => task.assignee?.kind === "human",
-        },
-        {
-          value: "me-ai",
-          label: () => t("filter.opt.assignee.meAi"),
-          test: (task) => task.assignee?.kind === "ai",
-        },
+        { value: "none", label: () => t("filter.opt.assignee.none") },
+        { value: "me", label: () => t("filter.opt.assignee.me") },
+        { value: "me-ai", label: () => t("filter.opt.assignee.meAi") },
       ],
     },
     {
       id: "priority",
       label: () => t("filter.dim.priority"),
       cliKey: "priority:",
-      options: PRIORITIES.map((p) => ({
-        value: p,
-        label: () => priorityLabel(p),
-        test: (task) => task.priority === p,
-      })),
+      options: PRIORITIES.map((p) => ({ value: p, label: () => priorityLabel(p) })),
     },
   ];
-  return [...builtin, ...customDimensions(userDims, (dim, option, valueId) => ({
-    ...option,
-    test: (task: TaskCard) => dimAssign[task.id]?.[dim.id]?.includes(valueId) ?? false,
-  }))];
+  return [...builtin, ...customDimensions(userDims)];
 }
 
 /**
@@ -115,8 +79,8 @@ export function filterDimensions(
  * axes — the same shape the board has, built from the same pieces, because narrowing a list of
  * decisions is the same act as narrowing a list of tasks and the two tabs should not ask for it
  * differently. The caller hands in the axes that classify decisions (`axesFor("decision", …)`,
- * `AMB-D-789`). Nothing here judges a decision: core narrows the list, by {@link selectionFilter} for
- * the project's axes and {@link chosenDecisionStates} for the status one.
+ * `AMB-D-789`). Core narrows the list, by {@link selectionFilter} for the project's axes and
+ * {@link chosenDecisionStates} for the status one.
  *
  * "Superseded" and the unfinished writing both ride on the status axis while keeping labels of their
  * own: one is an edge (`AMB-D-410`) and the other a flag (`AMB-D-918`), so each is offered where a
@@ -132,7 +96,7 @@ export function decisionFilterDimensions(userDims: DimensionDto[] = []): FilterD
       label: () => (s === "superseded" ? t("dec.filterSuperseded") : t(`dec.status.${s}`)),
     })),
   };
-  return [status, ...customDimensions(userDims, (_dim, option) => option)];
+  return [status, ...customDimensions(userDims)];
 }
 
 const DECISION_STATES: DecisionStateDto[] = ["draft", "decided", "rejected", "superseded"];
@@ -155,10 +119,7 @@ export function chosenDecisionStates(sel: FilterSelection): DecisionStateDto[] {
  * record already filed under it exactly where it was. Asking what carried a finished release is the
  * whole reason to close one rather than delete it, so this is the one face that draws no distinction.
  */
-function customDimensions<O extends FilterOption>(
-  userDims: DimensionDto[],
-  optionOf: (dim: DimensionDto, option: FilterOption, valueId: number) => O,
-): FilterDimension<O>[] {
+function customDimensions(userDims: DimensionDto[]): FilterDimension[] {
   return userDims
     .filter((dim) => dim.values.length > 0)
     .map((dim) => ({
@@ -166,29 +127,16 @@ function customDimensions<O extends FilterOption>(
       label: () => dim.name,
       cliKey: `dim:${dim.id}=`,
       // `FilterSelection` is one Record across all dimensions, so what it holds are strings; an integer key is carried in that form.
-      options: dim.values.map((v) => optionOf(dim, { value: String(v.id), label: () => v.name }, v.id)),
+      options: dim.values.map((v) => ({ value: String(v.id), label: () => v.name })),
     }));
 }
 
 /**
- * Whether the task matches the selection: dimensions are ANDed, and the values within one are ORed, the
- * same shape the CLI's grammar has (`status:todo,in_progress dim:…`, query.rs). A value that names no
- * option — one left over from a dimension value since deleted — is dropped rather than failing the task,
- * so an axis whose whole selection went stale narrows nothing instead of emptying the list.
- */
-export function passesFilters(task: TaskCard, dims: FilterDimension<TaskFilterOption>[], sel: FilterSelection): boolean {
-  return dims.every((d) => {
-    const chosen = d.options.filter((o) => sel[d.id]?.includes(o.value));
-    return chosen.length === 0 || chosen.some((o) => o.test(task));
-  });
-}
-
-/**
- * The selection written as core's filter expression (query.rs), for a read that core narrows instead of
- * the client — so what it counts agrees with {@link passesFilters}. Values that name no option are
- * dropped exactly as there, and so is every axis in `skip`, which the caller narrows by itself. A
- * `dim:` token carries one value, so an axis holding several is written once per value — the same axis
- * twice ORs, as the comma does on the other keys.
+ * The selection written as core's filter expression (query.rs): dimensions are ANDed, and the values within
+ * one are ORed. A value that names no option — one left over from a dimension value since deleted — is
+ * dropped, so an axis whose whole selection went stale narrows nothing instead of emptying the list. So is
+ * every axis in `skip`, which the caller narrows by itself. A `dim:` token carries one value, so an axis
+ * holding several is written once per value — the same axis twice ORs, as the comma does on the other keys.
  */
 export function selectionFilter(dims: FilterDimension[], sel: FilterSelection, skip: string[] = []): string {
   return dims

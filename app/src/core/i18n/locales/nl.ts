@@ -2043,6 +2043,7 @@ export const nl: Translation = {
     "done.confirm": "Klaar", "done.cancel": "Annuleren",
     "card.addTaskTip": "Taak toevoegen", "card.assigneeTip": "Verantwoordelijke (aan wie het is overgedragen)",
     "block.deps": "Kan niet beginnen (afhankelijkheid): wacht op {names}",
+    "block.depNamed": "Wacht op {ref} ({status})",
     "block.decisions": "Kan niet beginnen (grond nog niet beslecht): {refs}",
     "block.notStarted": "Kan niet beginnen (wacht op de startdag): vanaf {date}",
     "block.draft": "Kan niet beginnen (wordt nog aangemaakt): rond het aanmaken eerst af",

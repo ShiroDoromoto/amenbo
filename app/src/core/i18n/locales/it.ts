@@ -2061,6 +2061,7 @@ export const it: Translation = {
     "done.confirm": "Segna come fatta", "done.cancel": "Annulla",
     "card.addTaskTip": "Aggiungi un'attività", "card.assigneeTip": "Responsabile (a chi è delegata)",
     "block.deps": "Non può partire (dipendenza): in attesa di {names}",
+    "block.depNamed": "Attende {ref} ({status})",
     "block.decisions": "Non può partire (premessa non risolta): {refs}",
     "block.notStarted": "Non può partire (aspetta il suo giorno di inizio): dal {date}",
     "block.draft": "Non può partire (è ancora in fase di creazione): completa prima la creazione",

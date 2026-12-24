@@ -221,10 +221,20 @@ fn task_card_from_row(store: &Store, row: amenbo_core::store_engine::read::TaskC
         .into_iter()
         .map(|w| WaitingOnValueDto { dimension_id: w.dimension_id, axis: w.axis, value: w.value })
         .collect();
-    let blocked_by: Vec<TaskRefDto> = row
+    let dimension_values: Vec<TaskDimensionAssignmentDto> = row
+        .dimension_values
+        .into_iter()
+        .map(|(dimension_id, value_id)| TaskDimensionAssignmentDto { dimension_id, value_id })
+        .collect();
+    let blocked_by: Vec<LinkedTaskRefDto> = row
         .blocked_by
         .into_iter()
-        .map(|(id, name)| TaskRefDto { id, name })
+        .map(|b| LinkedTaskRefDto {
+            r#ref: Some(amenbo_core::idref::task(b.id)),
+            id: b.id,
+            name: b.title,
+            status: b.status,
+        })
         .collect();
 
     let linked_decisions: Vec<DecisionRefDto> = row
@@ -268,6 +278,7 @@ fn task_card_from_row(store: &Store, row: amenbo_core::store_engine::read::TaskC
         not_started_until: not_started_until.map(ScheduleDto::from),
         draft: row.draft,
         waiting_on_values,
+        dimension_values,
         premise_change,
         created_at: row.created_at,
         updated_at: row.updated_at,
@@ -4013,20 +4024,6 @@ pub fn decision_dimensions(decision_id: i64) -> Result<Vec<DecisionDimensionAssi
     Ok(rows
         .into_iter()
         .map(|(dimension_id, value_id)| DecisionDimensionAssignmentDto { dimension_id, value_id })
-        .collect())
-}
-
-/// Every task assignment (`taskId`→`valueId`) for one project on one dimension, in a single read
-/// straight from the read-model. The board uses it to bundle tasks by value on the chosen dimension
-/// (browsing/grouping).
-#[tauri::command]
-pub fn project_dimension_assignments(project_id: i64, dimension_id: i64) -> Result<Vec<DimensionTaskValueDto>, CmdError> {
-    let store = open_store_read()?;
-    let read_model = store.read_model();
-    let rows = amenbo_core::store_engine::read::project_dimension_assignments(read_model.conn(), project_id, dimension_id)?;
-    Ok(rows
-        .into_iter()
-        .map(|(task_id, value_id)| DimensionTaskValueDto { task_id, value_id })
         .collect())
 }
 

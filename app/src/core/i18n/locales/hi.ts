@@ -2043,6 +2043,7 @@ export const hi: Translation = {
     "done.confirm": "पूरा करें", "done.cancel": "रद्द करें",
     "card.addTaskTip": "काम जोड़ें", "card.assigneeTip": "ज़िम्मेदार (किसे सौंपा गया है)",
     "block.deps": "शुरू नहीं हो सकता (निर्भरता): {names} की प्रतीक्षा",
+    "block.depNamed": "{ref} ({status}) की प्रतीक्षा",
     "block.decisions": "शुरू नहीं हो सकता (आधार तय नहीं): {refs}",
     "block.notStarted": "शुरू नहीं हो सकता (आरंभ दिन की प्रतीक्षा): {date} से",
     "block.draft": "शुरू नहीं हो सकता (अभी बन ही रही है): पहले इसे बनाना पूरा करें",

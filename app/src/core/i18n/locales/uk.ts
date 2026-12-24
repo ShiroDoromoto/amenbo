@@ -2069,6 +2069,7 @@ export const uk: Translation = {
     "done.confirm": "Завершити", "done.cancel": "Скасувати",
     "card.addTaskTip": "Додати завдання", "card.assigneeTip": "Відповідальний (кому це передано)",
     "block.deps": "Не може початися (залежність): чекає на {names}",
+    "block.depNamed": "Чекає на {ref} ({status})",
     "block.decisions": "Не може початися (засаду не вирішено): {refs}",
     "block.notStarted": "Не може початися (чекає на день старту): від {date}",
     "block.draft": "Не може початися (ще створюється): спершу завершіть створення",

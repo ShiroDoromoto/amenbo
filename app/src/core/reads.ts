@@ -910,8 +910,8 @@ function mockMatches(t: TaskCard, q: TaskPageQuery): boolean {
       case "priority": if (!anyOf(value, (v) => (t.priority ?? "none") === v)) return false; break;
       case "assignee": if (!anyOf(value, (v) => assigneeIs(t, v))) return false; break;
       // The fixtures carry no dimension assignments, so every task sits on no value of any axis: only
-      // `dim:<axis>=none` lets one through. The board writes its classification chips into the queries of
-      // the list and of the closed column, and this is what those answer here.
+      // `dim:<axis>=none` lets one through. The board writes its classification chips into its queries,
+      // and this is what those answer here.
       case "dim": if (!token.endsWith("=none")) return false; break;
       // Unsupported tokens are ignored — the mock is an approximation for iterating.
       default: break;

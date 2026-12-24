@@ -2069,6 +2069,7 @@ export const ru: Translation = {
     "done.confirm": "Завершить", "done.cancel": "Отмена",
     "card.addTaskTip": "Добавить задачу", "card.assigneeTip": "Ответственный (кому поручено)",
     "block.deps": "Нельзя начать (зависимость): ждёт {names}",
+    "block.depNamed": "Ждёт {ref} ({status})",
     "block.decisions": "Нельзя начать (предпосылка не решена): {refs}",
     "block.notStarted": "Нельзя начать (ждёт своего дня): с {date}",
     "block.draft": "Нельзя начать (ещё создаётся): сначала завершите создание",

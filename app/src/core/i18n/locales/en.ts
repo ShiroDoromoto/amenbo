@@ -2311,6 +2311,7 @@ const ui = {
   "done.confirm": "Mark done", "done.cancel": "Cancel",
   "card.addTaskTip": "Add a task", "card.assigneeTip": "Assignee (whom it's delegated to)",
   "block.deps": "Cannot start (dependency): waiting on {names}",
+  "block.depNamed": "Waits on {ref} ({status})",
   "block.decisions": "Cannot start (premise not settled): {refs}",
   "block.notStarted": "Cannot start (waiting on its start day): from {date}",
   "block.draft": "Cannot start (still being created): finish creating it first",

@@ -2050,6 +2050,7 @@ export const de: Translation = {
     "done.confirm": "Erledigt", "done.cancel": "Abbrechen",
     "card.addTaskTip": "Aufgabe hinzufügen", "card.assigneeTip": "Zuständig (an wen es übergeben ist)",
     "block.deps": "Kann nicht starten (Abhängigkeit): wartet auf {names}",
+    "block.depNamed": "Wartet auf {ref} ({status})",
     "block.decisions": "Kann nicht starten (Prämisse nicht entschieden): {refs}",
     "block.notStarted": "Kann nicht starten (wartet auf ihren Starttag): ab {date}",
     "block.draft": "Kann nicht starten (wird noch erstellt): schließe die Erstellung zuerst ab",

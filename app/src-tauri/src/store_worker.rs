@@ -103,7 +103,7 @@ pub const ON_WORKER: &[&str] = &[
     "dimension_value_set_closed", "dimension_value_move", "dimension_value_rm",
     "task_set_dimension_value", "task_unset_dimension_value", "task_dimensions",
     "decision_set_dimension_value", "decision_unset_dimension_value", "decision_dimensions",
-    "project_dimension_assignments", "dimension_value_task_count",
+    "dimension_value_task_count",
     "task_assign", "task_set_role", "project_roles",
     "config_set_language", "set_facet_avatars", "set_facet_names", "mark_task_seen",
     "mark_mailbox_seen", "inbox_page", "inbox_archived_page", "inbox_standing",

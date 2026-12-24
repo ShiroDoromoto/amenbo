@@ -2069,6 +2069,7 @@ export const pl: Translation = {
     "done.confirm": "Oznacz jako zrobione", "done.cancel": "Anuluj",
     "card.addTaskTip": "Dodaj zadanie", "card.assigneeTip": "Odpowiedzialny (komu to powierzono)",
     "block.deps": "Nie może ruszyć (zależność): czeka na {names}",
+    "block.depNamed": "Czeka na {ref} ({status})",
     "block.decisions": "Nie może ruszyć (przesłanka nierozstrzygnięta): {refs}",
     "block.notStarted": "Nie może ruszyć (czeka na dzień startu): od {date}",
     "block.draft": "Nie może ruszyć (wciąż jest tworzone): najpierw zakończ tworzenie",

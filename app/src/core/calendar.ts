@@ -1,6 +1,6 @@
 // The pure logic behind the calendar and timeline views. Everything that needs no DOM — bucketing by date,
 // building the month grid, laying out the gantt axis — lives here, so that the `.tsx` side (CalendarView,
-// TimelineView) does nothing but draw the result. A start or a due is a calendar day or an instant (`Schedule`);
+// TimelineView) computes none of it. A start or a due is a calendar day or an instant (`Schedule`);
 // wherever it is cut by day it is read as the reader's own calendar day (`scheduleDay`), and day arithmetic on
 // those days runs on the UTC epoch to keep it out of the timezone's reach (no off-by-one from a local DST shift
 // or offset).
@@ -110,6 +110,12 @@ export function monthMatrix(year: number, month: number, weekStart = 0): string[
     weeks.push(week);
   } while (daysBetween(cursor, lastStr) >= 0); // one more week while the next one still starts inside the month
   return weeks;
+}
+
+// The `due:` token that asks core for the tasks due on the days a month grid draws, both ends included.
+export function gridDueToken(weeks: string[][]): string {
+  const days = weeks.flat();
+  return `due:${days[0]}..${days[days.length - 1]}`;
 }
 
 // Where a date stands relative to today. Tomorrow is a step of its own because the colour ladder needs it:

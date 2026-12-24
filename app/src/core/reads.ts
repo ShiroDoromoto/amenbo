@@ -92,9 +92,10 @@ export function useTaskPage(q: TaskPageQuery): TaskPage & { loading: boolean } {
 }
 
 /**
- * {@link useTaskPage} for a list turned page by page: the last answer stands until the next one arrives, so
- * neither the rows nor the pager blink out between two pages. It stands only within one project and one page
- * size — another project's rows are not an answer about this one, and neither is a count read with `limit: 0`.
+ * {@link useTaskPage} for a view turned page by page, or month by month: the last answer stands until the next
+ * one arrives, so neither the rows nor the pager blink out between two pages. It stands only within one project
+ * and one page size — another project's rows are not an answer about this one, and neither is a count read with
+ * `limit: 0`.
  * A read that failed holds nothing either: the rows of an earlier query would pass for its answer.
  */
 export function useHeldTaskPage(q: TaskPageQuery): TaskPage {
@@ -196,11 +197,11 @@ export function useDecisionSearchIds(
  *
  * A card carries no comment body (only the count), no label and no attachment name, so a client-side
  * substring match reaches two of the five faces the word index carries. The typed text therefore goes to
- * `task_search` — the same match the read-model runs — and comes back as ids: the list hands them to
- * `task_page` ({@link TaskPageQuery.ids}), and the other views narrow the tasks they hold by them. It goes
- * as a term rather than through the page's filter expression: the grammar carries no words at all, and could
- * not carry a phrase if it did — it splits on whitespace, so everything after the first word would be dropped
- * (`AMB-D-449`).
+ * `task_search` — the same match the read-model runs — and comes back as ids: the list and the calendar hand
+ * them to `task_page` ({@link TaskPageQuery.ids}), and the other views narrow the tasks they hold by them. It
+ * goes as a term rather than through the page's filter expression: the grammar carries no words at all, and
+ * could not carry a phrase if it did — it splits on whitespace, so everything after the first word would be
+ * dropped (`AMB-D-449`).
  *
  * The three states, and the error, are exactly {@link useDecisionSearchIds}'s — see there.
  */
@@ -787,6 +788,8 @@ function assigneeIs(t: TaskCard, value: string): boolean {
 /** The mock's reading of one `due:` value against a task's day (the fixtures' TODAY stands in for the store's). */
 function mockDueMatches(due: Schedule | null, value: string): boolean {
   const day = due ? scheduleDay(due) : "";
+  const span = /^(\S+)\.\.(\S+)$/.exec(value);
+  if (span) return !!day && span[1] <= day && day <= span[2];
   switch (value) {
     case "none": return !day;
     case "today": return day === TODAY;
@@ -810,9 +813,9 @@ function mockMatches(t: TaskCard, q: TaskPageQuery): boolean {
       case "status": if (!anyOf(value, (v) => t.status === v)) return false; break;
       // `done:` asks whether the task is **closed**, not whether it was carried out (`AMB-D-397`).
       case "done": if (isClosed(t.status) !== (value === "true")) return false; break;
-      // The mock's day arms, read against the fixtures' fixed TODAY: the three the due view asks for, and
-      // the "no day at all" one. An arm left unhandled would silently match everything, which reads on
-      // screen as a badge counting the whole backlog.
+      // The mock's day arms: the three the due view asks for, read against the fixtures' fixed TODAY, and
+      // the calendar's two — a span of days, and "no day at all". An arm left unhandled would silently match
+      // everything, which reads on screen as a badge counting the whole backlog.
       case "due": if (!mockDueMatches(t.due, value)) return false; break;
       case "priority": if (!anyOf(value, (v) => (t.priority ?? "none") === v)) return false; break;
       case "assignee": if (!anyOf(value, (v) => assigneeIs(t, v))) return false; break;

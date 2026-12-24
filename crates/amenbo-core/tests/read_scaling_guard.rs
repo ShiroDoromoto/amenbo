@@ -47,9 +47,9 @@ type RatioRead = fn(&Seeded) -> (usize, usize);
 #[cfg(feature = "scale-heavy")]
 type TimedRead = fn(&Seeded);
 
-/// All guards but guards 8, 9 and 13, which seed stores of their own, run off **one** pair of seeded stores
-/// (building the big store is most of the test's cost, so we pay it once, not once per guard). They split
-/// into two kinds: the **complexity ratio stays bounded and N-independent** (deterministic,
+/// All guards but guards 8, 9 and 13, and part of 14, which seed stores of their own, run off **one** pair
+/// of seeded stores (building the big store is most of the test's cost, so we pay it once, not once per
+/// guard). They split into two kinds: the **complexity ratio stays bounded and N-independent** (deterministic,
 /// machine-independent — for the instrumented paged reads the recorded `scanned` is the total matched
 /// count, which on a *selective* hot query must equal the
 /// fixed hot carve-out rather than grow with N; these are seed-size-independent, so they run on every
@@ -72,6 +72,7 @@ fn hot_reads_stay_o_result_as_the_store_grows() {
     assert_decision_page_rows_are_capped();
     assert_edge_candidates_are_capped();
     assert_task_page_rows_are_capped(&small, &big);
+    assert_searched_rows_are_capped(&small, &big);
     assert_value_count_reads_one_row(&mut small, &mut big);
 
     // Wall-clock guards: only meaningful at the full 10k, so reserved for the heavy tier.
@@ -183,7 +184,7 @@ fn assert_search_hits_carry_their_standing(big: &Seeded) {
 fn assert_calendar_rows_are_capped(small: &Seeded, big: &Seeded) {
     use amenbo_core::store_engine::{DUE_DAYS_MAX, DUE_DAY_FIRST};
     for (seeded, bulk) in [(small, SMALL), (big, BIG)] {
-        let days = common::run_calendar(seeded);
+        let days = common::run_calendar(seeded, "");
         let named: usize = days.iter().map(|d| d.first.len()).sum();
         let total: usize = days.iter().map(|d| d.total).sum();
         assert_eq!(days.len() as i64, DUE_DAYS_MAX, "every day of the grid holds a task at N={bulk}");
@@ -215,7 +216,7 @@ fn a_grouped_page_reads_the_same_rows_as_the_store_grows() {
 
     let list = |open| {
         let seeded = common::seed_grouped(open, TaskStatus::Todo, Tied::InFours);
-        common::run_grouped(&seeded, grouped_list_page)
+        common::run_grouped(&seeded, "", grouped_list_page)
     };
     assert_capped("list", &list(SMALL / 2), &list(BIG / 2));
 
@@ -223,7 +224,7 @@ fn a_grouped_page_reads_the_same_rows_as_the_store_grows() {
         for tied in [Tied::InFours, Tied::OnTheFirst] {
             let read = |open| {
                 let seeded = common::seed_grouped(open, column.status(), tied);
-                let read = common::run_grouped(&seeded, |conn, q| board_column_page(conn, q, column));
+                let read = common::run_grouped(&seeded, "", |conn, q| board_column_page(conn, q, column));
                 assert_eq!(read.total, open, "{column:?} {tied:?}: the total counts the whole column");
                 read.page
             };
@@ -240,7 +241,7 @@ fn assert_decision_page_rows_are_capped() {
     for bulk in [SMALL, BIG] {
         let seeded = common::seed_decisions(bulk);
         for order in [CreatedDesc, NumberDesc, NumberAsc, DecidedDesc, DecidedAsc] {
-            let rows = common::run_decision_page_rows(&seeded, order);
+            let rows = common::run_decision_page_rows(&seeded, order, "");
             assert_eq!(rows.ids, HOT_TASKS, "{order:?}: the page's length moved at N={bulk}");
             assert_eq!(rows.cards, HOT_TASKS, "{order:?}: the cards read outgrew the page at N={bulk}");
             assert_eq!(
@@ -261,7 +262,7 @@ fn assert_task_page_rows_are_capped(small: &Seeded, big: &Seeded) {
     for (seeded, bulk) in [(small, SMALL), (big, BIG)] {
         let one_value = common::first_value_filter();
         for filter in ["", one_value.as_str()] {
-            let rows = common::run_task_page_rows(seeded, filter);
+            let rows = common::run_task_page_rows(seeded, filter, "");
             assert_eq!(rows.ids, HOT_TASKS, "{filter:?}: the page's length moved at N={bulk}");
             assert_eq!(rows.cards, HOT_TASKS, "{filter:?}: the cards read outgrew the page at N={bulk}");
             assert_eq!(
@@ -323,6 +324,54 @@ fn assert_edge_candidates_are_capped() {
             assert_eq!(candidates, EDGE_CANDIDATES, "{text:?}: the candidates moved at N={bulk}");
             // One edge each way, but for the newest, which nothing is built on yet.
             assert_eq!(edges, 2 * EDGE_CANDIDATES - 1, "{text:?}: the edges read outgrew them at N={bulk}");
+        }
+    }
+}
+
+/// Guard 14 — a **searched** page reads out as few rows as an unsearched one, however many records the words
+/// match. The words are ones the bulk itself carries, so the matches grow with the store, and the total
+/// beside the page with them: a short word the copy is scanned for, a long one the index answers, and two
+/// words that land on different faces of a record.
+fn assert_searched_rows_are_capped(small: &Seeded, big: &Seeded) {
+    use amenbo_core::model::TaskStatus;
+    use amenbo_core::store_engine::{
+        board_column_page, grouped_list_page, BoardColumn, DecisionOrder, DUE_DAYS_MAX, DUE_DAY_FIRST,
+        GROUPED_PAGE,
+    };
+    for (seeded, bulk) in [(small, SMALL), (big, BIG)] {
+        for text in ["bu", "bulk", "bulk axis"] {
+            let rows = common::run_task_page_rows(seeded, "", text);
+            assert_eq!(rows.ids, HOT_TASKS, "{text:?}: the page's length moved at N={bulk}");
+            assert_eq!(rows.cards, HOT_TASKS, "{text:?}: the cards read outgrew the page at N={bulk}");
+            assert_eq!(rows.total, bulk, "{text:?}: the total counts every task the words match");
+
+            let days = common::run_calendar(seeded, text);
+            let named: usize = days.iter().map(|d| d.first.len()).sum();
+            let total: usize = days.iter().map(|d| d.total).sum();
+            assert_eq!(named as i64, DUE_DAYS_MAX * DUE_DAY_FIRST, "{text:?}: the calendar's rows moved at N={bulk}");
+            assert_eq!(total, bulk, "{text:?}: the days' totals count every task the words match");
+        }
+    }
+    for bulk in [SMALL, BIG] {
+        let decisions = common::seed_decisions(bulk);
+        for text in ["de", "decision", "decision axis"] {
+            let rows = common::run_decision_page_rows(&decisions, DecisionOrder::CreatedDesc, text);
+            assert_eq!(rows.ids, HOT_TASKS, "{text:?}: the page's length moved at N={bulk}");
+            assert_eq!(rows.cards, HOT_TASKS, "{text:?}: the cards read outgrew the page at N={bulk}");
+            assert_eq!(rows.total, bulk, "{text:?}: the total counts every decision the words match");
+        }
+
+        let open = bulk / 2;
+        let grouped = common::seed_grouped(open, TaskStatus::Todo, common::Tied::InFours);
+        for text in ["gr", "grouped"] {
+            let list = common::run_grouped(&grouped, text, grouped_list_page);
+            let column =
+                common::run_grouped(&grouped, text, |conn, q| board_column_page(conn, q, BoardColumn::Todo));
+            for page in [&list, &column.page] {
+                assert_eq!(page.ids.len(), GROUPED_PAGE, "{text:?}: the grouped page's length moved at N={bulk}");
+                assert!(page.dependencies.is_empty(), "{text:?}: a searched page gives no dependencies");
+            }
+            assert_eq!(column.total, open, "{text:?}: the total counts every task of the column the words match");
         }
     }
 }

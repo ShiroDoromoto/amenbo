@@ -357,9 +357,10 @@ pub fn seed_grouped(open: usize, status: TaskStatus, tied: Tied) -> Seeded {
 }
 
 /// Run a grouped read ([`store_engine::grouped_list_page`] / [`store_engine::board_column_page`]) once for
-/// its first page, with nothing narrowed.
+/// its first page, searched for `text` (blank = not searched).
 pub fn run_grouped<P>(
     s: &Seeded,
+    text: &str,
     read: impl Fn(&rusqlite::Connection, &store_engine::GroupedQuery) -> store_engine::Result<P>,
 ) -> P {
     let filter = Filter::parse("", time::today()).unwrap();
@@ -368,6 +369,7 @@ pub fn run_grouped<P>(
         project_id: s.project_id,
         filter: &filter,
         ids: None,
+        text: Some(text),
         pin: None,
         today: time::today(),
         now: time::Timestamp::now(),
@@ -466,6 +468,7 @@ pub fn run_mailbox_list(s: &Seeded) -> (usize, usize) {
         project_id: None,
         filter: &filter,
         ids: None,
+        text: None,
         pin: None,
         sort: "priority",
         today: time::today(),
@@ -486,12 +489,13 @@ pub fn run_mailbox_list(s: &Seeded) -> (usize, usize) {
 /// with an absolute budget (an O(N²) regression cannot be told from O(N log N) by a scanned/returned
 /// ratio — both scan ~N — so wall-clock with generous headroom is the only net).
 pub fn run_board_list(s: &Seeded) -> (usize, usize) {
-    let page = board_page(s, "");
+    let page = board_page(s, "", "");
     (page.total_matched, page.ids.len())
 }
 
-/// The first page of the project's board, [`HOT_TASKS`] long, narrowed by `filter`.
-fn board_page(s: &Seeded, filter: &str) -> store_engine::TaskPage {
+/// The first page of the project's board, [`HOT_TASKS`] long, narrowed by `filter` and searched for
+/// `text` (blank = not searched).
+fn board_page(s: &Seeded, filter: &str, text: &str) -> store_engine::TaskPage {
     let mut filter = Filter::parse(filter, time::today()).unwrap();
     filter.resolve(s.engine.conn()).unwrap();
     let q = store_engine::TaskQuery {
@@ -499,6 +503,7 @@ fn board_page(s: &Seeded, filter: &str) -> store_engine::TaskPage {
         project_id: Some(s.project_id),
         filter: &filter,
         ids: None,
+        text: Some(text),
         pin: None,
         sort: "order",
         today: time::today(),
@@ -523,9 +528,10 @@ pub fn first_value_filter() -> String {
     format!("dim:{}={}", axis_id(0), value_id(0, 0))
 }
 
-/// Run the board's first page under `filter` with the cards of its ids, each carrying its classification.
-pub fn run_task_page_rows(s: &Seeded, filter: &str) -> TaskPageRows {
-    let page = board_page(s, filter);
+/// Run the board's first page under `filter` and the search for `text`, with the cards of its ids, each
+/// carrying its classification.
+pub fn run_task_page_rows(s: &Seeded, filter: &str, text: &str) -> TaskPageRows {
+    let page = board_page(s, filter, text);
     let cards = store_engine::read::task_card_rows(s.engine.conn(), &page.ids).unwrap();
     TaskPageRows {
         total: page.total_matched,
@@ -536,14 +542,15 @@ pub fn run_task_page_rows(s: &Seeded, filter: &str) -> TaskPageRows {
 }
 
 /// Run the calendar read ([`store_engine::first_tasks_by_due_day`]) once over the whole grid the bulk is
-/// due in.
-pub fn run_calendar(s: &Seeded) -> Vec<store_engine::DayTasks> {
+/// due in, searched for `text` (blank = not searched).
+pub fn run_calendar(s: &Seeded, text: &str) -> Vec<store_engine::DayTasks> {
     let filter = Filter::parse("", time::today()).unwrap();
     let q = store_engine::TaskQuery {
         reach: amenbo_core::reach::Reach::All,
         project_id: Some(s.project_id),
         filter: &filter,
         ids: None,
+        text: Some(text),
         pin: None,
         sort: "order",
         today: time::today(),
@@ -599,6 +606,7 @@ pub fn run_count_only_list(s: &Seeded) -> (usize, usize) {
         project_id: Some(s.project_id),
         filter: &filter,
         ids: None,
+        text: None,
         pin: None,
         sort: "order",
         today: time::today(),
@@ -695,11 +703,12 @@ pub fn run_hit_standings(s: &Seeded) -> usize {
     rows.labels.len()
 }
 
-/// The first page of a project's decisions, [`HOT_TASKS`] long.
+/// The first page of a project's decisions, [`HOT_TASKS`] long, searched for `text` (blank = not searched).
 fn decision_page(
     engine: &StoreEngine,
     project_id: i64,
     order: store_engine::DecisionOrder,
+    text: &str,
 ) -> store_engine::DecisionPage {
     let q = store_engine::DecisionQuery {
         reach: amenbo_core::reach::Reach::All,
@@ -707,6 +716,7 @@ fn decision_page(
         filter: &amenbo_core::query::DecisionFilter::default(),
         states: &[],
         ids: None,
+        text: Some(text),
         pin: None,
         order,
         limit: Some(HOT_TASKS),
@@ -717,7 +727,7 @@ fn decision_page(
 
 /// Run the project `decision_page` read once, returning its (scanned, returned) pair.
 pub fn run_decision_page(s: &Seeded) -> (usize, usize) {
-    let page = decision_page(&s.engine, s.project_id, store_engine::DecisionOrder::CreatedDesc);
+    let page = decision_page(&s.engine, s.project_id, store_engine::DecisionOrder::CreatedDesc, "");
     (page.total_matched, page.ids.len())
 }
 
@@ -730,12 +740,14 @@ pub struct DecisionPageRows {
     pub values: usize,
 }
 
-/// Run [`seed_decisions`]'s first page in `order`, with the cards and the classification of its ids.
+/// Run [`seed_decisions`]'s first page in `order`, searched for `text` (blank = not searched), with the cards and
+/// the classification of its ids.
 pub fn run_decision_page_rows(
     engine: &StoreEngine,
     order: store_engine::DecisionOrder,
+    text: &str,
 ) -> DecisionPageRows {
-    let page = decision_page(engine, DECISIONS_PROJECT, order);
+    let page = decision_page(engine, DECISIONS_PROJECT, order, text);
     let conn = engine.conn();
     let cards = store_engine::read::decision_card_rows(conn, &page.ids).unwrap();
     let values = store_engine::read::dimension_assignments_of_decisions(conn, &page.ids).unwrap();

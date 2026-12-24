@@ -47,7 +47,7 @@ type RatioRead = fn(&Seeded) -> (usize, usize);
 #[cfg(feature = "scale-heavy")]
 type TimedRead = fn(&Seeded);
 
-/// All guards run off **one** pair of seeded stores (building the big store is the test's whole cost,
+/// The guards here run off **one** pair of seeded stores (building the big store is the test's whole cost,
 /// so we pay it once, not once per guard). They split into two kinds: the **complexity ratio stays
 /// bounded and N-independent** (deterministic, machine-independent — for the instrumented paged reads
 /// the recorded `scanned` is the total matched count, which on a *selective* hot query must equal the
@@ -181,6 +181,26 @@ fn assert_calendar_rows_are_capped(small: &Seeded, big: &Seeded) {
         assert_eq!(days.len() as i64, DUE_DAYS_MAX, "every day of the grid holds a task at N={bulk}");
         assert_eq!(named as i64, DUE_DAYS_MAX * DUE_DAY_FIRST, "the calendar's rows moved at N={bulk}");
         assert_eq!(total, bulk, "the days' totals count every task due in the grid");
+    }
+}
+
+/// Guard 8 — a **grouped page** reads one page of tasks and the dependencies touching it, however many
+/// tasks and dependencies the project holds. Its stores are its own ([`common::seed_grouped`]), because
+/// the open tasks of the shared one do not grow.
+#[test]
+fn a_grouped_page_reads_the_same_rows_as_the_store_grows() {
+    use amenbo_core::store_engine::{grouped_list_page, grouped_todo_page, GROUPED_PAGE};
+    let (small, big) = (common::seed_grouped(SMALL / 8), common::seed_grouped(BIG / 8));
+    for (label, read) in [("list", grouped_list_page as common::GroupedRead), ("todo", grouped_todo_page)] {
+        let (few, many) = (common::run_grouped(&small, read), common::run_grouped(&big, read));
+        assert_eq!(few.ids.len(), GROUPED_PAGE, "{label}: the page is full at N={SMALL}");
+        assert_eq!(many.ids.len(), GROUPED_PAGE, "{label}: and holds no more at N={BIG}");
+        assert!(!few.dependencies.is_empty(), "{label}: the tasks are tied — seeding drift");
+        assert_eq!(
+            many.dependencies.len(),
+            few.dependencies.len(),
+            "{label}: the dependencies read grew with the store"
+        );
     }
 }
 

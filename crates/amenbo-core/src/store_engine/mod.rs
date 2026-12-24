@@ -41,9 +41,9 @@ pub use read::{
     any_task, decision_page, due_span, first_tasks_by_due_day, grouped_list_page,
     grouped_todo_page, hydrate_task_cards, list_task_ids,
     project_name, project_overview, status_bucket_ids,
-    task_count, task_ids, task_title, waiting_on_start, DayTasks, DecisionPage,
-    DependencyEnds, GroupedPage, GroupedQuery, ProjectRow, StatusBucketIds, TaskPage, TaskQuery,
-    DUE_DAYS_MAX, DUE_DAY_FIRST, GROUPED_PAGE,
+    task_count, task_ids, task_title, waiting_on_start, DayTasks, DecisionOrder,
+    DecisionPage, DecisionQuery, DecisionState, DependencyEnds, GroupedPage, GroupedQuery, ProjectRow,
+    StatusBucketIds, TaskPage, TaskQuery, DUE_DAYS_MAX, DUE_DAY_FIRST, GROUPED_PAGE,
 };
 pub use record::Record;
 pub use write::WriteTx;

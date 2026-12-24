@@ -24,8 +24,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use amenbo_core::model::{
-    ActorKind, Database, Decision, DecisionStatus, Dimension, DimensionValue, Priority, Project,
-    Schedule, Task, TaskComment, TaskDependency, TaskDimensionValue, TaskStatus, View,
+    ActorKind, Database, Decision, DecisionDimensionValue, DecisionStatus, Dimension, DimensionValue,
+    Priority, Project, Schedule, Task, TaskComment, TaskDependency, TaskDimensionValue, TaskStatus, View,
 };
 use amenbo_core::store_engine::{self, StoreEngine};
 use amenbo_core::query::Filter;
@@ -364,6 +364,69 @@ pub fn run_grouped(s: &Seeded, read: GroupedRead) -> store_engine::GroupedPage {
     read(s.engine.conn(), &q).unwrap()
 }
 
+/// The project [`seed_decisions`] writes into.
+const DECISIONS_PROJECT: i64 = 1;
+
+/// Seed a store holding one project with `count` decisions, each filed on every axis, and nothing else. A
+/// store of its own, so the bulk of decisions is not under the timed reads of [`seed`]'s.
+pub fn seed_decisions(count: usize) -> StoreEngine {
+    let mut db = Database::default();
+    let now = Timestamp::now();
+    db.projects.push(Project {
+        id: DECISIONS_PROJECT,
+        name: "Decisions".to_string(),
+        default_view: View::Board,
+        order_key: "m".to_string(),
+        created_at: now,
+        updated_at: now,
+        ..Default::default()
+    });
+    for axis in 0..AXES {
+        db.dimensions.push(Dimension {
+            id: axis_id(axis),
+            project_id: DECISIONS_PROJECT,
+            name: format!("{AXIS_NAME} #{axis}"),
+            order_key: format!("{axis:03}"),
+            created_at: now,
+            updated_at: now,
+            ..Default::default()
+        });
+        db.dimension_values.push(DimensionValue {
+            id: value_id(axis, 0),
+            dimension_id: axis_id(axis),
+            name: format!("{VALUE_NAME} #{axis}"),
+            order_key: "m".to_string(),
+            created_at: now,
+            updated_at: now,
+            ..Default::default()
+        });
+    }
+    for id in 1..=count as i64 {
+        db.decisions.push(Decision {
+            id,
+            project_id: DECISIONS_PROJECT,
+            title: format!("decision #{id}"),
+            status: DecisionStatus::Decided,
+            created_at: now,
+            updated_at: now,
+            ..Default::default()
+        });
+        for axis in 0..AXES {
+            db.decision_dimension_values.push(DecisionDimensionValue {
+                id: (db.decision_dimension_values.len() + 1) as i64,
+                decision_id: id,
+                dimension_id: axis_id(axis),
+                value_id: value_id(axis, 0),
+                created_at: now,
+                updated_at: now,
+            });
+        }
+    }
+    let engine = StoreEngine::open_in_memory().unwrap();
+    store_engine::record::seed_database(&engine, &db).unwrap();
+    engine
+}
+
 /// The GUI mailbox query as a [`amenbo_core::store_engine::TaskQuery`]-ready filter.
 /// Selective: matches only the hot carve-out, never the bulk.
 pub fn mailbox_filter() -> Filter {
@@ -513,16 +576,56 @@ pub fn run_hit_standings(s: &Seeded) -> usize {
     rows.labels.len()
 }
 
+/// The first page of a project's decisions, [`HOT_TASKS`] long.
+fn decision_page(
+    engine: &StoreEngine,
+    project_id: i64,
+    order: store_engine::DecisionOrder,
+) -> store_engine::DecisionPage {
+    let q = store_engine::DecisionQuery {
+        reach: amenbo_core::reach::Reach::All,
+        project_id,
+        filter: &amenbo_core::query::DecisionFilter::default(),
+        states: &[],
+        ids: None,
+        pin: None,
+        order,
+        limit: Some(HOT_TASKS),
+        offset: 0,
+    };
+    store_engine::decision_page(engine.conn(), &q).unwrap()
+}
+
 /// Run the project `decision_page` read once, returning its (scanned, returned) pair.
 pub fn run_decision_page(s: &Seeded) -> (usize, usize) {
-    let page = store_engine::decision_page(
-        s.engine.conn(),
-        amenbo_core::reach::Reach::All,
-        s.project_id,
-        Some(HOT_TASKS),
-        0,
-    ).unwrap();
+    let page = decision_page(&s.engine, s.project_id, store_engine::DecisionOrder::CreatedDesc);
     (page.total_matched, page.ids.len())
+}
+
+/// What a face reads for one page of decisions: the total, and how many ids, cards and classification
+/// values came out beside it.
+pub struct DecisionPageRows {
+    pub total: usize,
+    pub ids: usize,
+    pub cards: usize,
+    pub values: usize,
+}
+
+/// Run [`seed_decisions`]'s first page in `order`, with the cards and the classification of its ids.
+pub fn run_decision_page_rows(
+    engine: &StoreEngine,
+    order: store_engine::DecisionOrder,
+) -> DecisionPageRows {
+    let page = decision_page(engine, DECISIONS_PROJECT, order);
+    let conn = engine.conn();
+    let cards = store_engine::read::decision_card_rows(conn, &page.ids).unwrap();
+    let values = store_engine::read::dimension_assignments_of_decisions(conn, &page.ids).unwrap();
+    DecisionPageRows {
+        total: page.total_matched,
+        ids: page.ids.len(),
+        cards: cards.len(),
+        values: values.values().map(Vec::len).sum(),
+    }
 }
 
 /// Run the store-wide activity read (a bounded page) once. The system half lives in the file ledger,

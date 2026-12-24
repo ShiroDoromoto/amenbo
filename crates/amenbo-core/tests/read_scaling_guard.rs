@@ -47,10 +47,11 @@ type RatioRead = fn(&Seeded) -> (usize, usize);
 #[cfg(feature = "scale-heavy")]
 type TimedRead = fn(&Seeded);
 
-/// The guards here run off **one** pair of seeded stores (building the big store is the test's whole cost,
-/// so we pay it once, not once per guard). They split into two kinds: the **complexity ratio stays
-/// bounded and N-independent** (deterministic, machine-independent — for the instrumented paged reads
-/// the recorded `scanned` is the total matched count, which on a *selective* hot query must equal the
+/// All guards but guards 8 and 9, which seed stores of their own, run off **one** pair of seeded stores
+/// (building the big store is most of the test's cost, so we pay it once, not once per guard). They split
+/// into two kinds: the **complexity ratio stays bounded and N-independent** (deterministic,
+/// machine-independent — for the instrumented paged reads the recorded `scanned` is the total matched
+/// count, which on a *selective* hot query must equal the
 /// fixed hot carve-out rather than grow with N; these are seed-size-independent, so they run on every
 /// PR at the medium seed — as is the word search's fixed answer, which the timed guard stands on), and
 /// **per-call time is sublinear in store size** (coarse, catching the
@@ -68,6 +69,7 @@ fn hot_reads_stay_o_result_as_the_store_grows() {
     assert_search_terms_reach_only_the_hot_carve_out(&small, &big);
     assert_search_hits_carry_their_standing(&big);
     assert_calendar_rows_are_capped(&small, &big);
+    assert_decision_page_rows_are_capped();
 
     // Wall-clock guards: only meaningful at the full 10k, so reserved for the heavy tier.
     #[cfg(feature = "scale-heavy")]
@@ -201,6 +203,27 @@ fn a_grouped_page_reads_the_same_rows_as_the_store_grows() {
             few.dependencies.len(),
             "{label}: the dependencies read grew with the store"
         );
+    }
+}
+
+/// Guard 9 — a **page of decisions** reads out a fixed number of rows however many the project holds: the
+/// ids, their cards and their classification alike, in every order. Both sizes are far past one page; what
+/// grows with the store is the total beside it.
+fn assert_decision_page_rows_are_capped() {
+    use amenbo_core::store_engine::DecisionOrder::{CreatedDesc, DecidedAsc, DecidedDesc, NumberAsc, NumberDesc};
+    for bulk in [SMALL, BIG] {
+        let seeded = common::seed_decisions(bulk);
+        for order in [CreatedDesc, NumberDesc, NumberAsc, DecidedDesc, DecidedAsc] {
+            let rows = common::run_decision_page_rows(&seeded, order);
+            assert_eq!(rows.ids, HOT_TASKS, "{order:?}: the page's length moved at N={bulk}");
+            assert_eq!(rows.cards, HOT_TASKS, "{order:?}: the cards read outgrew the page at N={bulk}");
+            assert_eq!(
+                rows.values,
+                HOT_TASKS * common::AXES,
+                "{order:?}: the values read outgrew the page at N={bulk}"
+            );
+            assert_eq!(rows.total, bulk, "{order:?}: the total counts every decision of the project");
+        }
     }
 }
 

@@ -47,7 +47,7 @@ type RatioRead = fn(&Seeded) -> (usize, usize);
 #[cfg(feature = "scale-heavy")]
 type TimedRead = fn(&Seeded);
 
-/// All guards but guards 8 and 9, which seed stores of their own, run off **one** pair of seeded stores
+/// All guards but guards 8, 9 and 12, which seed stores of their own, run off **one** pair of seeded stores
 /// (building the big store is most of the test's cost, so we pay it once, not once per guard). They split
 /// into two kinds: the **complexity ratio stays bounded and N-independent** (deterministic,
 /// machine-independent — for the instrumented paged reads the recorded `scanned` is the total matched
@@ -70,6 +70,7 @@ fn hot_reads_stay_o_result_as_the_store_grows() {
     assert_search_hits_carry_their_standing(&big);
     assert_calendar_rows_are_capped(&small, &big);
     assert_decision_page_rows_are_capped();
+    assert_edge_candidates_are_capped();
     assert_task_page_rows_are_capped(&small, &big);
     assert_value_count_reads_one_row(&mut small, &mut big);
 
@@ -253,6 +254,22 @@ fn assert_value_count_reads_one_row(small: &mut Seeded, big: &mut Seeded) {
         }
         let total: usize = counts.iter().map(|(count, _)| count).sum();
         assert_eq!(total, seeded.total_tasks, "the values' counts cover every task at N={bulk}");
+    }
+}
+
+/// Guard 12 — the **decisions an edge can be drawn to** come out at a fixed number however many the project
+/// holds, with nothing typed and with a text every one of them matches, in its title or in its ref. Both
+/// sizes are far past the cut.
+fn assert_edge_candidates_are_capped() {
+    use amenbo_core::store_engine::EDGE_CANDIDATES;
+    for bulk in [SMALL, BIG] {
+        let seeded = common::seed_decisions(bulk);
+        for text in ["", "decision", "amb-d-"] {
+            let (candidates, edges) = common::run_edge_candidates(&seeded, text);
+            assert_eq!(candidates, EDGE_CANDIDATES, "{text:?}: the candidates moved at N={bulk}");
+            // One edge each way, but for the newest, which nothing is built on yet.
+            assert_eq!(edges, 2 * EDGE_CANDIDATES - 1, "{text:?}: the edges read outgrew them at N={bulk}");
+        }
     }
 }
 

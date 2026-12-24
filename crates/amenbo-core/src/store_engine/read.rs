@@ -26,7 +26,7 @@ use super::sql::{
     id_union, same, Col, Count, Exists, Expr, IdSet, Int, NotNull, Nullability, Nullable, Pred, Select,
     Slot, Sort, Sql, Table, Text as SqlText, Union,
 };
-use super::{StoreEngineError, Result};
+use super::{StoreEngineError, Result, FOLD_CASE};
 use crate::model::{ActorKind, AttachmentTarget, DecisionStatus, Priority, TaskStatus};
 use crate::query::{AssigneeFilter, DueFilter, Filter, StartFilter};
 use crate::view::{ProjectRef, TaskCompact};
@@ -4063,6 +4063,81 @@ pub fn decision_page(conn: &Connection, q: &DecisionQuery) -> Result<DecisionPag
         crate::perf::record_query("engine.decision_page", total, ids.len(), started.elapsed());
     }
     Ok(DecisionPage { total_matched: total, ids })
+}
+
+/// How many decisions [`decision_edge_candidates`] offers at once.
+pub const EDGE_CANDIDATES: usize = 50;
+
+/// The decisions an edge can be drawn to from `decision_id`: those of its own project, newest created
+/// first, at most [`EDGE_CANDIDATES`]. Left out are the decision itself and every decision it already has an
+/// edge with, whichever of the two drew it: a pair holds one edge, so drawing another would only rewrite its
+/// kind. They are left out before the cut, so they take no place among the ones offered.
+///
+/// `text`, trimmed, narrows to the decisions whose ref (`AMB-D-<n>`) or title contains it, case aside; blank
+/// narrows nothing. It is one string, spaces and all, and not the words of the word search: the picker finds
+/// a decision by what its row shows.
+///
+/// Each comes as a whole card, because superseding one warns of the decisions standing on it. A decision
+/// that is not there has no candidates.
+pub fn decision_edge_candidates(
+    conn: &Connection,
+    reach: crate::reach::Reach,
+    decision_id: i64,
+    text: &str,
+) -> Result<Vec<DecisionCardRow>> {
+    let Some(project_id) = decision_project(conn, decision_id)? else {
+        return Ok(Vec::new());
+    };
+    reach
+        .check(&crate::idref::decision(decision_id), Some(project_id))
+        .map_err(StoreEngineError::OutOfReach)?;
+    let started = std::time::Instant::now();
+    const E: col::decision_edge::Cols = col::decision_edge::of("e");
+    let linked = Pred::is_in_any(
+        DEC.id,
+        [
+            IdSet::of(E.table, E.target_decision_id).filter(Pred::eq(E.decision_id, decision_id)),
+            IdSet::of(E.table, E.decision_id).filter(Pred::eq(E.target_decision_id, decision_id)),
+        ],
+    );
+    let pred = Pred::all(
+        [Pred::eq(DEC.project_id, project_id), Pred::ne(DEC.id, decision_id), !linked]
+            .into_iter()
+            .chain(ref_or_title_contains(text)),
+    );
+
+    let mut sel = Select::new();
+    let id = sel.col(DEC.id);
+    let mut sql = Sql::from(&sel, DEC.table);
+    sql.push_where(pred.as_ref())
+        .order_by(DecisionOrder::CreatedDesc.keys())
+        .limit(EDGE_CANDIDATES as i64);
+    let mut stmt = conn.prepare(sql.text()).map_err(StoreEngineError::from)?;
+    let ids = stmt
+        .query_map(rusqlite::params_from_iter(sql.params()), |r| id.get(r))
+        .map_err(StoreEngineError::from)?
+        .collect::<rusqlite::Result<Vec<i64>>>()
+        .map_err(StoreEngineError::from)?;
+    let mut cards = decision_card_rows(conn, &ids)?;
+    let found: Vec<DecisionCardRow> = ids.iter().filter_map(|id| cards.remove(id)).collect();
+    crate::perf::record_query("engine.decision_edge_candidates", ids.len(), found.len(), started.elapsed());
+    Ok(found)
+}
+
+/// `text` is part of the decision's ref or of its title, case aside; `None` when it is blank. Both sides are
+/// folded by `str::to_lowercase` ([`FOLD_CASE`]), and `instr` takes every character of it literally.
+fn ref_or_title_contains(text: &str) -> Option<Pred> {
+    let text = text.trim().to_lowercase();
+    if text.is_empty() {
+        return None;
+    }
+    let prefix = crate::idref::prefix(crate::idref::RefKind::Decision).to_lowercase();
+    let in_ref = Pred::raw(
+        format!("instr(? || {}, ?) > 0", DEC.id.to_sql()),
+        vec![prefix.into(), text.clone().into()],
+    );
+    let in_title = Pred::raw(format!("instr({FOLD_CASE}({}), ?) > 0", DEC.title.to_sql()), vec![text.into()]);
+    Some(in_ref.or(in_title))
 }
 
 /// One live decision for the unbounded `decision list` read, with the project name resolved (LEFT
@@ -10244,6 +10319,107 @@ mod tests {
         let many: Vec<i64> = (2..40_000).collect();
         assert_eq!(read(Some(&many), None, up), vec![2, 3, 4, 5]);
         assert_eq!(decision_card_rows(e.conn(), &many).unwrap().len(), 5);
+    }
+
+    /// The candidates of `decision_id` for `text`, by id.
+    fn candidates(e: &StoreEngine, decision_id: i64, text: &str) -> Vec<i64> {
+        let found = decision_edge_candidates(e.conn(), crate::reach::Reach::All, decision_id, text).unwrap();
+        found.iter().map(|d| d.id).collect()
+    }
+
+    /// A decision is offered every other one of its project, whatever state it is in, newest first — but not
+    /// the ones it has an edge with, of any kind and drawn from either end.
+    #[test]
+    fn edge_candidates_leave_out_the_decision_and_the_ones_it_is_tied_to() {
+        let e = decision_store();
+        assert_eq!(candidates(&e, 3, ""), vec![1, 5, 4, 2]);
+        assert_eq!(candidates(&e, 3, "  "), vec![1, 5, 4, 2], "blank is no narrowing");
+        assert_eq!(candidates(&e, 1, ""), vec![4, 3, 2], "5 superseded it");
+        assert_eq!(candidates(&e, 5, ""), vec![4, 3, 2], "and is not offered it back");
+        assert!(candidates(&e, 6, "").is_empty(), "another project's are not offered");
+        assert!(candidates(&e, 99, "").is_empty());
+
+        for (id, from, to, kind) in [(2, 3, 2, "amends"), (3, 4, 3, "builds_on")] {
+            let edge = [
+                ("decision_id", Value::Integer(from)),
+                ("target_decision_id", Value::Integer(to)),
+                ("kind", text(kind)),
+            ];
+            e.put_record("decision_edge", id, &edge).unwrap();
+        }
+        assert_eq!(candidates(&e, 3, ""), vec![1, 5]);
+
+        // What stands on a candidate comes with it, for the warning before a supersede.
+        let found = decision_edge_candidates(e.conn(), crate::reach::Reach::All, 3, "").unwrap();
+        assert_eq!(found[0].superseded_by.iter().map(|d| d.id).collect::<Vec<_>>(), vec![5]);
+
+        let refused = decision_edge_candidates(e.conn(), crate::reach::Reach::Project { id: 2 }, 3, "");
+        let code = refused.err().map(|e| crate::error::Error::from(e).code().to_string());
+        assert_eq!(code.as_deref(), Some("out_of_reach"));
+    }
+
+    /// The text is found anywhere in the ref or the title, as one string taken literally, and case is folded
+    /// past ASCII.
+    #[test]
+    fn edge_candidates_are_narrowed_by_a_part_of_the_ref_or_the_title() {
+        let e = StoreEngine::open_in_memory_unchecked().unwrap();
+        for (id, title) in [
+            (1, "起点"),
+            (7, "Äpfel ＡＢＣ"),
+            (8, "100% of a_b"),
+            (70, "Read The Store"),
+            (71, "一覧は 7 件ずつ"),
+        ] {
+            let cols = [
+                ("project_id", text("1")),
+                ("title", text(title)),
+                ("status", text("decided")),
+                ("created_at", text("2026-07-01T00:00:00Z")),
+            ];
+            e.put_record("decision", id, &cols).unwrap();
+        }
+        let read = |text| candidates(&e, 1, text);
+
+        assert_eq!(read("amb"), vec![71, 70, 8, 7], "the later number first at one moment");
+        assert_eq!(read("d-7"), vec![71, 70, 7]);
+        assert_eq!(read("AMB-D-70"), vec![70]);
+        assert_eq!(read("7"), vec![71, 70, 7]);
+        assert_eq!(read(" 7 件 "), vec![71], "trimmed at the ends, and whole in between");
+        assert_eq!(read("the store"), vec![70]);
+        assert!(read("store read").is_empty(), "not a search by words");
+        assert_eq!(read("äPFEL"), vec![7]);
+        assert_eq!(read("ａｂｃ"), vec![7]);
+        assert!(read("abc").is_empty(), "width is not folded");
+        assert_eq!(read("%"), vec![8]);
+        assert_eq!(read("_"), vec![8]);
+    }
+
+    /// The cut comes after the leaving out: the decisions tied to this one take none of the places.
+    #[test]
+    fn edge_candidates_are_cut_after_the_tied_ones_are_left_out() {
+        let e = StoreEngine::open_in_memory_unchecked().unwrap();
+        let last = 2 * EDGE_CANDIDATES as i64;
+        for id in 1..=last {
+            let cols = [
+                ("project_id", text("1")),
+                ("title", text("同じ題")),
+                ("status", text("decided")),
+                ("created_at", text("2026-07-01T00:00:00Z")),
+            ];
+            e.put_record("decision", id, &cols).unwrap();
+        }
+        // The newest ten are tied to 1.
+        for id in last - 9..=last {
+            let edge = [
+                ("decision_id", Value::Integer(id)),
+                ("target_decision_id", Value::Integer(1)),
+                ("kind", text("builds_on")),
+            ];
+            e.put_record("decision_edge", id, &edge).unwrap();
+        }
+        let want: Vec<i64> = (1..=last - 10).rev().take(EDGE_CANDIDATES).collect();
+        assert_eq!(candidates(&e, 1, ""), want);
+        assert_eq!(candidates(&e, 1, "同じ"), want);
     }
 
     /// `decision_card_rows` and `dimension_assignments_of_decisions` read a page at once, and what each

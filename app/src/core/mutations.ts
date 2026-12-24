@@ -118,6 +118,7 @@ export const ACK_WATCHERS: Readonly<Record<string, AckWatcher>> = {
   task: (key, _s, tasks) => tasks.has(key[1] as number),
   decision: (key, _s, _t, decisions) => decisions.has(key[1] as number),
   taskPage: (_k, scopes) => scopes.has("tasks"),
+  taskSearch: (_k, scopes) => scopes.has("tasks"),
   smartView: (_k, scopes) => scopes.has("tasks"),
   // The board's dimension assignments (which task sits on which value of which axis). Assigning one,
   // and every edit to the axes themselves, acks with the "tasks" scope — which is what keeps the

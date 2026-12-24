@@ -1,7 +1,7 @@
 // Paging for the flat lists (the smart views in ListScreen, and a board with view=list) keeps the rendered DOM down to
 // one page: a stable position, predictable memory, and the ability to jump. The ever-growing Done and All-tasks lists
 // are read through this pager too.
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { tf } from "../core/i18n";
 import { Icon } from "./Icon";
 
@@ -32,6 +32,33 @@ export function usePager<T>(items: T[], resetKey: string, pageSize = PAGE_SIZE) 
     start,
     setPage,
   };
+}
+
+/**
+ * The page a list read from core is on — the first of the two halves {@link usePager} is split into when core
+ * cuts the page rather than the client. The offset goes into the read and the total comes back from it, so
+ * this half stands before the read and {@link usePageWindow} after.
+ *
+ * A change in `resetKey` returns it to the first page within the same render, not in an effect: a render on
+ * the old page would send a read for it.
+ */
+export function usePageOffset(resetKey: string, pageSize = PAGE_SIZE) {
+  const [at, setAt] = useState({ resetKey, page: 0 });
+  if (at.resetKey !== resetKey) setAt({ resetKey, page: 0 });
+  const page = at.resetKey === resetKey ? at.page : 0;
+  const setPage = useCallback((next: number) => setAt({ resetKey, page: next }), [resetKey]);
+  return { page, pageSize, offset: page * pageSize, setPage };
+}
+
+/**
+ * What {@link Pager} draws, from the page asked for ({@link usePageOffset}) and the total the read came back
+ * with. A total that shrank until the page fell out of range moves it to the last page there is.
+ */
+export function usePageWindow({ page, pageSize, setPage }: ReturnType<typeof usePageOffset>, total: number) {
+  const pageCount = Math.max(1, Math.ceil(total / pageSize));
+  const clamped = Math.min(page, pageCount - 1);
+  useEffect(() => { if (page !== clamped) setPage(clamped); }, [page, clamped, setPage]);
+  return { page: clamped, pageCount, total, start: clamped * pageSize, pageSize, onPage: setPage };
 }
 
 /** The pager controls (first / prev / range / next / last). Draws nothing when everything fits on one page. */

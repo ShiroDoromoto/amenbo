@@ -10,7 +10,7 @@
 //!
 //! The archive is an uncompressed tar with, in order: `manifest.json` ([`ArchiveManifest`]), written
 //! **first** so a restore can read the store's generation and run its pre-flight `format_version` gate
-//! **without extracting** the (potentially large) snapshot; the store's `VACUUM INTO` snapshot at
+//! **without extracting** the (potentially large) snapshot; the store's physical snapshot at
 //! `store.sqlite`; and the attachment bytes beside it, `blobs/<hash>`.
 //!
 //! Beside them, the skins this device holds, `skins/<name><ext>`. A skin is named from the config by
@@ -31,11 +31,12 @@
 //! `format_version` (the axis the restore gate keys on), read straight from the source store's
 //! `store_meta` — plus the producing binary's app + format version at the archive level.
 //!
-//! The snapshot is produced with `VACUUM INTO` (a checkpointed physical copy) and streamed into the tar
-//! file-by-file, so archive memory stays bounded regardless of store size. It is verified
-//! **bounded** — `integrity_check` + a table-existence + a `COUNT` probe — never a full hydrate (which
-//! would be O(rows) memory). Progress is reported through the shared [`crate::progress`]
-//! callback; cancellation is observed at the phase boundaries.
+//! The snapshot is a checkpointed physical copy — `VACUUM INTO`, or SQLite's backup API for a store whose
+//! pages carry reserved bytes ([`snapshot_into`]) — and is streamed into the tar file-by-file, so archive
+//! memory stays bounded regardless of store size. It is verified **bounded** — `integrity_check` + a
+//! table-existence + a `COUNT` probe — never a full hydrate (which would be O(rows) memory). Progress is
+//! reported through the shared [`crate::progress`] callback; cancellation is observed at the phase
+//! boundaries.
 //!
 //! What a snapshot must contain depends on who is asking, so the basis is split by function:
 //! [`verify_snapshot_mirrors_source`] is for a **copy of a live store** (a backup, including the
@@ -82,7 +83,8 @@ use std::io::{BufWriter, Write};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
-use rusqlite::Connection;
+use rusqlite::backup::{Backup, StepResult};
+use rusqlite::{ffi, Connection};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{sqlite_at, Error, ErrorCode, Msg, Result};
@@ -231,7 +233,7 @@ pub struct BackupReport {
     pub skins: u64,
 }
 
-/// Deletes a directory tree on drop — cleans up the `VACUUM INTO` staging dir even on the early-return
+/// Deletes a directory tree on drop — cleans up the snapshot's staging dir even on the early-return
 /// / error paths.
 pub(crate) struct DirGuard(pub(crate) PathBuf);
 impl Drop for DirGuard {
@@ -268,15 +270,89 @@ fn read_generation(db_path: &Path) -> Result<(String, i64)> {
     Ok((schema, format))
 }
 
-/// `VACUUM INTO` a checkpointed physical snapshot of the store at `src` to `dest` (which must not
-/// exist). Reads through a fresh connection — no migration, no stamp — so the source is untouched.
+/// Write a checkpointed physical snapshot of the store at `src` to `dest` (which must not exist). Reads
+/// through a fresh connection — no migration, no stamp — so the source is untouched.
+///
+/// The copy is a `VACUUM INTO`, except for a store whose pages carry reserved bytes: SQLCipher takes such a
+/// store for an encrypted one and fails the statement with `unable to open database`. A `VACUUM` by the
+/// `sqlite3` macOS ships is enough to leave a store that way. That one is copied page by page
+/// ([`copy_pages_into`]), and the copy keeps the reserved bytes — a store reads and writes the same with them.
 pub(crate) fn snapshot_into(src: &Path, dest: &Path) -> Result<()> {
     let conn = Connection::open(src).map_err(sqlite_at(src))?;
+    if reserved_bytes(&conn).map_err(sqlite_at(src))? != 0 {
+        return copy_pages_into(&conn, src, dest);
+    }
     let dest_str = dest.to_str().ok_or_else(|| {
         Error::invalid(format!("snapshot path is not valid UTF-8: {}", dest.display()))
     })?;
     conn.execute("VACUUM INTO ?1", [dest_str]).map_err(sqlite_at(src))?;
     Ok(())
+}
+
+/// How many bytes at the end of each page the database open as `conn` sets aside.
+///
+/// Asked of the connection rather than read from the file's header (the byte at offset 20): while another
+/// connection keeps the WAL from being checkpointed, a `VACUUM` that added the bytes is in the WAL alone and
+/// the file still says 0. It is also the very number SQLCipher judges `VACUUM INTO` by.
+fn reserved_bytes(conn: &Connection) -> rusqlite::Result<i32> {
+    // The connection learns the number from the first page, so have it read one.
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0))?;
+    // A negative number asks for the current value and sets nothing.
+    file_control_reserve(conn, -1)
+}
+
+/// `SQLITE_FCNTL_RESERVE_BYTES` on the main database: request `bytes` per page (negative requests nothing),
+/// and answer with the number in force before the call.
+fn file_control_reserve(conn: &Connection, bytes: i32) -> rusqlite::Result<i32> {
+    let mut value: std::ffi::c_int = bytes;
+    // SAFETY: the handle belongs to `conn`, which outlives the call; the name is a NUL-terminated C string;
+    // and this opcode reads and writes exactly one `c_int` through the pointer.
+    let rc = unsafe {
+        ffi::sqlite3_file_control(
+            conn.handle(),
+            rusqlite::MAIN_DB.as_ptr(),
+            ffi::SQLITE_FCNTL_RESERVE_BYTES,
+            std::ptr::from_mut(&mut value).cast(),
+        )
+    };
+    if rc != ffi::SQLITE_OK {
+        return Err(rusqlite::Error::SqliteFailure(ffi::Error::new(rc), None));
+    }
+    Ok(value)
+}
+
+/// Copy the database open as `conn` (the file at `src`) to `dest` with SQLite's backup API — what is still
+/// in the WAL included. All pages go in one step, under one read transaction, so a write landing meanwhile
+/// neither tears the copy nor makes it start over.
+fn copy_pages_into(conn: &Connection, src: &Path, dest: &Path) -> Result<()> {
+    let mut copy = Connection::open(dest).map_err(sqlite_at(dest))?;
+    let step = Backup::new(conn, &mut copy).and_then(|b| b.step(-1)).map_err(sqlite_at(src))?;
+    // Contention comes back as an `Ok` the caller may retry; the connection has already waited for the lock.
+    let code = match step {
+        StepResult::Done => return Ok(()),
+        StepResult::Locked => ffi::SQLITE_LOCKED,
+        _ => ffi::SQLITE_BUSY,
+    };
+    Err(sqlite_at(src)(rusqlite::Error::SqliteFailure(ffi::Error::new(code), None)))
+}
+
+/// An empty database at `db_path` whose pages carry 12 reserved bytes, as the `sqlite3` macOS ships leaves
+/// them. A store opened on it is created in it, reserved bytes and all.
+#[cfg(test)]
+pub(crate) fn lay_out_with_reserved_bytes(db_path: &Path) {
+    {
+        let conn = Connection::open(db_path).unwrap();
+        file_control_reserve(&conn, 12).unwrap();
+        // The request lives on the connection until a first page is written with it.
+        conn.execute_batch("CREATE TABLE placeholder (x); DROP TABLE placeholder;").unwrap();
+    }
+    assert_eq!(reserved_bytes_on_file(db_path), 12);
+}
+
+/// The reserved bytes the file itself states: the byte at offset 20 of its header.
+#[cfg(test)]
+pub(crate) fn reserved_bytes_on_file(db_path: &Path) -> u8 {
+    std::fs::read(db_path).unwrap()[20]
 }
 
 /// `integrity_check` — structural health of the database file, whatever generation it is of. `at` is the
@@ -409,7 +485,7 @@ pub(crate) fn verify_snapshot_mirrors_source(snapshot: &Path, source: &Path) -> 
     Ok(())
 }
 
-/// Create (and return) a fresh staging directory next to `dest` for the `VACUUM INTO` outputs.
+/// Create (and return) a fresh staging directory next to `dest` for the snapshot.
 fn staging_dir(dest: &Path) -> Result<PathBuf> {
     let parent = dest.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
     let dir = parent.join(format!(".amenbo-backup-stage-{}", crate::tmpdir::suffix()));
@@ -431,7 +507,7 @@ fn restore_cancelled() -> Error {
 /// Back up this device's store into a single `.amenbo-backup` archive at `dest`.
 ///
 /// Refuses to overwrite an existing `dest` (the caller owns rotation). Writes `manifest.json` first,
-/// then streams the store's verified `VACUUM INTO` snapshot into the tar. On **any** failure — a
+/// then streams the store's verified snapshot into the tar. On **any** failure — a
 /// store that won't open/verify, an I/O error, or a progress cancellation — the partial archive is
 /// removed so a failed backup never leaves a file that looks usable. The staging snapshot is cleaned up
 /// unconditionally.
@@ -1061,7 +1137,7 @@ pub(crate) fn remove_sidecars(db_path: &Path) {
 /// behind under the old name, because a stale sidecar beside the swapped-in store would be catastrophic.
 /// Without this checkpoint, every transaction committed since the last one — which lives in the WAL, not
 /// the main file — would be deleted along with it, and "restore the aside" would silently rewind further
-/// than the swap did. (The snapshot never had this problem: `VACUUM INTO` reads through the WAL.)
+/// than the swap did. (The snapshot never had this problem: [`snapshot_into`] reads through the WAL.)
 ///
 /// A `TRUNCATE` checkpoint writes nothing the store did not already contain, so this is not a mutation the
 /// live store can lose by. It runs immediately before the swap, and the window where a new write can slip
@@ -1123,8 +1199,8 @@ pub(crate) fn replace_truth_source(
     std::fs::copy(source, staging)?;
     std::fs::rename(staging, dest)?;
     // The old `-wal`/`-shm` are keyed by filename, so after the rename they would be mis-associated with
-    // the just-swapped-in file; clear them (the checkpoint above already truncated the live WAL, and a
-    // `VACUUM INTO` snapshot carries none, so this is defensive).
+    // the just-swapped-in file; clear them (the checkpoint above already truncated the live WAL, and
+    // only the snapshot's main file was copied in, so this is defensive).
     remove_sidecars(dest);
     Ok(())
 }
@@ -1792,6 +1868,78 @@ mod tests {
         assert!(live.join("store.pre-restore-20260710T000000Z.sqlite").is_file(), "the new aside is kept");
         assert!(!first_aside.exists(), "and the one it superseded is gone");
         assert_eq!(report.superseded, vec![first_aside.display().to_string()], "the report says so");
+    }
+
+    /// A store whose pages carry reserved bytes is one `VACUUM INTO` fails on. It is backed up all the
+    /// same, reserved bytes included, and the archive restores.
+    #[test]
+    fn a_store_with_reserved_bytes_is_backed_up_and_restored() {
+        let base = scratch("reserved");
+        let a = base.join("a");
+        std::fs::create_dir_all(&a).unwrap();
+        let db = a.join(crate::config::STORE_FILE_NAME);
+        lay_out_with_reserved_bytes(&db);
+        seed_store(&a, &["alice", "bob", "carol"]);
+        assert_eq!(reserved_bytes_on_file(&db), 12, "the store was created in the file laid out for it");
+
+        let archive = base.join(format!("backup.{ARCHIVE_EXT}"));
+        backup_from(&source(&a), &archive, &mut crate::progress::ignore).unwrap();
+        assert_eq!(read_entry(&archive, SNAPSHOT_ENTRY).expect("snapshot")[20], 12, "the copy keeps them");
+
+        let live_db = base.join("live").join(crate::config::STORE_FILE_NAME);
+        restore_into(&archive, "20260708T000000Z", &live_db, &mut crate::progress::ignore).unwrap();
+        assert_eq!(live_tasks(&live_db), 3);
+    }
+
+    /// The page-by-page copy reads through the WAL, as `VACUUM INTO` does: a commit no checkpoint has folded
+    /// into the main file yet is in the snapshot.
+    #[test]
+    fn a_snapshot_of_a_store_with_reserved_bytes_holds_what_is_still_in_the_wal() {
+        let base = scratch("reserved-wal");
+        let a = base.join("a");
+        std::fs::create_dir_all(&a).unwrap();
+        let db = a.join(crate::config::STORE_FILE_NAME);
+        lay_out_with_reserved_bytes(&db);
+        seed_store(&a, &["alice"]);
+
+        // Held open, so no last-close checkpoint folds the commit into the main file.
+        let holder = crate::store_engine::StoreEngine::open(&db).unwrap();
+        put_task(&holder, 99);
+        let wal = db.with_extension("sqlite-wal");
+        assert!(std::fs::metadata(&wal).is_ok_and(|m| m.len() > 0), "the commit is in the WAL");
+
+        let snap = base.join("snap.sqlite");
+        snapshot_into(&db, &snap).unwrap();
+        assert_eq!(task_rows(&snap), 2);
+    }
+
+    /// Reserved bytes that have reached only the WAL are seen too. The file's own header still says 0 then,
+    /// which is how a `VACUUM` run beside an open app leaves it.
+    #[test]
+    fn reserved_bytes_still_in_the_wal_are_seen() {
+        let base = scratch("reserved-in-wal");
+        let (a, b) = (base.join("a"), base.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let reserved = b.join(crate::config::STORE_FILE_NAME);
+        lay_out_with_reserved_bytes(&reserved);
+        seed_store(&b, &["alice", "bob"]);
+
+        // This library cannot `VACUUM` reserved bytes into a store, so the pages of one that has them are
+        // written over a store that has none. The connection stays open, which keeps them in the WAL.
+        let db = a.join(crate::config::STORE_FILE_NAME);
+        seed_store(&a, &["carol"]);
+        let from = Connection::open(&reserved).unwrap();
+        let mut holder = Connection::open(&db).unwrap();
+        let step = Backup::new(&from, &mut holder).unwrap().step(-1).unwrap();
+        assert_eq!(step, StepResult::Done);
+        assert_eq!(reserved_bytes_on_file(&db), 0, "the main file has not heard of them yet");
+
+        let snap = base.join("snap.sqlite");
+        snapshot_into(&db, &snap).unwrap();
+        assert_eq!(reserved_bytes_on_file(&snap), 12);
+        assert_eq!(task_rows(&snap), 2);
+        drop(holder);
     }
 
     /// `hard-erase` stands on an archive of the whole store, and taking a new one sweeps what earlier

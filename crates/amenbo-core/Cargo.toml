@@ -61,14 +61,16 @@ sha2 = "0.11"
 # opens its own connection. The typed layer amenbo needs is built on top of this one.
 # `functions` is for the one SQL function every connection carries: a Unicode case fold, which SQLite's own
 # `LOWER()` is not (`store_engine::engine::register_fold_case`).
-rusqlite = { version = "0.44", features = ["bundled-sqlcipher-vendored-openssl", "functions", "hooks"] }
+# `backup` is SQLite's backup API, which copies the one kind of store `VACUUM INTO` fails on
+# (`archive::snapshot_into`).
+rusqlite = { version = "0.44", features = ["bundled-sqlcipher-vendored-openssl", "backup", "functions", "hooks"] }
 # NFKC for the word index's normalised copy (`store_engine::search`): the width fold that brings `ＡＩ`
 # and `AI` — and half-width kana and its voicing mark — together is a Unicode table, not a rule that can
 # be written out. Case folding and the kana fold are `std` and arithmetic respectively; only this one
 # needs the data. The rust-lang unicode-rs crate, data-only and no_std-capable.
 unicode-normalization = "0.1"
 # Whole-device backup: the `.amenbo-backup` archive is an uncompressed tar bundling the database's
-# `VACUUM INTO` snapshot plus `manifest.json`. tar streams entries file-by-file, so memory stays
+# physical snapshot plus `manifest.json`. tar streams entries file-by-file, so memory stays
 # bounded; no compression — SQLite snapshots compress poorly and streaming stays simpler.
 tar = "0.4"
 # HTTP client for the static latest.json lookup and the CLI self-update download. Synchronous and

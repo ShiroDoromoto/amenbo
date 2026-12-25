@@ -304,7 +304,7 @@ pub enum Command {
         out: Option<String>,
     },
     /// Back up this device — its store and its attachment bytes — into a single
-    /// verified `.amenbo-backup` archive at `path`. The store is snapshotted with `VACUUM INTO`
+    /// verified `.amenbo-backup` archive at `path`. The store is snapshotted whole
     /// (checkpointed, no torn DB+WAL) and bounded-verified; a `manifest.json` records its migration
     /// generation. The device's own secrets (at-rest key / identity) are never included; your notification
     /// and Viewer secrets are store rows, so those ride along and come back working (`AMB-D-884`). The

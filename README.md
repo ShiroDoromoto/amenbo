@@ -641,8 +641,8 @@ to the last consistent state. Two complementary nets sit on top, with distinct r
   `amenbo-export-<UTC stamp>` under the current folder and answers with its path.
 - **`amenbo backup [path]`** — a byte-faithful physical snapshot for *disaster
   recovery*. It bundles everything on this device — one database, holding every project —
-  into one verified `.amenbo-backup` archive at `path`: the database is snapshotted via
-  `VACUUM INTO` (no torn DB+WAL of a hand-copied file), bounded-verified (integrity check +
+  into one verified `.amenbo-backup` archive at `path`: the database is snapshotted
+  whole (no torn DB+WAL of a hand-copied file), bounded-verified (integrity check +
   a COUNT probe, never a full load, so a huge store won't stall it), and stamped with its
   format generation in a `manifest.json`.
   Attachment bytes ride along: every blob is bundled beside the snapshot, so a

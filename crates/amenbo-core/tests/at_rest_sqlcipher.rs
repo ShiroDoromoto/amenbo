@@ -88,7 +88,7 @@ fn backup_and_restore_round_trip_a_plaintext_store() {
     }
     assert!(plaintext_header(&live), "the live truth source is plaintext at rest");
 
-    // Backup: a VACUUM INTO off the plaintext live connection lands in the archive.
+    // Backup: a snapshot off the plaintext live connection lands in the archive.
     let arc = dir.join(format!("snap.{}", archive::ARCHIVE_EXT));
     let source = archive::StoreSource { db_path: live.clone(), bindings: vec![] };
     archive::backup_from(&source, &arc, &mut no_progress).unwrap();

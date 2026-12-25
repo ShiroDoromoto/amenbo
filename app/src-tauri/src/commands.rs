@@ -4461,7 +4461,7 @@ impl DataProgressDto {
 
 /// "Back up everything" under Settings > Data: write this machine's store out as a single, verified
 /// archive (core's [`amenbo_core::archive::backup_from`]). The GUI is a thin wrapper, streaming
-/// progress to the progress modal as `data-progress` events. The heavy I/O (VACUUM, verification)
+/// progress to the progress modal as `data-progress` events. The heavy I/O (snapshot, verification)
 /// goes off the main thread via `spawn_blocking` so the progress modal never freezes.
 #[tauri::command]
 pub async fn run_backup(window: tauri::Window, path: String) -> Result<BackupReportDto, CmdError> {

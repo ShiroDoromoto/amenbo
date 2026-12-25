@@ -4,8 +4,8 @@
 //! reports the phase and a bounded `done/total`; the callback returns [`ControlFlow`] so a consumer
 //! can **cancel** at a step boundary.
 //!
-//! Granularity is deliberately coarse and honest: `VACUUM INTO` and `PRAGMA integrity_check` are
-//! single statements that cannot be cancelled mid-run, so cancellation is observed at the phase seams.
+//! Granularity is deliberately coarse and honest: the snapshot and `PRAGMA integrity_check` are
+//! single calls into SQLite that cannot be cancelled mid-run, so cancellation is observed at the phase seams.
 //! Loops core owns itself poll far more finely — streaming export per row, [`Phase::Blobs`] and
 //! [`Phase::Unpacking`] per attachment.
 
@@ -14,7 +14,7 @@ use std::ops::ControlFlow;
 /// The phase a bulk operation is currently in, for the progress line/modal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
-    /// Writing a store's physical snapshot (`VACUUM INTO`).
+    /// Writing a store's physical snapshot.
     Snapshotting,
     /// Streaming a store's attachment bytes (`blobs/`) into or out of the archive. Unlike the other
     /// whole-device phases this one ticks **per blob** (`done`/`total` count blobs, not stores), because

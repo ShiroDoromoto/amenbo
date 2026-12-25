@@ -108,9 +108,9 @@ fn pre_migration_backup_path_in(dir: &Path, stamp: &str) -> PathBuf {
 /// The disk budget of a pre-migration backup, computed from file sizes alone — no snapshot is taken, so
 /// a caller can show these numbers before committing to anything.
 ///
-/// Every field is an **upper bound**: the archive bundles a `VACUUM INTO` snapshot, which compacts away
-/// free pages, and its blob bytes are copied verbatim. Reporting the live (uncompacted) sizes therefore
-/// over-states the archive rather than risking a mid-write ENOSPC.
+/// Every field is an **upper bound**: the archive's snapshot holds at most the pages the live store
+/// does (`VACUUM INTO` also compacts the free ones away), and its blob bytes are copied verbatim. Reporting
+/// the live sizes therefore over-states the archive rather than risking a mid-write ENOSPC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct SpacePlan {
     /// Upper bound on the finished archive: the truth source (plus its `-wal`/`-shm` sidecars, whose
@@ -581,6 +581,26 @@ mod tests {
         let pending = announced[0];
         assert_eq!((pending.from, pending.to, pending.steps), (2, 3, 1));
         assert!(pending.plan.required_bytes > 0, "the space it needs is in the announcement");
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    /// A store whose pages carry reserved bytes gets its rewind point like any other, so it is not stuck at
+    /// the version it is on.
+    #[test]
+    fn a_store_with_reserved_bytes_is_migrated() {
+        let home = scratch("reserved");
+        archive::lay_out_with_reserved_bytes(&home.join(crate::config::STORE_FILE_NAME));
+        let source = store_with_a_row(&home);
+        assert_eq!(archive::reserved_bytes_on_file(&source.db_path), 12);
+        let dest = archive_at(&home);
+
+        let report =
+            migrate_into(&source, &home, &dest, "S", RENAME_CANARY, &mut announce_ignore, &mut crate::progress::ignore)
+                .unwrap();
+
+        assert_eq!(report.run.to, 3);
+        assert_eq!(canary(&source.db_path).as_deref(), Some("after"), "the step ran");
+        assert!(dest.is_file(), "the pre-migration archive is kept: {}", dest.display());
         std::fs::remove_dir_all(&home).ok();
     }
 

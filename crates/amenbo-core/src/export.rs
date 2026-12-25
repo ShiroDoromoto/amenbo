@@ -543,7 +543,7 @@ fn stream_json(
     // comment whose task it never saw. Nothing says the artifact is torn, which is what makes it worse
     // than a failure. Deferred is the only shape a read-only connection can take, and it is enough: the
     // snapshot is fixed by the first table's read and held to the last. `backup` gets the same guarantee
-    // from `VACUUM INTO` being a single statement; this is that guarantee, spelled out.
+    // from its snapshot being one read of the store; this is that guarantee, spelled out.
     //
     // A long read does keep the WAL from being checkpointed while it runs, which is the cost — bounded
     // by how long the export takes, and paid to hand out an artifact that is internally consistent.

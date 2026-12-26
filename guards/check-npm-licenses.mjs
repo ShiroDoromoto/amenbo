@@ -42,13 +42,7 @@ const LOCKFILE = join(ROOT, 'app', 'package-lock.json')
 // package must still declare nothing. The moment upstream adds a license field, the entry is a
 // waiver suppressing a question that answers itself — so the gate says to drop it (the same reason
 // guards/check-audit-ignores.sh exists: an ignore nobody revisits is an ignore nobody notices).
-export const NO_LICENSE_FIELD = {
-  khroma: {
-    license: 'MIT',
-    licenseFile: 'license',
-    why: 'Ships the MIT text verbatim ("The MIT License (MIT)", with its copyright line) in the file named below, but declares no license field. A transitive dep of mermaid.',
-  },
-}
+export const NO_LICENSE_FIELD = {}
 
 // A gate that cannot say why it stopped is a gate nobody fixes. `main` turns this into an exit;
 // the pure functions below throw it, so their refusals are observable (and testable) rather than

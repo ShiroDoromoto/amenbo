@@ -3,8 +3,8 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// The real mermaid needs SVG layout (getBBox and friends), which jsdom does not do, so only the IO boundary is
-// swapped out. That leaves the async state transitions themselves under test: success → SVG, failure → fallback.
+// Only the IO boundary is swapped out, so the real mermaid is not loaded and each case settles the render itself.
+// That leaves the async state transitions under test: success → SVG, failure → fallback.
 vi.mock("./mermaidRender", () => ({ renderMermaid: vi.fn() }));
 import { renderMermaid } from "./mermaidRender";
 import { Mermaid } from "./Mermaid";

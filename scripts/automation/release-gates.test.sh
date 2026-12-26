@@ -21,33 +21,73 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=Alice GIT_AUTHOR_EMAIL=alice@example.com
 export GIT_COMMITTER_NAME=Alice GIT_COMMITTER_EMAIL=alice@example.com
 
+export AMENBO_FULL_CI_RERUN_SECONDS=0
+
 mkdir "$work/bin"
+# run-result: how the attempt the watched run is on ended — its line of $STUB/results, the last line
+# standing for every attempt past it: `green`, `no-runner`, `failed`, `mixed` (no runner for one job, a
+# failure in another), `replaced` (cancelled by a newer run) or `fold-only` (red in the fold alone).
+cat > "$work/bin/run-result" <<'EOF'
+#!/usr/bin/env bash
+head -n "$(cat "$STUB/attempt")" "$STUB/results" | tail -n 1
+EOF
 # gh: main's head from $STUB/head, the runs of ci-full-manual.yml from $STUB/runs.json, a release from
-# $STUB/release (none when it is missing), and a run's verdict from $STUB/verdict.
+# $STUB/release (none when it is missing), and a run's jobs and their annotations as run-result says.
+# `--commit` leaves out the runs whose headSha is another commit's. A dispatch adds run 900 to the
+# runs, and a re-run starts the next attempt at once.
 cat > "$work/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 echo "gh $*" >> "$STUB/calls"
 case "$1 $2" in
+    "api repos/example/repo/check-runs/"*)
+        message="Process completed with exit code 1."
+        case "$(run-result) $2" in
+            "no-runner "*/71/* | "mixed "*/71/*)
+                message="The job was not acquired by Runner of type hosted even after multiple attempts" ;;
+            "replaced "*/71/*) message="The operation was canceled." ;;
+        esac
+        jq -n --arg m "$message" '[{message: $m}]' | jq -r "${*: -1}"
+        ;;
     "api repos/"*) cat "$STUB/head" ;;
-    "run list") cat "$STUB/runs.json" ;;
-    "workflow run") ;;
+    "run list")
+        commit=""
+        [[ "$*" != *"--commit "* ]] || commit=$(cat "$STUB/head")
+        jq --arg c "$commit" '[.[] | select($c == "" or (.headSha // $c) == $c)]' "$STUB/runs.json"
+        ;;
+    "workflow run")
+        jq '. + [{databaseId: 900, status: "queued", conclusion: "", createdAt: "2026-02-01T00:00:00Z"}]' \
+            "$STUB/runs.json" > "$STUB/runs.new"
+        mv "$STUB/runs.new" "$STUB/runs.json"
+        ;;
+    "run rerun") echo $(($(cat "$STUB/attempt") + 1)) > "$STUB/attempt" ;;
     "release view")
         [ -f "$STUB/release" ] || { echo "release not found" >&2; exit 1; }
         cat "$STUB/release"
         ;;
     "run view")
-        case "$*" in
-            *status,conclusion*) cat "$STUB/verdict" ;;
-            *jobs*) echo "build (failure)" ;;
-            *) echo "the failed log" ;;
+        [ "${*: -1}" != --log-failed ] || { echo "the failed log"; exit 0; }
+        run=failure mac=success rust=success fold=failure
+        case "$(run-result)" in
+            green) run=success fold=success ;;
+            no-runner) mac=cancelled ;;
+            failed) rust=failure ;;
+            mixed) mac=cancelled rust=failure ;;
+            replaced) run=cancelled mac=cancelled ;;
+            fold-only) ;;
         esac
+        jq -n --argjson attempt "$(cat "$STUB/attempt")" --arg run "$run" --arg mac "$mac" --arg rust "$rust" \
+            --arg fold "$fold" \
+            '{attempt: $attempt, status: "completed", conclusion: $run, jobs: [
+                {databaseId: 71, name: "ci / swift", conclusion: $mac},
+                {databaseId: 72, name: "ci / rust", conclusion: $rust},
+                {databaseId: 79, name: "ci / all green", conclusion: $fold}]}' | jq -r "${*: -1}"
         ;;
     *) echo "gh stand-in: no answer for: $*" >&2; exit 1 ;;
 esac
 EOF
 # watch-ci.sh: `--print-id dispatch …` answers 900, `--print-id tag …` answers $STUB/tag-run, and
-# `run <id>` ends with the exit code in $STUB/watch-<id> (0, green, when it is missing).
+# `run <id>` ends green or red as run-result says.
 cat > "$work/watch-ci.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -55,11 +95,11 @@ echo "watch-ci.sh $*" >> "$STUB/calls"
 case "$1 $2" in
     "--print-id dispatch") echo 900 ;;
     "--print-id tag") cat "$STUB/tag-run" ;;
-    "run "*) exit "$(cat "$STUB/watch-$2" 2>/dev/null || echo 0)" ;;
+    "run "*) [ "$(run-result)" = green ] ;;
     *) echo "watch-ci.sh stand-in: no answer for: $*" >&2; exit 1 ;;
 esac
 EOF
-chmod +x "$work/bin/gh" "$work/watch-ci.sh"
+chmod +x "$work/bin/gh" "$work/bin/run-result" "$work/watch-ci.sh"
 
 failed=0
 fail() { echo "FAIL $name: $*"; sed 's/^/     | /' "$STUB/calls" "$STUB/err" "$STUB/output.json" 2>/dev/null; failed=1; }
@@ -79,6 +119,8 @@ new_case() {
     git -C "$STUB/repo" push -q -u origin main
     git -C "$STUB/repo" rev-parse HEAD > "$STUB/head"
     echo '[]' > "$STUB/runs.json"
+    echo 1 > "$STUB/attempt"
+    echo green > "$STUB/results"
     echo '{"version": 1, "ins": {"版": "1.2.3"}}' > "$STUB/input.json"
     : > "$STUB/calls"
 }
@@ -113,6 +155,17 @@ expect() {
 called() { grep -qF -- "$1" "$STUB/calls"; }
 reported() { grep -qF -- "$1" < <(jq -r .report "$STUB/output.json"); }
 tag_object() { git -C "$STUB/origin.git" rev-parse "refs/tags/v1.2.3"; }
+
+# results <result>… — how each attempt of the watched run ends, in order.
+results() { printf '%s\n' "$@" > "$STUB/results"; }
+
+# reran <run> <n> — the run was re-run n times, and the step's report says so.
+reran() {
+    local n
+    n=$(grep -cF "gh run rerun $1 -R example/repo --failed" "$STUB/calls" || true)
+    [ "$n" = "$2" ] || fail "run $1 was re-run $n time(s) (want $2)"
+    reported "再実行 $2 回" || fail "the report does not say it was re-run $2 time(s)"
+}
 
 # A full-CI run object for runs.json.
 full_run() { printf '{"databaseId": %s, "status": "%s", "conclusion": "%s", "createdAt": "%s"}' "$@"; }
@@ -150,9 +203,49 @@ expect 完了
 
 new_case "full CI whose waited-for run ends red: the error way out"
 echo "[$(full_run 600 in_progress "" 2026-01-02T00:00:00Z)]" > "$STUB/runs.json"
-echo 1 > "$STUB/watch-600"
-echo "completed failure" > "$STUB/verdict"
+results failed
 step run-full-ci.sh
+reran 600 0
+expect "*"
+
+new_case "full CI no runner took: re-run, and done once green"
+results no-runner no-runner green
+step run-full-ci.sh
+reran 900 2
+expect 完了
+
+new_case "full CI found running that no runner took: re-run, and done once green"
+echo "[$(full_run 600 in_progress "" 2026-01-02T00:00:00Z)]" > "$STUB/runs.json"
+results no-runner green
+step run-full-ci.sh
+! called "gh workflow run" || fail "a run was dispatched"
+reran 600 1
+expect 完了
+
+new_case "full CI no runner takes: given up after five re-runs"
+results no-runner
+step run-full-ci.sh
+reran 900 5
+reported "ランナー不足" || fail "the report does not name the runner shortage"
+expect "*"
+
+# A red that is not a shortage alone is not re-run.
+for result in failed mixed replaced fold-only; do
+    new_case "full CI ending $result: not re-run"
+    results "$result"
+    step run-full-ci.sh
+    reran 900 0
+    ! reported "ランナー不足" || fail "the report blames a runner shortage"
+    expect "*"
+done
+
+new_case "full CI no runner took: not re-run once a newer run stands on a later commit of main"
+echo '[{"databaseId": 950, "headSha": "later", "status": "in_progress", "conclusion": "", "createdAt": "2026-03-01T00:00:00Z"}]' \
+    > "$STUB/runs.json"
+results no-runner
+step run-full-ci.sh
+reran 900 0
+reported "新しい run 950" || fail "the report does not name the newer run"
 expect "*"
 
 # --- push-tag.sh ---
@@ -166,8 +259,7 @@ expect 完了 700
 
 new_case "no tag: tagged, pushed, and its run is red"
 echo 700 > "$STUB/tag-run"
-echo 1 > "$STUB/watch-700"
-echo "completed failure" > "$STUB/verdict"
+results failed
 step push-tag.sh
 git -C "$STUB/origin.git" rev-parse -q --verify "refs/tags/v1.2.3" > /dev/null || fail "the tag was not pushed"
 expect "CI が赤" 700
@@ -195,8 +287,7 @@ tag_head
 before=$(tag_object)
 echo true > "$STUB/release"
 echo 710 > "$STUB/tag-run"
-echo 1 > "$STUB/watch-710"
-echo "completed failure" > "$STUB/verdict"
+results failed
 step push-tag.sh
 [ "$(tag_object)" = "$before" ] || fail "the tag was made again"
 expect "CI が赤" 710

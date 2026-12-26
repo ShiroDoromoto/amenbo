@@ -124,17 +124,23 @@ rerun_failed() {
 # or skipped was cancelled, and carries the annotation GitHub leaves on a job no runner took. The run's
 # own conclusion reads `failure` then, and a job cancelled by a person or by a newer run reads
 # `cancelled` too, so the annotation is what tells them apart. A failed read is not taken as a shortage.
+#
+# The second argument, if any, names a job left out of that: one that only folds the others' results,
+# which reads `failure` whatever stopped them. When it is the only red job, there is no shortage.
 lacked_runner() {
-    local jobs job conclusion messages
+    local fold="${2:-}" short=1 jobs job conclusion name messages
     jobs=$(gh run view "$1" -R "$repo" --json jobs \
-        --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | "\(.databaseId) \(.conclusion)"') ||
+        --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | "\(.databaseId) \(.conclusion) \(.name)"') ||
         return 1
     [ -n "$jobs" ] || return 1
-    while read -r job conclusion; do
+    while read -r job conclusion name; do
+        [ -z "$fold" ] || [ "$name" != "$fold" ] || continue
         [ "$conclusion" = cancelled ] || return 1
         messages=$(gh api "repos/$repo/check-runs/$job/annotations" --jq '.[].message') || return 1
         [[ "$messages" == *"was not acquired by Runner"* ]] || return 1
+        short=0
     done <<< "$jobs"
+    return "$short"
 }
 
 # What a red run leaves to go on: its id and URL, the jobs that failed, and their failed log.

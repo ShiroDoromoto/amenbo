@@ -177,6 +177,7 @@ const NPM_FILES = {
   '/app/node_modules/a/package.json': '{"version":"1.0.0"}',
   '/app/node_modules/a/README.md': 'not a license\n',
 }
+const EXCEPTIONS = { khroma: { license: 'MIT', licenseFile: 'license', why: 'test fixture' } }
 const npmRead = (files) => (p) => files[p] ?? null
 const npmLs = (files) => (dir) => {
   const names = Object.keys(files)
@@ -184,7 +185,7 @@ const npmLs = (files) => (dir) => {
     .map((f) => f.slice(dir.length + 1))
   return names.length > 0 ? names : null
 }
-const collect = (files = NPM_FILES, l = lock()) => collectNpm(l, { dir: '/app', ls: npmLs(files), read: npmRead(files) })
+const collect = (files = NPM_FILES, l = lock()) => collectNpm(l, { dir: '/app', ls: npmLs(files), read: npmRead(files), exceptions: EXCEPTIONS })
 
 test('the npm side ships what the license gate judges: dev packages stay out', () => {
   const names = collect().map((e) => e.name)
@@ -194,6 +195,18 @@ test('the npm side ships what the license gate judges: dev packages stay out', (
 
 test("a package with no license field is declared under the gate's recorded verdict", () => {
   assert.ok(collect().filter((e) => e.name === 'khroma').every((e) => e.declared === 'MIT'))
+})
+
+test('the notices a package carries for code it re-implements or bundles travel beside its own license', () => {
+  const carrying = {
+    ...NPM_FILES,
+    '/app/node_modules/a/LICENSE': 'MIT text\n',
+    '/app/node_modules/a/THIRD_PARTY_NOTICES': 'BSD text of another project\n',
+  }
+  assert.deepEqual(collect(carrying).find((e) => e.name === 'a').files, [
+    '/app/node_modules/a/LICENSE',
+    '/app/node_modules/a/THIRD_PARTY_NOTICES',
+  ])
 })
 
 test('a package pinned to one platform is listed but its files are not read', () => {

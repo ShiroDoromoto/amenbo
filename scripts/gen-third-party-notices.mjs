@@ -117,8 +117,9 @@ export const BUNDLED_SOURCES = [
 // A crate named like this exists to vendor someone else's sources into the build.
 export const SOURCE_CARRIER = /-src$/
 
-// The files at a crate's top level that carry its license or notice.
-const LICENSE_FILE = /^(licen[cs]e|copying|copyright|notice|unlicense)([-._].*)?$/i
+// The files at the top level of a crate or an npm package that carry its license or notice, or the
+// notices of code it re-implements or bundles.
+const LICENSE_FILE = /^(licen[cs]e|copying|copyright|notice|unlicense|third[-_]party[-_]notices)([-._].*)?$/i
 
 // Pure functions throw this, so their refusals are observable (and testable).
 export class NoticeError extends Error {}
@@ -389,11 +390,11 @@ const filesIn = (dir) => {
 
 // lock: app/package-lock.json, parsed. Returns one entry per shipped package path, with the license
 // files found at the top of its installed directory. ls: dir -> file names (or null); read: path -> text.
-export function collectNpm(lock, { dir = NPM_DIR, ls = filesIn, read = readOrNull } = {}) {
+export function collectNpm(lock, { dir = NPM_DIR, ls = filesIn, read = readOrNull, exceptions = NO_LICENSE_FIELD } = {}) {
   const entries = []
   for (const [path, p] of shippedNpmPackages(lock)) {
     // The gate refuses a package with neither a license field nor a NO_LICENSE_FIELD entry.
-    const declared = p.license ?? NO_LICENSE_FIELD[p.name]?.license ?? 'undeclared'
+    const declared = p.license ?? exceptions[p.name]?.license ?? 'undeclared'
     if (p.platform) {
       entries.push({ name: p.name, declared, files: [], platform: true })
       continue

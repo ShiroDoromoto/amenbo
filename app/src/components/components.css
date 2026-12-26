@@ -445,10 +445,17 @@ body.is-dragging { user-select: none; }
 }
 .markdown a { color: var(--c-accent); }
 /* Mermaid diagrams. Once rendered, the SVG is centred; before rendering, or after it
-   fails, the raw source shows instead. */
+   fails, the raw source shows instead. mermaid puts the class `mermaid` on its SVG too, so the
+   SVG drops the margin the wrapper already has. */
 .markdown .mermaid { margin: var(--s-2) 0; }
 .markdown .mermaid--ready { text-align: center; }
-.markdown .mermaid--ready svg { max-width: 100%; height: auto; }
+.markdown .mermaid--ready svg { max-width: 100%; height: auto; margin: 0; }
+/* mermaid draws for a white ground and leaves it transparent: its lines and message text are dark,
+   and some fills under them are light values written into the SVG. Lifting the lines alone would lose
+   them on those fills, so on the dark side the diagram gets the ground it was drawn for. */
+[data-theme="dark"] .markdown .mermaid--ready {
+  background: #ffffff; border-radius: var(--r-sm); padding: var(--s-2);
+}
 .markdown .mermaid__source { margin: 0; }
 .markdown .mermaid__note {
   margin: 0 0 var(--s-1); font-size: var(--fs-xs); color: var(--c-text-muted);

@@ -532,7 +532,8 @@ existing tools work inside unchanged.
   own that a session is over.
 - **`stop` shuts it down from inside and keeps it**; the next command that needs the
   VM starts it again. It leaves the VM running, with exit code 3, while somebody is
-  using it: a command on this machine holds the screen, a pre-distribution road is
+  using it: another automation run has a file saying so (see "One screen, two
+  roles"), a command on this machine holds the screen, a pre-distribution road is
   walking, or a dev GUI is in there whose task still has a worktree. A VM that is
   not running is not an error.
 - The VM is started `--no-graphics`: no window on the host, and a virtual display
@@ -944,6 +945,24 @@ walked turns a dev GUI away, and does not turn away the road's own next command:
 whoever types it is the one walking that road. `vm verify stop` is the other way
 out of that claim — for a road nobody is going to walk again.
 
+**An automation run says it is using the VM with a file**, because it uses it from
+separate commands and holds nothing between them. The file is
+`~/Library/Caches/amenbo-vm-users/run-<number>`, the number being the `AMENBO_RUN` a
+script step is started with; typed by hand, a command writes none.
+
+- `devgui install --vm` and `vm verify cli` write it before they raise the VM, and
+  leave it there when they end.
+- `vm stop` removes its own run's file, and leaves the VM running while another
+  run's is there. It asks `amenbo automation run-show` about each: the file of a run
+  that has ended is removed, and a run that is running, paused or cannot be read
+  counts as using the VM. Amenbo deletes old runs in time, and the file of one it no
+  longer knows has to be removed by hand; the refusal prints its path.
+- One lock (`~/Library/Caches/amenbo-vm-users.lock`) covers writing a file, and the
+  whole of `vm stop` from its first look to the guest being down. So
+  `devgui install --vm` and `vm verify cli` wait for a `vm stop` under way and then
+  raise the VM again. Anything else holding the screen still turns
+  `devgui install --vm` away.
+
 What this does not cover: a window brought to the front by something that is not
 a `devtool` command at all — a `.app` opened by hand in the guest's own Finder,
 say. Every command out here that fronts or presses goes through the claim.
@@ -1102,6 +1121,10 @@ off harder than that leaves them aside; the next `vm verify cli` puts them back 
 `vm verify run` puts them back before it starts a road, then moves `codex` aside again for that
 road alone. The two are not run at once: `cli` is
 refused while a road is walking, and `run` while `cli` is running.
+
+Started by an automation run, it records that run as using the VM before raising it, and leaves the
+record there when it ends: a release goes on to the screen roads, and its own `vm stop` removes it
+("One screen, two roles" above).
 
 What it does, in order:
 

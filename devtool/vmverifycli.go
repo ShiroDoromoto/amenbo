@@ -62,7 +62,13 @@ var vmRoadAgents = []string{vmGuestCodex}
 // vmVerifyCLI sends the shipped CLI, the harness, the scenarios and the fixtures, moves the agents
 // aside, runs `verify-all` and answers with the code it ended with — which is the roll-up a release
 // gate reads, so it is devtool's own code too.
+//
+// The run it was started for is recorded as using the clone, and stays recorded when this ends: a
+// release goes on to the screen roads, and its own `vm stop` is what takes the record away.
 func vmVerifyCLI(pkg, fromRun string, scenarios []string, asJSON bool) (int, error) {
+	if err := vmStartUse("`devtool vm verify cli`"); err != nil {
+		return 0, err
+	}
 	ip, err := vmEnsureUp()
 	if err != nil {
 		return 0, err

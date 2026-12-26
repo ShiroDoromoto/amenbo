@@ -1,9 +1,13 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 )
@@ -95,15 +99,21 @@ func takeScreenLock(path, label string) (func(), error) {
 // nothing said reads as a command that has stopped responding, and the one line it prints is what
 // tells the reader that it has not.
 func holdScreenLock(path, label string) (func(), error) {
+	return holdLock(path, label, "has the screen in "+vmCloneName)
+}
+
+// holdLock waits for the lock in `path`. `holding` finishes the sentence about whoever has it, after
+// their label.
+func holdLock(path, label, holding string) (func(), error) {
 	f, err := openScreenLock(path)
 	if err != nil {
 		return nil, err
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		logf("devtool: %s has the screen in %s — waiting for it", screenLockHolder(path), vmCloneName)
+		logf("devtool: %s %s — waiting for it", screenLockHolder(path), holding)
 		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
 			f.Close()
-			return nil, fmt.Errorf("waiting for the screen in %s: %w", vmCloneName, err)
+			return nil, fmt.Errorf("waiting for %s: %w", path, err)
 		}
 	}
 	return markScreenLock(f, label), nil
@@ -147,6 +157,196 @@ func screenLockHolder(path string) string {
 		return "another command on this machine"
 	}
 	return line
+}
+
+// ---------------------------------------------------------------------------
+// which automation runs are using the clone
+// ---------------------------------------------------------------------------
+
+// An automation run uses the clone from separate commands, with stretches between them when nothing of
+// it is running and the screen is free. So a run says it is using the clone with a file of its own,
+// `run-<number>`, and `vm stop` leaves the clone up while another run's is there.
+//
+// The file is written by the two commands a run starts using the clone with (`devgui install --vm` and
+// `vm verify cli`), before they raise it, and removed by the run's own `vm stop`. A run that ended
+// without one leaves its file behind; the next `vm stop` asks Amenbo about that run and removes it.
+//
+// One lock covers the files: a writer holds it while it writes, and `vm stop` from before it looks
+// until the guest is down. A run that starts while the clone is going down therefore waits, and then
+// raises it again. Whoever takes both locks takes this one before the screen's.
+
+const (
+	// vmRunVar carries the run's number to a script step's program
+	// (`RUN_VAR`, crates/amenbo-core/src/session.rs). Unset when devtool is typed by hand.
+	vmRunVar = "AMENBO_RUN"
+	// vmUsersDirName holds the runs' files, and vmUsersLockName is the lock over them. Both sit beside
+	// the screen's lock.
+	vmUsersDirName  = "amenbo-vm-users"
+	vmUsersLockName = "amenbo-vm-users.lock"
+)
+
+// vmRunNumber is what a run's number looks like: it goes into a file name and onto a command line.
+var vmRunNumber = regexp.MustCompile(`^[0-9]+$`)
+
+func vmUsersDir() string {
+	return filepath.Join(filepath.Dir(vmScreenLockPath()), vmUsersDirName)
+}
+
+func vmUsersLockPath() string {
+	return filepath.Join(filepath.Dir(vmScreenLockPath()), vmUsersLockName)
+}
+
+// holdUsersLock takes the lock over the runs' files, waiting for whoever has it.
+func holdUsersLock(path, label string) (func(), error) {
+	return holdLock(path, label, "is starting to use "+vmCloneName+", or stopping it")
+}
+
+// vmStartUse records that the run devtool was started for is using the clone, waiting for a `vm stop`
+// that is under way.
+func vmStartUse(label string) error {
+	release, err := holdUsersLock(vmUsersLockPath(), label)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return writeRunFile(vmUsersDir(), os.Getenv(vmRunVar))
+}
+
+// vmStartUseWithScreen is vmStartUse for a command that then claims the screen, and answers with what
+// releases that claim.
+func vmStartUseWithScreen(label string) (func(), error) {
+	return startUseWithScreen(vmUsersLockPath(), vmUsersDir(), os.Getenv(vmRunVar), vmScreenLockPath(), label)
+}
+
+// startUseWithScreen is vmStartUseWithScreen against named files. The screen is claimed before the
+// runs' lock is let go: a `vm stop` getting in between would have the screen, and this caller would be
+// turned away. Anybody else holding the screen still turns it away.
+func startUseWithScreen(usersLock, dir, run, screenLock, label string) (func(), error) {
+	release, err := holdUsersLock(usersLock, label)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if err := writeRunFile(dir, run); err != nil {
+		return nil, err
+	}
+	return takeScreenLock(screenLock, label)
+}
+
+// writeRunFile leaves the file of `run` in dir. With no run there is nothing to write.
+func writeRunFile(dir, run string) error {
+	if run == "" {
+		return nil
+	}
+	path, err := runFilePath(dir, run)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("making room for %s: %w", path, err)
+	}
+	return os.WriteFile(path, nil, 0o644)
+}
+
+// removeRunFile takes the file of `run` out of dir. One that is not there is already gone.
+func removeRunFile(dir, run string) error {
+	if run == "" {
+		return nil
+	}
+	path, err := runFilePath(dir, run)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func runFilePath(dir, run string) (string, error) {
+	if !vmRunNumber.MatchString(run) {
+		return "", fmt.Errorf("%s is %q, which is not a run number", vmRunVar, run)
+	}
+	return filepath.Join(dir, "run-"+run), nil
+}
+
+// refuseWhileRunsUse answers with a vmInUseError while a run with a file in dir may still be using the
+// clone, and removes the files of runs that have ended. `status` asks what became of a run. One that
+// cannot be read counts as in use, and the refusal names every file, so that a file whose run Amenbo no
+// longer knows can be removed by hand.
+func refuseWhileRunsUse(dir string, status func(run string) (string, error)) error {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reading which runs are using %s: %w", vmCloneName, err)
+	}
+	var using []string
+	for _, e := range entries {
+		run, ok := strings.CutPrefix(e.Name(), "run-")
+		if !ok || !vmRunNumber.MatchString(run) {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		state, err := status(run)
+		switch {
+		case err != nil:
+			logf("devtool: run %s: %v", run, err)
+			using = append(using, fmt.Sprintf("run %s (state unreadable, %s)", run, path))
+		case runEnded(state):
+			if err := removeRunFile(dir, run); err != nil {
+				return err
+			}
+			logf("  vm      : run %s is %s — removed the file it left", run, state)
+		default:
+			using = append(using, fmt.Sprintf("run %s (%s, %s)", run, state, path))
+		}
+	}
+	if len(using) > 0 {
+		return &vmInUseError{fmt.Sprintf("%s is in use by %s — if a run is known to be over, remove its file", vmCloneName, strings.Join(using, ", "))}
+	}
+	return nil
+}
+
+// runEnded reports whether a run's status is one it does not leave (`AutomationRunStatus`,
+// crates/amenbo-core/src/model.rs). A status not known here counts as still going.
+func runEnded(status string) bool {
+	switch status {
+	case "completed", "failed", "canceled":
+		return true
+	}
+	return false
+}
+
+// amenboRunStatus asks Amenbo for a run's status. It asks from the main checkout: a task's worktree is
+// not linked to Amenbo, and the command fails there.
+func amenboRunStatus(number string) (string, error) {
+	root, _, err := paths("0")
+	if err != nil {
+		return "", err
+	}
+	out, err := run(root, "amenbo", "automation", "run-show", number, "--json", "--actor", "ai")
+	if err != nil {
+		return "", err
+	}
+	return parseRunStatus(out)
+}
+
+// parseRunStatus reads the status out of `amenbo automation run-show --json`.
+func parseRunStatus(out string) (string, error) {
+	var shown struct {
+		Run struct {
+			Status string `json:"status"`
+		} `json:"run"`
+	}
+	if err := json.Unmarshal([]byte(out), &shown); err != nil {
+		return "", fmt.Errorf("amenbo automation run-show: %w", err)
+	}
+	if shown.Run.Status == "" {
+		return "", errors.New("amenbo automation run-show named no status")
+	}
+	return shown.Run.Status, nil
 }
 
 // vmRoadWalking reports whether the pre-distribution harness is walking a road in the guest. Its own

@@ -120,6 +120,7 @@ EOF
     echo '[]' > "$STUB/runs.json"
     echo 1 > "$STUB/attempt"
     echo green > "$STUB/results"
+    echo 0 > "$STUB/vm-stop"
     : > "$STUB/calls"
 }
 
@@ -243,6 +244,7 @@ expect 完了
 new_case "clean: a VM not running is nothing to remove"
 echo down > "$STUB/vm"
 step clean-devgui-vm.sh --delete-branch
+called "devtool vm stop" || fail "devtool vm stop was not run"
 expect 完了
 
 new_case "clean: a branch with an open pull request is not deleted"
@@ -251,6 +253,15 @@ echo OPEN > "$STUB/pr-state"
 step clean-devgui-vm.sh --delete-branch
 [ -n "$(on_origin)" ] || fail "$branch was deleted"
 expect "*"
+
+for ended in "0 止まっています" "3 使用中なので" "1 止められませんでした"; do
+    new_case "clean: vm stop ending ${ended%% *} after the instance is removed is reported, and the step is done"
+    echo "${ended%% *}" > "$STUB/vm-stop"
+    step clean-devgui-vm.sh
+    [ "$(grep '^devtool ' "$STUB/calls")" = "devtool devgui rm 7 --vm"$'\n'"devtool vm stop" ] || fail "the VM was not stopped after the instance was removed"
+    grep -qF "${ended#* }" <<< "$(jq -r .report "$STUB/output.json")" || fail "the report does not say ${ended#* }"
+    expect 完了
+done
 
 # Each way `vm stop` can end leaves by the same way out, and only the report tells them apart.
 for ended in "0 止まっています" "3 使用中なので" "1 止められませんでした"; do

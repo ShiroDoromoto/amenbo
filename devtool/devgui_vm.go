@@ -96,7 +96,7 @@ func shq(s string) string {
 //
 // **What it does refuse is a screen somebody else is driving** (vmscreen.go): the guest has one, and
 // an instance placed in there while a pre-distribution road is walking is a window over the app that
-// road is pressing.
+// road is pressing. A `vm stop` under way is the exception: it is waited for, and the clone raised again.
 func devGUIInstallVM(id, app, fromRun string) error {
 	if runtime.GOOS != "darwin" {
 		return fmt.Errorf("the dev GUI and the VM it is put in are both macOS-only")
@@ -120,7 +120,7 @@ func devGUIInstallVM(id, app, fromRun string) error {
 		}
 	}
 
-	release, err := vmTakeScreen("`devtool devgui install " + id + " --vm`")
+	release, err := vmStartUseWithScreen("`devtool devgui install " + id + " --vm`")
 	if err != nil {
 		return err
 	}

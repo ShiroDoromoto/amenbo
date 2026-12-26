@@ -560,15 +560,28 @@ func (e *vmInUseError) Error() string { return e.reason }
 // vmStop shuts the clone down and keeps it: the next command that needs it starts it again
 // (vmEnsureUp). A clone that is not running, or not there, is already what was asked for.
 //
-// It refuses while the clone is in use, which is any of three things: a command on this machine
-// holding the screen, a pre-distribution road walking in the guest, or a dev GUI in there whose task
-// still has a worktree. The last is what a session between two commands looks like — nothing of it is
-// running, and the instance it placed is the only sign of it. An instance no worktree claims is a
-// leftover (`devgui sweep --vm`), and holds nothing up.
+// It refuses while the clone is in use, which is any of four things: another automation run with a
+// file saying it is using the clone (vmscreen.go), a command on this machine holding the screen, a
+// pre-distribution road walking in the guest, or a dev GUI in there whose task still has a worktree.
+// The last is what a session between two commands looks like — nothing of it is running, and the
+// instance it placed is the only sign of it. An instance no worktree claims is a leftover
+// (`devgui sweep --vm`), and holds nothing up.
 //
-// The screen is held until the guest is down, so nothing is placed in a machine on its way out.
+// The run this was started for is through with the clone, so its own file goes first, whether or not
+// there is anything to stop.
+//
+// The runs' lock and the screen are held until the guest is down, so nothing is placed in a machine on
+// its way out.
 func vmStop() error {
 	if err := requireTart(); err != nil {
+		return err
+	}
+	releaseUsers, err := holdUsersLock(vmUsersLockPath(), "`devtool vm stop`")
+	if err != nil {
+		return err
+	}
+	defer releaseUsers()
+	if err := removeRunFile(vmUsersDir(), os.Getenv(vmRunVar)); err != nil {
 		return err
 	}
 	vms, err := tartVMs()
@@ -578,6 +591,9 @@ func vmStop() error {
 	if clone, ok := findVM(vms, vmCloneName); !ok || !clone.Running {
 		logf("  vm      : %s is not running — nothing to stop", vmCloneName)
 		return nil
+	}
+	if err := refuseWhileRunsUse(vmUsersDir(), amenboRunStatus); err != nil {
+		return err
 	}
 	release, err := vmTakeScreen("`devtool vm stop`")
 	if err != nil {

@@ -1,0 +1,36 @@
+name: ci-rerun-after-ci
+
+# Fire when the nightly full run finishes, and hand it to _ci-rerun.yml unless it was green. GitHub
+# runs short of macOS runners often enough that a night's red is otherwise mostly jobs that never
+# started, and a real failure is hard to see among them.
+#
+# `workflows:` names ci-full-nightly.yml's `name:`, not its filename. A rename there stops this from
+# firing with nothing red to say so; guards/check-workflow-run-names.sh is what catches it.
+on:
+  workflow_run:
+    workflows: [ci-full-nightly]
+    types: [completed]
+
+# One at a time per run. The body re-runs the run it was handed and stays to see the end of it, so if
+# GitHub reports that end here as well, the second waits and then finds nothing left to do.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+# A called workflow can only narrow what it is granted, so what the body needs has to be here as well
+# as on the job that uses it.
+permissions:
+  actions: write
+  checks: read
+  contents: read
+
+jobs:
+  rerun:
+    if: github.event.workflow_run.conclusion != 'success'
+    uses: ./.github/workflows/_ci-rerun.yml
+    with:
+      run_id: ${{ github.event.workflow_run.id }}
+    permissions:
+      actions: write
+      checks: read
+      contents: read

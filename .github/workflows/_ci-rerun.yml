@@ -1,0 +1,34 @@
+name: _ci-rerun
+
+# Re-run the jobs of a finished CI run that GitHub had no runner for. The judgment, the cap on
+# attempts and the wait between them are scripts/rerun-unacquired.sh's; which run is handed over is
+# the entry's, ci-rerun-after-ci.yml.
+on:
+  workflow_call:
+    inputs:
+      run_id:
+        description: the finished run to look at
+        required: true
+        type: string
+
+jobs:
+  rerun:
+    name: Re-run the jobs no runner took
+    runs-on: ubuntu-latest
+    # The job waits each re-run out. A full run takes under an hour, and there are at most three.
+    timeout-minutes: 300
+    # `actions: write` is the re-run, `checks: read` the annotations that say why a job was
+    # cancelled, `contents: read` the checkout.
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Re-run them until they get a runner or the attempts run out
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AMENBO_CI_REPO: ${{ github.repository }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: scripts/rerun-unacquired.sh "$RUN_ID"

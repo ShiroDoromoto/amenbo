@@ -21,6 +21,9 @@ name: ci-full-nightly
 # It inherits _ci.yml's platforms rather than choosing any of its own, so the macOS and Windows legs
 # are forced open here too; the macOS .app bundle stays a distribution artifact, built by neither.
 #
+# Jobs GitHub had no runner for are re-run by ci-rerun-after-ci.yml, which waits on this workflow by
+# its `name:`.
+#
 # The manual leg of the same body is ci-full-manual.yml. They are separate files so that dispatching
 # one does not cancel the other's run: a single workflow holding both triggers shares one
 # concurrency group.

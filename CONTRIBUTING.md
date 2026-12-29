@@ -177,6 +177,8 @@ guards/               one invariant apiece, asserted over the tree by `make test
 scripts/              what the Makefile calls out to — build, sign, notarise, verify,
                       bake the brand set — and a few meant to be typed by hand, such as
                       watch-ci.sh, which watches one CI run and prints only what changes
+                      (rerun-unacquired.sh is CI's own: it re-runs the nightly's jobs that
+                      GitHub had no runner for)
   automation/         programs an automation's script step runs, such as watch-ci-run.sh,
                       which reads one CI run's verdict into the step's ways out,
                       watch-pr-land.sh, which does the same for a pull request's

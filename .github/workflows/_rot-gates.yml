@@ -109,6 +109,11 @@ jobs:
       - name: Test watch-ci.sh
         run: scripts/watch-ci.test.sh
 
+      # rerun-unacquired.sh re-runs the nightly with nobody watching, and a misread there leaves a night
+      # red for want of a runner or re-runs one that failed for real. Its cases run against a stand-in `gh`.
+      - name: Test rerun-unacquired.sh
+        run: scripts/rerun-unacquired.test.sh
+
       # run-full-ci.sh and push-tag.sh take a run or a tag left by a release tried before, and a misread
       # there ships a commit no gate passed. Their cases run against a stand-in `gh` and a local origin.
       - name: Test run-full-ci.sh and push-tag.sh

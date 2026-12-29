@@ -199,9 +199,10 @@ scripts/              what the Makefile calls out to — build, sign, notarise, 
                       what was downloaded, and list-gui-scenarios.sh lists what the
                       GUI scenarios are chosen from; promote-release.sh promotes it,
                       and judge-redo.sh says how a red one is redone. step-lib.sh
-                      holds the helpers they share. find-stuck-dependabot.sh is a
-                      trigger's --if-script instead: it hands on a task for
-                      Dependabot's pull requests left red
+                      holds the helpers they share. find-stuck-dependabot.sh and
+                      find-failed-nightly.sh are a trigger's --if-script instead:
+                      they hand on a task for Dependabot's pull requests left red,
+                      and for the jobs that failed in the nightly run
   windows/            drive a real Windows desktop from here, for the roads out of the
                       app that only a physical machine can walk
 ```

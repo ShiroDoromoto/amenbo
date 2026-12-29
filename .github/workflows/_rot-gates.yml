@@ -132,6 +132,12 @@ jobs:
       - name: Test find-stuck-dependabot.sh
         run: scripts/automation/find-stuck-dependabot.test.sh
 
+      # find-failed-nightly.sh decides whether the dev loop files a task for the jobs that failed in the
+      # nightly run, and a misread there files a shortage of runners, files one twice or never. Its cases
+      # run against a stand-in `gh` and `amenbo`.
+      - name: Test find-failed-nightly.sh
+        run: scripts/automation/find-failed-nightly.test.sh
+
       # install-devgui-vm.sh and clean-devgui-vm.sh push a task branch, take a CI build of it and delete
       # the branch again, and a misread there installs another task's build or deletes a branch on its
       # way to main. stop-vm.sh must never stop a release on the VM. Their cases run against a stand-in

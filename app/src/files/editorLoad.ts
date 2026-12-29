@@ -139,7 +139,13 @@ export async function mountEditor(
             backgroundColor: "transparent",
             fontSize: "var(--fs-xs)",
           },
-          ".cm-content": { fontFamily: "var(--font-mono)" },
+          ".cm-content": {
+            fontFamily: "var(--font-mono)",
+            // CodeMirror's own caret is black unless the editor is told it is dark, which under the
+            // dark theme is a caret nobody can find. That is settled when the editor is made, and
+            // the theme can change while a file is open, so the caret takes the text's token.
+            caretColor: "var(--c-text)",
+          },
           ".cm-gutters": {
             backgroundColor: "transparent",
             color: "var(--c-text-muted)",

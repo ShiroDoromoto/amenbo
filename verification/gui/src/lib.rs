@@ -2927,7 +2927,7 @@ impl Instructor {
             // not a road's to choose, so the step asks for the one it can be walked on rather than
             // reading anything about it.
             (Domain::Workspace, "go-project") => format!(
-                "In the column of tabs at the edge of the face, press the tab for the project \"{}\". Where the tabs are drawn as colours alone, bring their names back first with the control under them. The face is that project's from here on: its panes are the ones drawn, on its own first page, and no other project's pane is on the screen.",
+                "In the column of tabs at the edge of the face, press the tab for the project \"{}\". Where the tabs are drawn as colours alone, bring their names back first with the control under them. The face is that project's from here on: its panes are the ones drawn, and no other project's pane is on the screen.",
                 req(with, "project")?
             ),
             // Opening a pane where there is not one yet. **A pane is opened from the empty frame**,

@@ -1,6 +1,8 @@
-# Going back to a project is going back to where the reader was in it: the pane last worked in there,
-# on whichever page that pane is on now. The pane is what is kept rather than the page, because the
-# pages are laid down from the order every time and a page number goes stale when a pane is closed.
+# Going back to a project is going back to where the reader was in it. Here the pane being worked in is
+# on the page being looked at, so that pane is what they come back to, on whichever page it is on now.
+# A pane is what is kept rather than the page, because the pages are laid down from the order every
+# time and a page number goes stale when a pane is closed. Leaving from a page that was only turned to
+# is a road of its own (`come-back-to-a-project-on-the-page-you-only-turned-to.yaml`).
 #
 # ── Why the second pane is sent to the second page ───────────────────────────────────────────────
 # A project with one page has nowhere to come back to but its first, so a face that landed on the first

@@ -655,7 +655,7 @@ export const es: Translation = {
     "face.dropLaunchTitle": "¿Quitar este panel?",
     "face.dropLaunchBody": "La ejecución se detiene con él: los pasos en curso de todos los roles terminan donde están, así que pueden quedar cambios a medias y worktrees.",
     "face.dropLaunchTriggers": "Detener también los disparadores ({n})",
-    "face.dropLaunchTriggersNote": "Si lo desmarcas, el próximo disparador vuelve a abrir el panel.",
+    "face.dropLaunchTriggersNote": "Si no lo marcas, el próximo disparador vuelve a abrir el panel.",
     "face.runStoppedAt": "Detenida en {exit}",
     "quit.confirm": "¿Salir de Amenbo? Todas las terminales abiertas se cierran. Las conversaciones vuelven en el próximo arranque; lo que estaban ejecutando, no.",
     "quit.confirmNotAll": "¿Salir de Amenbo? Todas las terminales abiertas se cierran. Las conversaciones vuelven en el próximo arranque, salvo en los paneles con {names}. Lo que estaban ejecutando tampoco vuelve.",

@@ -644,7 +644,7 @@ export const tr: Translation = {
     "face.dropLaunchTitle": "Bu bölme kaldırılsın mı?",
     "face.dropLaunchBody": "Çalıştırma da onunla birlikte durur: tüm rollerin süren adımları olduğu yerde biter; yarım kalan değişiklikler ve worktree’ler geride kalabilir.",
     "face.dropLaunchTriggers": "Tetikleyicileri de durdur ({n})",
-    "face.dropLaunchTriggersNote": "İşareti kaldırırsanız sonraki tetikleyici bölmeyi yeniden açar.",
+    "face.dropLaunchTriggersNote": "İşaretlemezseniz sonraki tetikleyici bölmeyi yeniden açar.",
     "face.runStoppedAt": "{exit} çıkışında durdu",
     "quit.confirm": "Amenbo'dan çıkılsın mı? Açık olan tüm terminaller sonlandırılır. Konuşmalar bir dahaki açılışta geri gelir, içlerinde çalışanlar gelmez.",
     "quit.confirmNotAll": "Amenbo'dan çıkılsın mı? Açık olan tüm terminaller sonlandırılır. Konuşmalar bir dahaki açılışta geri gelir, {names} çalıştıran bölmeler hariç. İçlerinde çalışanlar da geri gelmez.",

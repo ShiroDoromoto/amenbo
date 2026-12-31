@@ -646,7 +646,7 @@ export const vi: Translation = {
     "face.dropLaunchTitle": "Bỏ khung này?",
     "face.dropLaunchBody": "Lần chạy cũng dừng theo: các bước đang chạy của mọi vai trò sẽ kết thúc ngay tại chỗ, nên có thể còn lại thay đổi dở dang và worktree.",
     "face.dropLaunchTriggers": "Dừng cả trình kích hoạt ({n})",
-    "face.dropLaunchTriggersNote": "Nếu bỏ chọn, lần kích hoạt tiếp theo sẽ mở lại khung này.",
+    "face.dropLaunchTriggersNote": "Nếu không chọn, lần kích hoạt tiếp theo sẽ mở lại khung này.",
     "face.runStoppedAt": "Dừng ở {exit}",
     "quit.confirm": "Thoát Amenbo? Mọi terminal đang mở sẽ kết thúc. Các cuộc trò chuyện sẽ trở lại ở lần chạy sau, còn những gì đang chạy trong đó thì không.",
     "quit.confirmNotAll": "Thoát Amenbo? Mọi terminal đang mở sẽ kết thúc. Các cuộc trò chuyện sẽ trở lại ở lần chạy sau, trừ các khung đang chạy {names}. Những gì đang chạy trong đó cũng không trở lại.",

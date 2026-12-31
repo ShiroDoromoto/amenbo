@@ -278,6 +278,7 @@ export const ko: Translation = {
     "dimmgr.cancel": "취소",
     "board.seeClosedInList": "끝난 {n}건을 목록에서 모두 보기",
     "board.rejectedCount": "기각 {n}건",
+    "board.readyCount": "착수 가능 {n}건",
     "board.seeMoreInList": "{n}건 더 목록에서 보기",
     "board.moreLines": "외 {n}개 선",
     "board.notFound": "프로젝트를 찾을 수 없습니다",

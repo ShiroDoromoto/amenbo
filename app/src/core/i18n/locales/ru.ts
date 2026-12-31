@@ -284,6 +284,7 @@ export const ru: Translation = {
     "dimmgr.cancel": "Отмена",
     "board.seeClosedInList": "Показать все {n} закрытых списком",
     "board.rejectedCount": "отклонено: {n}",
+    "board.readyCount": "можно начать: {n}",
     "board.seeMoreInList": "Показать ещё {n} списком",
     "board.moreLines": "Другие линии: {n}",
     "board.notFound": "Проект не найден",

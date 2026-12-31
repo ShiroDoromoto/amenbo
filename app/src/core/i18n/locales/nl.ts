@@ -279,6 +279,7 @@ export const nl: Translation = {
     "dimmgr.cancel": "Annuleren",
     "board.seeClosedInList": "Bekijk alle {n} gesloten items in een lijst",
     "board.rejectedCount": "{n} afgewezen",
+    "board.readyCount": "{n} klaar om te starten",
     "board.seeMoreInList": "Bekijk {n} meer in een lijst",
     "board.moreLines": "Andere lijnen: {n}",
     "board.notFound": "Project niet gevonden",

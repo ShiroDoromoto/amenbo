@@ -280,6 +280,7 @@ export const ja: Translation = {
     // heading stays the completed one alone, with the rejected said separately and never added in.
     "board.seeClosedInList": "閉じたものをリストで見る（全 {n} 件）",
     "board.rejectedCount": "却下 {n}",
+    "board.readyCount": "着手できる {n}",
     "board.seeMoreInList": "他 {n} 件をリストで見る",
     "board.moreLines": "ほか {n}本",
     "board.notFound": "プロジェクトが見つかりません",

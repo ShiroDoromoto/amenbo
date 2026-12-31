@@ -2255,6 +2255,10 @@ tasks: Array<TaskCardDto>,
  */
 total: number, 
 /**
+ * Those of `total` that are ready to start, whoever they are assigned to. 0 in every column but `todo`.
+ */
+ready: number, 
+/**
  * The dependencies between the column's own tasks that its lines are drawn from: every one between two
  * of `tasks`, and for a task tied to others past them, one that says so. Empty where the board is
  * narrowed.

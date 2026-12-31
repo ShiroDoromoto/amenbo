@@ -467,6 +467,12 @@ export function BoardScreen({
             const links = open && !narrowed ? chainLinks(cards.map((c) => c.id), open.dependencies) : NO_LINKS;
             const closedTotal = closed.done + closed.rejected;
             const hidden = open ? open.total - cards.length : 0;
+            // A todo column with nothing ready says so (0): that is an answer too. An empty one has nothing to say.
+            const note = st === "todo" && openRead.todo.total > 0
+              ? tf("board.readyCount", { n: openRead.todo.ready })
+              : isDone && closed.rejected > 0
+                ? tf("board.rejectedCount", { n: closed.rejected })
+                : undefined;
             const seeAll = isDone && closedTotal > DONE_COLUMN_CAP
               ? {
                   label: tf("board.seeClosedInList", { n: closedTotal }),
@@ -485,7 +491,7 @@ export function BoardScreen({
                 links={links}
                 chips={chips}
                 count={open ? open.total : closed.done}
-                note={isDone && closed.rejected > 0 ? tf("board.rejectedCount", { n: closed.rejected }) : undefined}
+                note={note}
                 seeAll={seeAll}
                 selectedTaskId={selectedTaskId}
                 onSelectTask={onSelectTask}
@@ -629,7 +635,10 @@ const Column = memo(function Column({
    * terminals, and the figure under a "done" heading must count only the done.
    */
   count: number;
-  /** A muted figure beside the count, for what the column holds and the count deliberately leaves out. */
+  /**
+   * A muted figure beside the count: how many of the counted are ready to start (the todo column), or what the
+   * column holds and the count deliberately leaves out (the closed column's rejected).
+   */
   note?: string;
   /** The button under the cards of a column that holds more than it was given: the way to the list view. */
   seeAll?: { label: string; onPress: () => void };

@@ -281,6 +281,7 @@ export const vi: Translation = {
     "dimmgr.cancel": "Huỷ",
     "board.seeClosedInList": "Xem cả {n} mục đã đóng trong danh sách",
     "board.rejectedCount": "{n} bị bác",
+    "board.readyCount": "{n} có thể bắt đầu",
     "board.seeMoreInList": "Xem {n} mục nữa trong danh sách",
     "board.moreLines": "Đường khác: {n}",
     "board.notFound": "Không thấy dự án",

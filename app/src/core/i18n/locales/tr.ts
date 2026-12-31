@@ -279,6 +279,7 @@ export const tr: Translation = {
     "dimmgr.cancel": "Vazgeç",
     "board.seeClosedInList": "Kapanmış {n} kaydın hepsini listede gör",
     "board.rejectedCount": "{n} reddedilmiş",
+    "board.readyCount": "{n} başlanabilir",
     "board.seeMoreInList": "{n} tane daha listede gör",
     "board.moreLines": "Diğer çizgiler: {n}",
     "board.notFound": "Proje bulunamadı",

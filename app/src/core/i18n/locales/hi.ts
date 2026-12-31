@@ -279,6 +279,7 @@ export const hi: Translation = {
     "dimmgr.cancel": "रद्द करें",
     "board.seeClosedInList": "बंद हुए सभी {n} सूची में देखें",
     "board.rejectedCount": "{n} अस्वीकृत",
+    "board.readyCount": "{n} शुरू करने योग्य",
     "board.seeMoreInList": "बाकी {n} सूची में देखें",
     "board.moreLines": "अन्य रेखाएँ: {n}",
     "board.notFound": "प्रोजेक्ट नहीं मिला",

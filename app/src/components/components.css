@@ -229,8 +229,8 @@
 .column__head { display: flex; align-items: center; gap: var(--s-2); padding: 0 var(--s-1); }
 .column__name { font-weight: var(--fw-bold); font-size: var(--fs-md); }
 .column__count { font-size: var(--fs-xs); color: var(--c-text-muted); }
-/* What the column holds beside what its count names (the closed column's rejected). Fainter and smaller
-   than the count, so it reads as an aside and is never mistaken for the figure it sits next to. */
+/* A second figure beside the count, with its own words: how many of the todo are ready to start, or the
+   rejected the closed column's count leaves out. As muted as the count, so it reads as an aside. */
 .column__note { font-size: var(--fs-xs); color: var(--c-text-muted); }
 /* The add button at the right end of a column header. Pressing it starts a new item in the
    right pane. */

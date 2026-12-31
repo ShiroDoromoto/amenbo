@@ -1621,10 +1621,11 @@ pub fn task_page(
     Ok(TaskPageDto { tasks, total_matched, offset: offset.unwrap_or(0), limit, dependencies })
 }
 
-/// The board's three open columns, each with its first 50 cards at most, how many tasks it holds, and the
-/// dependencies its lines are drawn from ([`amenbo_core::store_engine::board_column_page`]). `filter`,
-/// `text` and `pin` narrow as they do in [`task_page`]; the filter carries only what the reader chose, since
-/// anything in it counts as narrowing and leaves the columns without dependencies.
+/// The board's three open columns, each with its first 50 cards at most, how many tasks it holds, how many
+/// of them are ready to start, and the dependencies its lines are drawn from
+/// ([`amenbo_core::store_engine::board_column_page`]). `filter`, `text` and `pin` narrow as they do in
+/// [`task_page`]; the filter carries only what the reader chose, since anything in it counts as narrowing
+/// and leaves the columns without dependencies.
 ///
 /// The columns come in one answer read from one state of the store, so a task that is moving from one to
 /// another is in exactly one of them.
@@ -1670,6 +1671,7 @@ pub fn board_page(
             .map(|row| task_card_from_row(&store, row))
             .collect(),
         total: c.total,
+        ready: c.ready,
         dependencies: dependency_ends(c.page.dependencies),
     };
     Ok(BoardPageDto { todo: column(todo), in_progress: column(in_progress), blocked: column(blocked) })
@@ -8494,11 +8496,11 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    /// `board_page` gives each open column its first cards, its own total and the dependencies that join
+    /// `board_page` gives each open column its first cards, its own counts and the dependencies that join
     /// them, takes the narrowing, and leaves the closed out. The order is covered by the tests on core's
     /// read layer.
     #[test]
-    fn board_page_gives_each_open_column_its_head_and_its_total() {
+    fn board_page_gives_each_open_column_its_head_and_its_counts() {
         let _env = env_guard();
         let tmp = amenbo_scratch::scratch("app-boardpage");
         std::env::set_var("AMENBO_HOME", &tmp);
@@ -8556,6 +8558,8 @@ pub(crate) mod tests {
         let board = board_page(project_id, None, None, None).unwrap();
         assert_eq!(shown(&board.todo), todo[..50].to_vec(), "a full column and no more");
         assert_eq!(board.todo.total, 52, "the total counts the ones not given too");
+        assert_eq!(board.todo.ready, 50, "all but the two that wait on another task");
+        assert_eq!((board.in_progress.ready, board.blocked.ready), (0, 0), "only a todo task is ready to start");
         assert_eq!(
             ends(&board.todo),
             vec![(todo[1], todo[0]), (todo[51], todo[49])],
@@ -8569,7 +8573,7 @@ pub(crate) mod tests {
 
         let searched = board_page(project_id, None, Some("見直し".into()), Some(todo[51])).unwrap();
         assert_eq!(shown(&searched.todo), vec![todo[51], todo[0], todo[1]], "the pin is added, and first");
-        assert_eq!(searched.todo.total, 3);
+        assert_eq!((searched.todo.total, searched.todo.ready), (3, 1), "both counts are narrowed");
         assert!(searched.todo.dependencies.is_empty(), "a narrowed column may hold one end alone");
         assert_eq!((shown(&searched.in_progress), searched.in_progress.total), (Vec::new(), 0));
         assert_eq!(shown(&searched.blocked), vec![stopped]);

@@ -279,6 +279,7 @@ export const zhHant: Translation = {
     "dimmgr.cancel": "取消",
     "board.seeClosedInList": "在清單中檢視全部 {n} 項已結束",
     "board.rejectedCount": "已否決 {n} 項",
+    "board.readyCount": "可以著手 {n} 項",
     "board.seeMoreInList": "在清單中再檢視 {n} 項",
     "board.moreLines": "另 {n} 條線",
     "board.notFound": "找不到該專案",

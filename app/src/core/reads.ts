@@ -121,13 +121,13 @@ export function useHeldTaskPage(q: TaskPageQuery): Held<TaskPage> {
 /** What the board's open columns are read for. The filter is only what the reader chose: anything in it narrows. */
 export type BoardPageQuery = { projectId: number } & Pick<TaskPageQuery, "filter" | "text" | "pin">;
 
-const NO_CARDS: BoardColumnDto = { tasks: [], total: 0, dependencies: [] };
+const NO_CARDS: BoardColumnDto = { tasks: [], total: 0, ready: 0, dependencies: [] };
 /** The open columns with no task in them. */
 const NO_BOARD: BoardPageDto = { todo: NO_CARDS, inProgress: NO_CARDS, blocked: NO_CARDS };
 /** How many cards of a column the browser mock gives, as core does. */
 const MOCK_COLUMN_FIRST = 50;
 
-/** Fetch the first cards of each open column, with the column's total (Tauri: `board_page`; browser: from fixtures). */
+/** Fetch the first cards of each open column, with the column's counts (Tauri: `board_page`; browser: from fixtures). */
 export async function fetchBoardPage(q: BoardPageQuery): Promise<BoardPageDto> {
   if (inTauri()) {
     return invoke<BoardPageDto>("board_page", {
@@ -137,7 +137,9 @@ export async function fetchBoardPage(q: BoardPageQuery): Promise<BoardPageDto> {
   const matched = mockTaskPage(q).tasks;
   const column = (status: TaskCard["status"]): BoardColumnDto => {
     const tasks = matched.filter((t) => t.status === status);
-    return { tasks: tasks.slice(0, MOCK_COLUMN_FIRST), total: tasks.length, dependencies: [] };
+    // A card's `ready` does not look at its status; core counts the ready in the todo column only.
+    const ready = status === "todo" ? tasks.filter((t) => t.ready).length : 0;
+    return { tasks: tasks.slice(0, MOCK_COLUMN_FIRST), total: tasks.length, ready, dependencies: [] };
   };
   return { todo: column("todo"), inProgress: column("in_progress"), blocked: column("blocked") };
 }

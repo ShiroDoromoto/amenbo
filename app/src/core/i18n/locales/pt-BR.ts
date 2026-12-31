@@ -284,6 +284,7 @@ export const ptBR: Translation = {
     "dimmgr.cancel": "Cancelar",
     "board.seeClosedInList": "Ver as {n} encerradas em uma lista",
     "board.rejectedCount": "{n} recusadas",
+    "board.readyCount": "{n} prontas para iniciar",
     "board.seeMoreInList": "Ver mais {n} em uma lista",
     "board.moreLines": "Outras linhas: {n}",
     "board.notFound": "Projeto não encontrado",

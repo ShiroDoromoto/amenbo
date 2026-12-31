@@ -27,6 +27,8 @@ const hoisted = vi.hoisted(() => ({
   refuse: false,
   /** The project's tasks, in the order core gives them. */
   tasks: [] as TaskCard[],
+  /** How many of the todo column core says are ready to start, whatever the cards say. */
+  ready: 0,
   /** What joins them, given with every read of the open columns, whether or not it was narrowed. */
   dependencies: [] as TaskDependencyEndsDto[],
   /** While set, no page of rows is answered until it resolves; the counts still are. */
@@ -67,7 +69,7 @@ vi.mock("../core/ipc", async (importOriginal) => ({
         const held = matched.filter((t) => t.status === st);
         const inColumn = (id: number) => held.some((t) => t.id === id);
         return {
-          tasks: held.slice(0, 50), total: held.length,
+          tasks: held.slice(0, 50), total: held.length, ready: st === "todo" ? hoisted.ready : 0,
           dependencies: hoisted.dependencies.filter((d) => inColumn(d.taskId) && inColumn(d.blockedById)),
         };
       };
@@ -161,6 +163,7 @@ function type(text: string) {
 const column = (st: Status) => container.querySelector(`.column[${DROP_ATTR}="${st}"]`)!;
 const cards = (st: Status) => [...column(st).querySelectorAll(".card__title")].map((e) => e.textContent);
 const count = (st: Status) => column(st).querySelector(".column__count")?.textContent;
+const note = (st: Status) => column(st).querySelector(".column__note")?.textContent;
 /** The pages of rows asked for; a `limit: 0` read is a count and carries none. */
 const pagesAsked = () => hoisted.asked.filter((q) => q.limit !== 0);
 
@@ -176,6 +179,7 @@ beforeEach(() => {
   hoisted.found = [];
   hoisted.refuse = false;
   hoisted.dependencies = [];
+  hoisted.ready = 0;
   hoisted.gate = null;
   hoisted.commands.clear();
   const task = (id: number, status: Status, completedAt: string | null = null): TaskCard =>
@@ -197,6 +201,32 @@ afterEach(() => {
   header.remove();
 });
 
+describe("the figure beside a column's count", () => {
+  it("is core's count of the ready in the todo column, and in no other open one", async () => {
+    const other = (id: number, status: Status): TaskCard => ({ ...hoisted.tasks[0], id, title: `T${id}`, status });
+    hoisted.tasks = [...hoisted.tasks, other(4001, "in_progress"), other(4002, "blocked")];
+    // Past the cards the column was given: the figure is core's, and not counted from them.
+    hoisted.ready = 7;
+    await open();
+
+    expect(count("todo")).toBe(String(TODO.length));
+    expect(note("todo")).toBe(tf("board.readyCount", { n: 7 }));
+    expect([count("in_progress"), note("in_progress")]).toEqual(["1", undefined]);
+    expect([count("blocked"), note("blocked")]).toEqual(["1", undefined]);
+    expect(note("done")).toBe(tf("board.rejectedCount", { n: REJECTED.length }));
+  });
+
+  it("says that nothing is ready, and says nothing of an empty column", async () => {
+    await open();
+    expect(note("todo")).toBe(tf("board.readyCount", { n: 0 }));
+
+    type("見つからない語");
+    await settle();
+    expect(count("todo")).toBe("0");
+    expect(note("todo")).toBeUndefined();
+  });
+});
+
 describe("the board being searched", () => {
   it("reads the head of the open and of the closed, narrowed to the words", async () => {
     await open();
@@ -215,8 +245,7 @@ describe("the board being searched", () => {
     expect(cards("todo")).toEqual([`T${TODO[0]}`]);
     expect(cards("done")).toEqual([...Array(CAP)].map((_, n) => `T${doneId(DONE - 1 - n)}`));
     expect(count("done")).toBe(String(DONE));
-    expect(column("done").querySelector(".column__note")?.textContent)
-      .toBe(tf("board.rejectedCount", { n: REJECTED.length }));
+    expect(note("done")).toBe(tf("board.rejectedCount", { n: REJECTED.length }));
   });
 
   it("empties the columns when the search finds nothing", async () => {

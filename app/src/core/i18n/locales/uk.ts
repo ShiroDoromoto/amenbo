@@ -284,6 +284,7 @@ export const uk: Translation = {
     "dimmgr.cancel": "Скасувати",
     "board.seeClosedInList": "Переглянути всі {n} закритих у списку",
     "board.rejectedCount": "відхилено: {n}",
+    "board.readyCount": "можна почати: {n}",
     "board.seeMoreInList": "Переглянути ще {n} у списку",
     "board.moreLines": "Інші лінії: {n}",
     "board.notFound": "Проєкт не знайдено",

@@ -281,6 +281,7 @@ export const th: Translation = {
     "dimmgr.cancel": "ยกเลิก",
     "board.seeClosedInList": "ดูรายการที่ปิดแล้วทั้ง {n} รายการในแบบรายการ",
     "board.rejectedCount": "ตีตก {n}",
+    "board.readyCount": "เริ่มได้ {n}",
     "board.seeMoreInList": "ดูอีก {n} รายการในแบบรายการ",
     "board.moreLines": "เส้นอื่น: {n}",
     "board.notFound": "ไม่พบโปรเจกต์",

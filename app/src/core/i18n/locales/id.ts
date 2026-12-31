@@ -281,6 +281,7 @@ export const id: Translation = {
     "dimmgr.cancel": "Batal",
     "board.seeClosedInList": "Lihat semua {n} yang ditutup dalam daftar",
     "board.rejectedCount": "{n} ditolak",
+    "board.readyCount": "{n} bisa dimulai",
     "board.seeMoreInList": "Lihat {n} lagi dalam daftar",
     "board.moreLines": "Garis lain: {n}",
     "board.notFound": "Proyek tidak ditemukan",

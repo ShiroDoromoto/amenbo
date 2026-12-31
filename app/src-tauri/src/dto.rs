@@ -796,6 +796,8 @@ pub struct BoardColumnDto {
     pub(crate) tasks: Vec<TaskCardDto>,
     /// How many tasks the column holds, given or not.
     pub(crate) total: usize,
+    /// Those of `total` that are ready to start, whoever they are assigned to. 0 in every column but `todo`.
+    pub(crate) ready: usize,
     /// The dependencies between the column's own tasks that its lines are drawn from: every one between two
     /// of `tasks`, and for a task tied to others past them, one that says so. Empty where the board is
     /// narrowed.

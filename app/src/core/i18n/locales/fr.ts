@@ -283,6 +283,7 @@ export const fr: Translation = {
     "dimmgr.cancel": "Annuler",
     "board.seeClosedInList": "Voir les {n} closes dans une liste",
     "board.rejectedCount": "{n} écartées",
+    "board.readyCount": "{n} prêtes à commencer",
     "board.seeMoreInList": "Voir {n} de plus dans une liste",
     "board.moreLines": "Autres lignes : {n}",
     "board.notFound": "Projet introuvable",

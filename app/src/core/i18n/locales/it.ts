@@ -655,7 +655,7 @@ export const it: Translation = {
     "face.dropLaunchTitle": "Rimuovere questo riquadro?",
     "face.dropLaunchBody": "L'esecuzione si ferma con lui: i passi in corso di tutti i ruoli si chiudono sul posto, quindi possono restare modifiche a metà e worktree.",
     "face.dropLaunchTriggers": "Ferma anche gli attivatori ({n})",
-    "face.dropLaunchTriggersNote": "Se lo togli, il prossimo attivatore riapre il riquadro.",
+    "face.dropLaunchTriggersNote": "Se non lo selezioni, il prossimo attivatore riapre il riquadro.",
     "face.runStoppedAt": "Fermata a {exit}",
     "quit.confirm": "Uscire da Amenbo? Tutti i terminali aperti terminano. Le conversazioni tornano al prossimo avvio, ciò che stavano eseguendo no.",
     "quit.confirmNotAll": "Uscire da Amenbo? Tutti i terminali aperti terminano. Le conversazioni tornano al prossimo avvio, tranne nei riquadri con {names}. Non torna nemmeno ciò che stavano eseguendo.",

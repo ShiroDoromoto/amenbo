@@ -650,7 +650,7 @@ export const ja: Translation = {
     "face.dropLaunchTitle": "このペインを消しますか？",
     "face.dropLaunchBody": "ペインを消すと実行も止まります。すべての役割の動いているステップをその場で終わらせるので、途中までの変更や worktree が残ることがあります。",
     "face.dropLaunchTriggers": "きっかけも止める（{n}件）",
-    "face.dropLaunchTriggersNote": "外すと、次のきっかけでペインがまた開きます。",
+    "face.dropLaunchTriggersNote": "チェックしないと、次のきっかけでペインがまた開きます。",
     "face.runStoppedAt": "{exit}で止まった",
     "quit.confirm": "Amenbo を終了しますか？開いている端末はすべて終わります。会話は次の起動で戻りますが、走っていたものは戻りません。",
     "quit.confirmNotAll": "Amenbo を終了しますか？開いている端末はすべて終わります。会話は次の起動で戻りますが、{names} のペインは戻りません。走っていたものも戻りません。",

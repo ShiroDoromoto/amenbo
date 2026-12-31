@@ -7,7 +7,7 @@ import { t, tf } from "../core/i18n";
 export type LaunchDropAnswer = { stop: false } | { stop: true; triggers: boolean };
 
 /** The question open on a place: the launch it is about, how many triggers lead to it, and whether
- *  the box is ticked — kept with the question, so a pane built again does not tick it again. */
+ *  the box is ticked — kept with the question, so a pane built again does not lose the tick. */
 export type LaunchDropOpen = { launch: number; triggers: number; ticked: boolean };
 
 /**
@@ -51,13 +51,13 @@ export function useLaunchDrop(frame: string): LaunchDropOpen | undefined {
 }
 
 /**
- * **The question a launch's pane asks before it goes** (`AMB-D-1154`, `AMB-D-1275`).
+ * **The question a launch's pane asks before it goes** (`AMB-D-1154`, `AMB-D-1275`, `AMB-D-1308`).
  *
  * Taking the pane away stops the launch, and the question says so. It is drawn in the app rather than
- * by the system's dialog because it carries a checkbox: "Stop the triggers too (n)", ticked to begin
- * with. A launch stopped with its pane gone is opened again, with a new pane, by the next trigger of its
- * automation; the box is what keeps that from happening, and the line under it says what leaving it
- * unticked means.
+ * by the system's dialog because it carries a checkbox: "Stop the triggers too (n)", unticked to
+ * begin with: the triggers are stopped only where the person ticks it. A launch stopped with its pane
+ * gone is opened again, with a new pane, by the next trigger of its automation; ticking the box is what
+ * keeps that from happening, and the line under it says what leaving it unticked means.
  *
  * **The box is drawn only where there is a trigger to stop.** An automation with no enabled trigger
  * opens no new launch on its own, so the question is the plain one there.

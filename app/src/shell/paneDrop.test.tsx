@@ -15,8 +15,9 @@
 // already ended, or gone, is not stopped again. A run's own pane, outside a launch, cannot be taken
 // away while its run is going.
 //
-// **The question there carries "Stop the triggers too (n)"** (`AMB-D-1275`), ticked to begin with and
-// drawn only where a trigger leads to the launch: ticked, the stop switches those triggers off with it.
+// **The question there carries "Stop the triggers too (n)"** (`AMB-D-1275`), unticked to begin with
+// (`AMB-D-1308`) and drawn only where a trigger leads to the launch: ticked, the stop switches those
+// triggers off with it.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -56,8 +57,8 @@ const hoisted = vi.hoisted(() => ({
   notices: [] as string[],
   /** How many enabled triggers lead to the launch, as the host counts them. */
   triggers: 0,
-  /** Whether the person unticks "Stop the triggers too" before they answer. */
-  untick: false,
+  /** Whether the person ticks "Stop the triggers too" before they answer. */
+  tick: false,
 }));
 
 vi.mock("../talk/agent", () => ({
@@ -139,7 +140,7 @@ beforeEach(() => {
   hoisted.gone = false;
   hoisted.notices = [];
   hoisted.triggers = 0;
-  hoisted.untick = false;
+  hoisted.tick = false;
   dropped = [];
   container = document.createElement("div");
   document.body.append(container);
@@ -206,7 +207,7 @@ const press = async () => {
   if (ask === null) return;
   hoisted.asked++;
   hoisted.questions.push(ask.querySelector("h2")?.textContent ?? "");
-  if (hoisted.untick) await act(async () => { triggersBox()?.click(); });
+  if (hoisted.tick) await act(async () => { triggersBox()?.click(); });
   const [keep, stop] = [...ask.querySelectorAll<HTMLButtonElement>(".launchdrop__actions button")];
   await act(async () => { (hoisted.agrees ? stop : keep)?.click(); });
   await settle();
@@ -347,21 +348,22 @@ describe("removing a launch's pane", () => {
     expect(hoisted.notices, "a launch that is gone was said as a refusal").toEqual([]);
   });
 
-  it("offers to stop the triggers that lead to the launch, ticked, and counts them", async () => {
+  it("offers to stop the triggers that lead to the launch, unticked, and counts them", async () => {
     hoisted.launched = launchOf("running");
     hoisted.triggers = 2;
     await pane(false, { launch: 5 });
     await act(async () => { wayOut()?.click(); });
     await settle();
 
-    expect(triggersBox()?.checked, "the box did not start ticked").toBe(true);
+    expect(triggersBox()?.checked, "the box started ticked").toBe(false);
     expect(launchAsk()?.textContent).toContain(tf("face.dropLaunchTriggers", { n: 2 }));
     expect(launchAsk()?.textContent).toContain(t("face.dropLaunchTriggersNote"));
   });
 
-  it("stops the launch with its triggers where the box is left ticked", async () => {
+  it("stops the launch with its triggers where the box is ticked", async () => {
     hoisted.launched = launchOf("running");
     hoisted.triggers = 2;
+    hoisted.tick = true;
     await pane(false, { launch: 5 });
     await press();
 
@@ -369,10 +371,9 @@ describe("removing a launch's pane", () => {
     expect(launchAsk(), "the question stayed open after it was answered").toBeNull();
   });
 
-  it("stops the launch alone where the box is unticked", async () => {
+  it("stops the launch alone where the box is left unticked", async () => {
     hoisted.launched = launchOf("running");
     hoisted.triggers = 2;
-    hoisted.untick = true;
     await pane(false, { launch: 5 });
     await press();
 
@@ -382,6 +383,7 @@ describe("removing a launch's pane", () => {
   it("changes nothing on \"keep it running\", whatever the box says", async () => {
     hoisted.launched = launchOf("running");
     hoisted.triggers = 2;
+    hoisted.tick = true;
     hoisted.agrees = false;
     await pane(false, { launch: 5 });
     await press();
@@ -402,11 +404,11 @@ describe("removing a launch's pane", () => {
     await pane(false, { run: GOING, launch: 5, key: "1/a:2" });
 
     expect(launchAsk(), "the question closed with nothing pressed").not.toBeNull();
-    expect(triggersBox()?.checked, "the box was ticked again").toBe(false);
+    expect(triggersBox()?.checked, "the tick was lost with the pane that asked").toBe(true);
     const stop = launchAsk()?.querySelectorAll<HTMLButtonElement>(".launchdrop__actions button")[1];
     await act(async () => { stop?.click(); });
     await settle();
-    expect(hoisted.log, "the answer was lost with the pane that asked").toEqual(["stop 5", "drop 1"]);
+    expect(hoisted.log, "the answer was lost with the pane that asked").toEqual(["stop 5 and its triggers", "drop 1"]);
     expect(launchAsk()).toBeNull();
   });
 

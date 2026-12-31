@@ -339,13 +339,13 @@ function Pane({
    *  whether a seat is in front, going or held, or none yet. A launch left going with its pane gone
    *  waited on unseen and took the next task. The question says the launch stops with the pane; a
    *  "no" leaves the pane, the terminal and the launch as they were. The question is drawn in the app
-   *  ({@link LaunchDropAsk}) because it carries "Stop the triggers too (n)", ticked to begin with
-   *  (`AMB-D-1275`): ticked, the launch's automation's enabled triggers are switched off in the same
-   *  write, so the next one does not open a new launch and a new pane. A launch already ended, or gone
-   *  altogether, is not stopped again — core refuses it — and its pane is asked about as any other
-   *  place. One that goes while the question is open is refused as `not_found` (`AMB-D-986`): there
-   *  is nothing left to stop, so the pane goes without a toast. Where the stop is refused otherwise
-   *  the pane stays, and the refusal is said on the toast.
+   *  ({@link LaunchDropAsk}) because it carries "Stop the triggers too (n)", unticked to begin
+   *  with (`AMB-D-1275`, `AMB-D-1308`): ticked, the launch's automation's enabled triggers are
+   *  switched off in the same write, so the next one does not open a new launch and a new pane. A
+   *  launch already ended, or gone altogether, is not stopped again — core refuses it — and its pane
+   *  is asked about as any other place. One that goes while the question is open is refused as
+   *  `not_found` (`AMB-D-986`): there is nothing left to stop, so the pane goes without a toast. Where
+   *  the stop is refused otherwise the pane stays, and the refusal is said on the toast.
    *
    *  **One press at a time** ({@link dropping}, and an open question on the place): presses that
    *  pile up while the app is busy would otherwise each ask again, or take the frame away twice. */
@@ -357,7 +357,7 @@ function Pane({
         // Counted as the question opens. A launch that went meanwhile has none left to stop. The
         // answer is taken by whichever pane stands here then ({@link answerDrop}).
         const triggers = await fetchLaunchTriggers(launch).then((all) => all.length, () => 0);
-        openLaunchDrop(frame, { launch, triggers, ticked: true });
+        openLaunchDrop(frame, { launch, triggers, ticked: false });
         return;
       }
       if (launch !== null || run === null) {

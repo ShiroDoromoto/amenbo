@@ -858,12 +858,15 @@ impl BoardColumn {
     }
 }
 
-/// One page of a board's column, and how many tasks the column holds ([`board_column_page`]).
+/// One page of a board's column, and how many tasks the column holds and how many of them are ready
+/// ([`board_column_page`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BoardColumnPage {
     pub page: GroupedPage,
     /// Every task of the column the query matches, on this page or not.
     pub total: usize,
+    /// Those of `total` that are ready to start, whoever they are assigned to. Only the `todo` column has any.
+    pub ready: usize,
 }
 
 /// Which of a project's tasks a grouped page lays out.
@@ -935,7 +938,7 @@ pub fn grouped_list_page(conn: &Connection, q: &GroupedQuery) -> Result<GroupedP
 }
 
 /// **One page of a column of a project's board, with the tasks tied by dependencies kept together**, at most
-/// [`GROUPED_PAGE`] of them, and how many tasks the column holds.
+/// [`GROUPED_PAGE`] of them, and how many tasks the column holds and how many of them are ready.
 ///
 /// As [`grouped_list_page`], but oldest first, and with the tasks of the column alone: one that waits only on
 /// a task in another column has nothing above it here. In the `todo` column a person's ready tasks come
@@ -954,15 +957,17 @@ pub fn board_column_page(conn: &Connection, q: &GroupedQuery, column: BoardColum
     let started = std::time::Instant::now();
     let tasks = q.as_tasks();
     let mut sel = Select::new();
-    let count = sel.count_all();
+    let total = sel.count_all();
+    let ready = sel.count_if(!not_ready(q.today, q.now));
     let mut sql = from_tasks(&sel, &tasks);
     sql.push_where(Some(&matched(&tasks, layout, q.project_id)));
-    let total = conn
-        .query_row(sql.text(), rusqlite::params_from_iter(sql.params()), |r| count.get(r))
-        .map_err(StoreEngineError::from)?
-        .max(0) as usize;
+    let (total, ready) = conn
+        .query_row(sql.text(), rusqlite::params_from_iter(sql.params()), |r| {
+            Ok((total.get(r)? as usize, ready.get(r)? as usize))
+        })
+        .map_err(StoreEngineError::from)?;
     crate::perf::record_count_query("engine.board_column_total", total, started.elapsed());
-    Ok(BoardColumnPage { page, total })
+    Ok(BoardColumnPage { page, total, ready })
 }
 
 fn grouped_page(
@@ -11441,6 +11446,7 @@ mod tests {
     }
 
     /// Each of the reasons a task is not ready puts it below the ready ones, and none takes it off the page.
+    /// The column counts the ready ones as `ready:yes` finds them.
     #[test]
     fn every_reason_a_task_is_held_back_puts_it_below_the_ready_ones() {
         let mut tasks: Vec<(i64, &str)> = [1, 2, 3, 4, 5, 6, 7, 9].map(|id| (id, "todo")).to_vec();
@@ -11463,8 +11469,12 @@ mod tests {
 
         for written in ["", "priority:none"] {
             let filter = Filter::parse(written, crate::time::today()).unwrap();
-            let todo = todo_page(e.conn(), &grouped(&filter, 0)).unwrap();
-            assert_eq!(todo.ids, vec![6, 7, 1, 2, 3, 4, 5, 9], "filter: {written:?}");
+            let todo = board_column_page(e.conn(), &grouped(&filter, 0), BoardColumn::Todo).unwrap();
+            assert_eq!(todo.page.ids, vec![6, 7, 1, 2, 3, 4, 5, 9], "filter: {written:?}");
+            assert_eq!((todo.total, todo.ready), (8, 2), "filter: {written:?}");
+            let asked = Filter::parse(&format!("status:todo ready:yes {written}"), crate::time::today()).unwrap();
+            let found = list_task_ids(e.conn(), &grouped(&asked, 0).as_tasks()).unwrap();
+            assert_eq!(found.total_matched, todo.ready, "filter: {written:?}");
         }
         let every = Filter::default();
         let list = grouped_list_page(e.conn(), &grouped(&every, 0)).unwrap();
@@ -11491,7 +11501,8 @@ mod tests {
 
     /// In the `todo` column a person's ready tasks come first, and the AI's and nobody's after them alike. A
     /// task held back is not raised by its assignee, and a group moves with the task it stands by. The other
-    /// columns and the list keep their order whoever the tasks are assigned to.
+    /// columns and the list keep their order whoever the tasks are assigned to. The ready tasks are counted
+    /// whoever they are assigned to.
     #[test]
     fn a_persons_ready_tasks_come_first_in_the_todo_column() {
         let e = grouped_store(
@@ -11514,6 +11525,8 @@ mod tests {
         let every = Filter::default();
         let column = |filter, column| board_column_page(e.conn(), &grouped(filter, 0), column).unwrap().page.ids;
         assert_eq!(column(&every, BoardColumn::Todo), vec![4, 2, 1, 3, 5]);
+        let todo = board_column_page(e.conn(), &grouped(&every, 0), BoardColumn::Todo).unwrap();
+        assert_eq!(todo.ready, 3, "a person's 4, the AI's 1 and nobody's 3");
         assert_eq!(column(&every, BoardColumn::InProgress), vec![6, 7]);
         assert_eq!(column(&every, BoardColumn::Blocked), vec![8, 9]);
         assert_eq!(grouped_list_page(e.conn(), &grouped(&every, 0)).unwrap().ids, vec![4, 2, 3, 1, 9, 8, 7, 6, 5]);
@@ -11523,7 +11536,8 @@ mod tests {
         assert_eq!(column(&filter, BoardColumn::InProgress), vec![6, 7]);
     }
 
-    /// A column says how many tasks it holds, on the page or not, and counts what the query matches.
+    /// A column says how many tasks it holds and how many of them are ready, on the page or not, and counts
+    /// what the query matches.
     #[test]
     fn a_column_counts_every_task_it_holds() {
         let mut tasks: Vec<(i64, &str)> = (1..=60).map(|id| (id, "todo")).collect();
@@ -11540,27 +11554,27 @@ mod tests {
         let every = Filter::default();
         let read = |q: GroupedQuery, column| {
             let read = board_column_page(e.conn(), &q, column).unwrap();
-            (read.page.ids.len(), read.total)
+            (read.page.ids.len(), read.total, read.ready)
         };
-        assert_eq!(read(grouped(&every, 0), BoardColumn::Todo), (50, 60));
-        assert_eq!(read(grouped(&every, 50), BoardColumn::Todo), (10, 60));
-        assert_eq!(read(grouped(&every, 0), BoardColumn::InProgress), (2, 2));
-        assert_eq!(read(grouped(&every, 0), BoardColumn::Blocked), (1, 1));
+        assert_eq!(read(grouped(&every, 0), BoardColumn::Todo), (50, 60, 59));
+        assert_eq!(read(grouped(&every, 50), BoardColumn::Todo), (10, 60, 59));
+        assert_eq!(read(grouped(&every, 0), BoardColumn::InProgress), (2, 2, 0));
+        assert_eq!(read(grouped(&every, 0), BoardColumn::Blocked), (1, 1, 0));
 
         let filter = Filter::parse("priority:none", crate::time::today()).unwrap();
-        assert_eq!(read(grouped(&filter, 0), BoardColumn::Todo), (50, 59));
+        assert_eq!(read(grouped(&filter, 0), BoardColumn::Todo), (50, 59, 58));
         for id in (1..=55).chain([61]) {
             e.put_record("task", id, &[("title", text("worded"))]).unwrap();
         }
         let worded = GroupedQuery { text: Some("worded"), ..grouped(&every, 0) };
-        assert_eq!(read(worded, BoardColumn::Todo), (50, 55));
-        assert_eq!(read(GroupedQuery { offset: 50, ..worded }, BoardColumn::Todo), (5, 55));
+        assert_eq!(read(worded, BoardColumn::Todo), (50, 55, 54));
+        assert_eq!(read(GroupedQuery { offset: 50, ..worded }, BoardColumn::Todo), (5, 55, 54));
         let pinned = GroupedQuery { pin: Some(60), ..worded };
-        assert_eq!(read(pinned, BoardColumn::Todo), (50, 56), "let in beside what the word found");
-        assert_eq!(read(worded, BoardColumn::InProgress), (1, 1));
-        assert_eq!(read(worded, BoardColumn::Blocked), (0, 0));
+        assert_eq!(read(pinned, BoardColumn::Todo), (50, 56, 55), "let in beside what the word found");
+        assert_eq!(read(worded, BoardColumn::InProgress), (1, 1, 0));
+        assert_eq!(read(worded, BoardColumn::Blocked), (0, 0, 0));
         let elsewhere = GroupedQuery { reach: crate::reach::Reach::binding(2), ..grouped(&every, 0) };
-        assert_eq!(read(elsewhere, BoardColumn::Todo), (0, 0), "out of reach");
+        assert_eq!(read(elsewhere, BoardColumn::Todo), (0, 0, 0), "out of reach");
     }
 
     /// However many tasks wait on one of the page's, a column gives one of those off the page, and with it

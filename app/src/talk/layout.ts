@@ -301,7 +301,8 @@ export type Layout = {
    */
   readonly adding: Size | null;
   /**
-   * The pane last worked in on each project the reader has gone away from (`AMB-D-984`).
+   * The pane to come back to on each project the reader has gone away from: one on the page they were
+   * looking at (`AMB-D-1307`, `leaving`).
    *
    * **It is a pane and not a page.** The pages are laid down from the order every time (`AMB-D-939`),
    * so a pane closed while the reader was away would leave a page number pointing somewhere else;
@@ -947,21 +948,33 @@ export function addPane(layout: Layout): Layout {
     : { ...layout, page: last + 1, adding: sizeOn(layout, last) };
 }
 
-/** The pane being worked in, kept for the project the screen is about to leave for this one
- *  (`Layout.left`). */
+/**
+ * The pane to come back to, kept for the project the screen is about to leave for this one
+ * (`Layout.left`).
+ *
+ * **It is a pane on the page being shown** (`AMB-D-1307`): the one being worked in where that is on
+ * it, and otherwise the first one there. Turning the page does not move the pane being worked in
+ * (`goPage`), so that pane alone would bring back a page the reader had turned away from. A page with
+ * nothing on it (`adding`) has no pane to stand for it, and keeps the one being worked in.
+ */
 function leaving(layout: Layout, project: number): Layout {
-  if (layout.project === null || layout.project === project || layout.focus === null) return layout;
-  return { ...layout, left: { ...layout.left, [layout.project]: layout.focus } };
+  if (layout.project === null || layout.project === project) return layout;
+  const shown = slotsOf(layout, layout.page).map((one) => one.frame.id);
+  const kept = layout.focus !== null && shown.includes(layout.focus)
+    ? layout.focus
+    : shown[0] ?? layout.focus;
+  return kept === null ? layout : { ...layout, left: { ...layout.left, [layout.project]: kept } };
 }
 
 /**
  * Show a project's panes.
  *
  * The whole screen is that project's from here on: its panes, its pages, and the pane being worked in
- * is one of them. **Coming back to a project lands on the pane last worked in there, and on the page
- * it is on now** (`AMB-D-984`): the reader going back is going back to where they were, and a first
- * page they had turned away from is one more press to get there again. A project never left, or one
- * whose pane has been closed since, lands on its first page and on the pane it opened first.
+ * is one of them. **Coming back to a project lands on the page last looked at there** (`AMB-D-1307`),
+ * found by the pane that was kept for it (`leaving`) and working in that pane: the reader going back
+ * is going back to where they were, and a first page they had turned away from is one more press to
+ * get there again. A project never left, or one whose kept pane has been closed since, lands on its
+ * first page and on the pane it opened first.
  */
 export function goProject(layout: Layout, project: number): Layout {
   if (layout.project === project) return layout;

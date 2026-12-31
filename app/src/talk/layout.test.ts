@@ -261,6 +261,39 @@ describe("a pane belongs to a project", () => {
     expect(back.page).toBe(2);
   });
 
+  it("comes back to the page last looked at where it was only turned to (`AMB-D-1307`)", () => {
+    let layout = openedFrame(withPanes(4, "half", 1), 2, "/work/2").layout;
+    layout = goPage(focusOn(layout, "1"), 2);
+    // Turning the page is looking and not working: the pane being worked in stays where it was.
+    expect(layout.focus).toBe("1");
+    // Leaving by the project, by a pane elsewhere, and by opening one elsewhere are the same leaving.
+    for (const away of [
+      goProject(layout, 2),
+      focusOn(layout, "5"),
+      openedFrame(layout, 2, "/work/2").layout,
+    ]) {
+      expect(away.project).toBe(2);
+      const back = goProject(away, 1);
+      expect(back.page).toBe(2);
+      expect(back.focus).toBe("3");
+    }
+  });
+
+  it("comes back to the pane worked in, and not the first on its page, where it was on the page shown", () => {
+    const layout = focusOn(withPanes(4, "half", 1), "4");
+    const back = goProject(goProject(layout, 2), 1);
+    expect(back.page).toBe(2);
+    expect(back.focus).toBe("4");
+  });
+
+  it("comes back to the pane worked in where the page shown had no pane on it", () => {
+    const layout = addPane(focusOn(withPanes(4, "half", 1), "2"));
+    expect(layout.page).toBe(3);
+    const back = goProject(goProject(layout, 2), 1);
+    expect(back.page).toBe(1);
+    expect(back.focus).toBe("2");
+  });
+
   it("takes the screen to another project when a pane there is reached for", () => {
     let layout = withPanes(1, "half", 1);
     layout = openedFrame(layout, 2, "/work/2").layout;

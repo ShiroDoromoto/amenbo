@@ -27,7 +27,7 @@ clap.workspace = true
 # Hidden entry for the one secret a person pastes: the Cloudflare API token `viewer setup` takes, read
 # from the TTY without echoing it. Small, widely-used crate; a run whose stdin is not a terminal reads
 # the token off the pipe instead and never reaches it.
-rpassword = "7"
+rpassword = "8"
 
 # Restores SIGPIPE to its default at startup (`main`), so a reader that walks away ends this process
 # the way a Unix tool ends: at once, and quietly. Windows has no such signal, so the dependency is

@@ -26,8 +26,8 @@
     "@codemirror/merge": "^6.13.0",
     "@codemirror/search": "^6.7.3",
     "@codemirror/state": "^6.7.6",
-    "@codemirror/view": "^6.44.4",
-    "@shikijs/engine-javascript": "^4.8.2",
+    "@codemirror/view": "^6.44.5",
+    "@shikijs/engine-javascript": "^4.8.3",
     "@shikijs/vscode-textmate": "^10.1.0",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-dialog": "^2.9.0",
@@ -44,7 +44,7 @@
     "rehype-slug": "^6.0.0",
     "remark-breaks": "^4.0.0",
     "remark-gfm": "^4.0.1",
-    "tm-grammars": "^1.34.0"
+    "tm-grammars": "^1.34.6"
   },
   "devDependencies": {
     "@babel/core": "^8.1.9",
